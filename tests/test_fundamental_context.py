@@ -171,11 +171,9 @@ def test_build_request_reports_missing_data_without_leaking_payloads(db_engine):
     ]
     assert request.coverage.source_types_missing == [
         "company_news",
-        "earnings_call_transcript",
         "earnings_release",
         "filing_mda",
         "filing_risk",
-        "sector_news",
     ]
     assert request.coverage.selected_chunk_count == 0
     assert request.coverage.evidence_stale is True
@@ -183,6 +181,31 @@ def test_build_request_reports_missing_data_without_leaking_payloads(db_engine):
     payload = json.dumps(request.model_dump(mode="json"))
     assert "raw_payload" not in payload
     assert "embedding" not in payload
+
+
+def test_source_types_missing_includes_transcript_when_configured(db_engine, monkeypatch):
+    with Session(db_engine) as session:
+        session.add(Security(ticker="MISS2", name="Missing Two", exchange="NYSE", sector_tag="ai"))
+        session.commit()
+
+    monkeypatch.setenv("EARNINGS_TRANSCRIPT_URL_TEMPLATE", "https://example.com/transcripts/{ticker}")
+    from app.settings import get_settings
+
+    get_settings.cache_clear()
+    try:
+        request = build_fundamental_analysis_request(
+            "MISS2",
+            "run-missing-transcript",
+            as_of=date(2026, 9, 8),
+            engine=db_engine,
+            retriever=_fake_retriever([]),
+            snapshot_at=datetime(2026, 9, 8, 23, 59, 59, tzinfo=timezone.utc),
+        )
+    finally:
+        get_settings.cache_clear()
+
+    assert "earnings_call_transcript" in request.coverage.source_types_missing
+    assert "sector_news" not in request.coverage.source_types_missing
 
 
 def _seed_security_with_fundamentals(db_engine) -> None:
