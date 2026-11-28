@@ -520,6 +520,171 @@ class TestObservationNormalization:
         assert coverage.quarterly_period_count == 8
         assert coverage.missing_metrics == ()
 
+    def test_comparative_10k_rows_derive_latest_annual_revenue_growth_and_eps_trend(self):
+        """SEC 10-K filings tag comparative prior-year rows with the filing's `fy`."""
+        payload = {
+            "cik": "0001321655",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "start": "2023-01-01",
+                                    "end": "2023-12-31",
+                                    "val": 2000,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-17",
+                                    "accn": "0001321655-26-000011",
+                                },
+                                {
+                                    "start": "2024-01-01",
+                                    "end": "2024-12-31",
+                                    "val": 2500,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-17",
+                                    "accn": "0001321655-26-000011",
+                                },
+                                {
+                                    "start": "2025-01-01",
+                                    "end": "2025-12-31",
+                                    "val": 3500,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-17",
+                                    "accn": "0001321655-26-000011",
+                                },
+                                # Footnote Q4 row in the same 10-K must not beat the full-year row.
+                                {
+                                    "start": "2025-10-01",
+                                    "end": "2025-12-31",
+                                    "val": 1000,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-17",
+                                    "accn": "0001321655-26-000011",
+                                },
+                            ]
+                        }
+                    },
+                    "EarningsPerShareDiluted": {
+                        "units": {
+                            "USD/shares": [
+                                {
+                                    "start": "2023-01-01",
+                                    "end": "2023-12-31",
+                                    "val": 0.09,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-17",
+                                    "accn": "0001321655-26-000011",
+                                },
+                                {
+                                    "start": "2024-01-01",
+                                    "end": "2024-12-31",
+                                    "val": 0.19,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-17",
+                                    "accn": "0001321655-26-000011",
+                                },
+                                {
+                                    "start": "2025-01-01",
+                                    "end": "2025-12-31",
+                                    "val": 0.64,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-17",
+                                    "accn": "0001321655-26-000011",
+                                },
+                            ]
+                        }
+                    },
+                }
+            },
+        }
+
+        observations = normalize_fundamental_observations(42, payload)
+        revenue_growth = {
+            obs.period_end: obs
+            for obs in observations
+            if obs.metric_name == "revenue_growth_yoy" and obs.fiscal_period == "FY"
+        }
+        eps_delta = {
+            obs.period_end: obs
+            for obs in observations
+            if obs.metric_name == "diluted_eps_growth_delta" and obs.fiscal_period == "FY"
+        }
+
+        assert revenue_growth[date(2024, 12, 31)].value == Decimal("0.25")
+        assert revenue_growth[date(2024, 12, 31)].fiscal_year == 2024
+        assert revenue_growth[date(2025, 12, 31)].value == Decimal("0.4")
+        assert revenue_growth[date(2025, 12, 31)].fiscal_year == 2025
+
+        assert eps_delta[date(2024, 12, 31)].value == Decimal("0.10")
+        assert eps_delta[date(2024, 12, 31)].fiscal_year == 2024
+        assert eps_delta[date(2025, 12, 31)].value == Decimal("0.45")
+        assert eps_delta[date(2025, 12, 31)].fiscal_year == 2025
+
+        fundamental = to_fundamental(42, payload)
+        assert fundamental is not None
+        assert fundamental.as_of_date == date(2025, 12, 31)
+        assert fundamental.revenue_growth == Decimal("0.4")
+        assert fundamental.eps_trend == Decimal("0.45")
+
+    def test_comparative_10q_rows_preserve_non_calendar_fiscal_year(self):
+        """Comparative prior-year 10-Q rows shift by 1 fiscal year without breaking non-calendar FYs."""
+        payload = {
+            "cik": "0000789019",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "start": "2024-07-01",
+                                    "end": "2024-09-30",
+                                    "val": 100,
+                                    "form": "10-Q",
+                                    "fp": "Q1",
+                                    "fy": 2026,
+                                    "filed": "2025-10-30",
+                                    "accn": "0000789019-25-000099",
+                                },
+                                {
+                                    "start": "2025-07-01",
+                                    "end": "2025-09-30",
+                                    "val": 120,
+                                    "form": "10-Q",
+                                    "fp": "Q1",
+                                    "fy": 2026,
+                                    "filed": "2025-10-30",
+                                    "accn": "0000789019-25-000099",
+                                },
+                            ]
+                        }
+                    }
+                }
+            },
+        }
+
+        observations = normalize_fundamental_observations(7, payload)
+        growth = [obs for obs in observations if obs.metric_name == "revenue_growth_yoy"]
+        assert len(growth) == 1
+        assert growth[0].period_end == date(2025, 9, 30)
+        assert growth[0].fiscal_period == "Q1"
+        assert growth[0].fiscal_year == 2026
+        assert growth[0].value == Decimal("0.2")
+
 
 def test_edgar_client_uses_configured_user_agent():
     client = EdgarClient("Forseti/0.1 (gazer-flair9o@icloud.com)")
