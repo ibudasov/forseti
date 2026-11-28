@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, Literal, Optional
@@ -464,11 +464,44 @@ class RawFactRow:
     source_url: str
 
 
+_COMPARATIVE_YEAR_MIN_DAYS = 300
+
+
 def _authoritative_raw_rows(payload: dict[str, Any], tags: tuple[str, ...]) -> list[RawFactRow]:
     rows: list[RawFactRow] = []
     for tag in tags:
         rows.extend(_raw_rows_for_tag(payload, tag))
-    return _select_authoritative_raw_rows(rows)
+    normalized_rows = _normalize_comparative_fiscal_years(rows)
+    return _select_authoritative_raw_rows(normalized_rows)
+
+
+def _normalize_comparative_fiscal_years(rows: list[RawFactRow]) -> list[RawFactRow]:
+    """Adjust SEC filing-level `fy` on comparative prior-year rows to each row's period fiscal year."""
+    max_period_end_by_filing: dict[tuple[str, str, int], date] = {}
+    for row in rows:
+        if row.fiscal_year is None:
+            continue
+        key = (row.accession_number or "", row.fiscal_period, row.fiscal_year)
+        current_max = max_period_end_by_filing.get(key)
+        if current_max is None or row.period_end > current_max:
+            max_period_end_by_filing[key] = row.period_end
+
+    normalized: list[RawFactRow] = []
+    for row in rows:
+        if row.fiscal_year is None:
+            normalized.append(row)
+            continue
+        key = (row.accession_number or "", row.fiscal_period, row.fiscal_year)
+        days_earlier = (max_period_end_by_filing[key] - row.period_end).days
+        if days_earlier < _COMPARATIVE_YEAR_MIN_DAYS:
+            normalized.append(row)
+            continue
+        year_offset = round(days_earlier / 365.25)
+        if year_offset <= 0:
+            normalized.append(row)
+            continue
+        normalized.append(replace(row, fiscal_year=row.fiscal_year - year_offset))
+    return normalized
 
 
 def _raw_rows_for_tag(payload: dict[str, Any], tag: str) -> list[RawFactRow]:
@@ -559,11 +592,12 @@ def _select_authoritative_raw_rows(rows: list[RawFactRow]) -> list[RawFactRow]:
     return list(winners.values())
 
 
-def _raw_row_sort_key(row: RawFactRow) -> tuple[date, str, str]:
+def _raw_row_sort_key(row: RawFactRow) -> tuple[date, str, str, int]:
     return (
         row.filed_at or date.min,
         row.accession_number or "",
         row.source_url,
+        (row.period_end - row.period_start).days,
     )
 
 
@@ -930,9 +964,18 @@ def _authoritative_by_metric_period(
             continue
         key = (observation.metric_name, observation.fiscal_period, observation.fiscal_year)
         current = grouped.get(key)
-        if current is None or _seed_sort_key(observation) > _seed_sort_key(current):
+        if current is None or _metric_period_sort_key(observation) > _metric_period_sort_key(current):
             grouped[key] = observation
     return grouped
+
+
+def _metric_period_sort_key(observation: ObservationSeed) -> tuple[date, str, str, date]:
+    return (
+        observation.filed_at or date.min,
+        observation.accession_number or "",
+        observation.source_url,
+        observation.period_end,
+    )
 
 
 def _authoritative_by_period(
