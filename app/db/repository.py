@@ -483,7 +483,12 @@ def similarity_search(
         return [DocumentChunk(**dict(row._mapping)) for row in rows]
 
 
-def summarize_document_coverage(ticker: str, engine=None) -> list[dict[str, object]]:
+def summarize_document_coverage(
+    ticker: str,
+    engine=None,
+    *,
+    published_before: Optional[datetime] = None,
+) -> list[dict[str, object]]:
     engine = engine or get_engine()
     normalized_ticker = _normalize_ticker(ticker)
     table = DocumentChunk.__table__
@@ -497,7 +502,13 @@ def summarize_document_coverage(ticker: str, engine=None) -> list[dict[str, obje
             func.max(table.c.ingested_at).label("latest_ingested_at"),
         )
         .where(table.c.ticker == normalized_ticker)
-        .group_by(table.c.source_type, table.c.source_quality_tier)
+    )
+    if published_before is not None:
+        stmt = stmt.where(
+            sa.or_(table.c.published_at.is_(None), table.c.published_at <= published_before)
+        )
+    stmt = (
+        stmt.group_by(table.c.source_type, table.c.source_quality_tier)
         .order_by(table.c.source_type.asc())
     )
     with get_session(engine) as session:
