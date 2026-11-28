@@ -21,6 +21,9 @@ EDGAR_FILING_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{d
 
 _HTML_BREAK_RE = re.compile(r"</?(?:div|p|br|tr|li|table|h\d|section|article)[^>]*>", re.IGNORECASE)
 _TAG_RE = re.compile(r"<[^>]+>")
+_WORD_RE = re.compile(r"[A-Za-z]{2,}")
+_MIN_SECTION_CHARS = 40
+_MIN_SECTION_WORDS = 5
 _SECTION_PATTERNS: dict[SourceType, dict[str, tuple[re.Pattern[str], ...]]] = {
     SourceType.filing_business: {
         "10-K": (
@@ -119,6 +122,11 @@ def _normalize_html(raw: str) -> str:
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n{2,}", "\n\n", text)
     return text.strip()
+
+
+def _is_substantive_section_body(body: str) -> bool:
+    """Reject Table-of-Contents page numbers and empty stubs."""
+    return len(body) >= _MIN_SECTION_CHARS and len(_WORD_RE.findall(body)) >= _MIN_SECTION_WORDS
 
 
 def _parse_date(value: str | None) -> date | None:
@@ -289,13 +297,15 @@ class SECEdgarIngestor:
         raw_extension: str | None = None,
     ) -> SectionExtraction:
         patterns = _SECTION_PATTERNS.get(source_type, {}).get(filing.canonical_form, ())
+        candidates: list[str] = []
         for pattern in patterns:
-            match = pattern.search(normalized_text)
-            if not match:
-                continue
-            body = re.sub(r"\s{2,}", " ", match.group(1)).strip()
-            if not body:
-                continue
+            for match in pattern.finditer(normalized_text):
+                body = re.sub(r"\s{2,}", " ", match.group(1)).strip()
+                if _is_substantive_section_body(body):
+                    candidates.append(body)
+
+        if candidates:
+            body = max(candidates, key=len)
             document = RawDocument(
                 ticker=ticker,
                 source_type=source_type,

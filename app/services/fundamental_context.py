@@ -17,6 +17,7 @@ from app.domain.fundamentals import (
 )
 from app.rag.embedding import EmbeddingClient, build_configured_embedding_client
 from app.rag.retrieval import retrieve
+from app.settings import get_settings
 from app.schemas.fundamentals import (
     EvidenceChunkInput,
     EvidenceQuestionCoverage,
@@ -102,11 +103,22 @@ EVIDENCE_QUESTIONS: tuple[EvidenceQuestion, ...] = (
 )
 MAX_CHARACTERS_PER_QUESTION = MAX_TOTAL_EVIDENCE_CHARACTERS // len(EVIDENCE_QUESTIONS)
 MAX_CHARACTERS_PER_EVIDENCE_CHUNK = MAX_CHARACTERS_PER_QUESTION // MAX_CHUNKS_PER_QUESTION
+OPTIONAL_EVIDENCE_SOURCE_TYPES = frozenset({SourceType.sector_news.value})
 EXPECTED_EVIDENCE_SOURCE_TYPES = frozenset(
     source_type.value
     for question in EVIDENCE_QUESTIONS
     for source_type in question.source_types
+    if source_type.value not in OPTIONAL_EVIDENCE_SOURCE_TYPES
+    and source_type != SourceType.earnings_call_transcript
 )
+
+
+def _expected_evidence_source_types() -> frozenset[str]:
+    expected = set(EXPECTED_EVIDENCE_SOURCE_TYPES)
+    if get_settings().EARNINGS_TRANSCRIPT_URL_TEMPLATE:
+        expected.add(SourceType.earnings_call_transcript.value)
+    return frozenset(expected)
+
 
 RetrieveEvidenceChunks = Callable[[str, str, Sequence[SourceType], int], list[DocumentChunk]]
 
@@ -479,7 +491,7 @@ def _build_coverage(
         source_types_present=source_types_present,
         source_types_missing=[
             source_type
-            for source_type in sorted(EXPECTED_EVIDENCE_SOURCE_TYPES)
+            for source_type in sorted(_expected_evidence_source_types())
             if source_type not in source_types_present
         ],
         newest_evidence_published_at=newest_published_at,
