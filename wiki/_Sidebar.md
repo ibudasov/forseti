@@ -17,6 +17,9 @@
 - [Agent-Layer Loose Ends](Execution-Plan-Agent-Layer-Loose-Ends)
 
 **Architecture & ADRs**
+- [Supervisor Pattern](Supervisor-Pattern)
+- [Sequential Pipeline Pattern](Sequential-Pipeline-Pattern)
+- [Blackboard Pattern](Blackboard-Pattern)
 - [Dataflow Diagram](Dataflow-Diagram)
 - [GCP Architecture](architecture-gcp)
 - [Week 10: GCP Deployment](Week-10-GCP-Deployment-Decisions)
