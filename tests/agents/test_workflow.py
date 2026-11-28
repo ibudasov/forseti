@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import socket
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
@@ -10,7 +11,10 @@ import pytest
 import agents.orchestration.workflow as workflow_module
 from agents.config import load_agent_config
 from agents.observability.llm_io_recorder import FileLlmIoRecorder, NullLlmIoRecorder
-from agents.orchestration.registry import AgentRegistry, build_agent_registry as build_real_agent_registry
+from agents.orchestration.blackboard import BlackboardSynthesizerAgent
+from agents.orchestration.constants import DECISION_SYNTHESIZER_NAME
+from agents.orchestration.registry import build_agent_registry as build_real_agent_registry
+from agents.orchestration.typed_view_agent import NEUTRAL_TECHNICAL_VIEW
 from agents.orchestration.workflow import AgenticAnalysisWorkflow, GoogleWorkflowError, load_trace
 from app.schemas.analyze import AnalyzeRequest, AnalyzeResponse, DecisionDiagnosis
 from agents.orchestration.trace_recorder import MAX_TRACE_OUTPUT_CHARS
@@ -127,20 +131,103 @@ def _event(
     )
 
 
-def _workflow(monkeypatch, *, events=(), raise_error: Exception | None = None, with_retriever: bool = False, engine=None):
+def _poison_network(monkeypatch) -> None:
+    def _reject(*_args, **_kwargs):
+        raise AssertionError("Live network calls are forbidden.")
+
+    monkeypatch.setattr(socket.socket, "connect", _reject)
+    monkeypatch.setattr(socket.socket, "connect_ex", _reject)
+
+
+def _blackboard_workflow(
+    monkeypatch,
+    *,
+    baseline: AnalyzeResponse | None = None,
+    fundamental_mode: str = "off",
+    technical_mode: str = "off",
+    critic_mode: str = "off",
+    synth_outputs: tuple[dict | str, ...] | list[dict | str] | None = None,
+    synth_token_usage: dict[str, int] | None = None,
+    synth_max_retries: int = 1,
+    engine=None,
+    embedding_client=None,
+):
+    _poison_network(monkeypatch)
+    settings = Settings(
+        _env_file=None,
+        PIPELINE_MODE="agentic",
+        FUNDAMENTAL_AGENT_MODE=fundamental_mode,
+        TECHNICAL_AGENT_MODE=technical_mode,
+        CRITIC_MODE=critic_mode,
+        AGENT_MAX_RETRIES=0,
+    )
+    monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(workflow_module, "resolve_ticker", lambda ticker_reference: _Resolved())
+    resolved_baseline = baseline or _deterministic_response()
+    monkeypatch.setattr(
+        workflow_module,
+        "analyze_request",
+        lambda request, engine=None: resolved_baseline.model_copy(deep=True),
+    )
+    monkeypatch.setattr(
+        workflow_module,
+        "build_critique_request",
+        lambda *args, **kwargs: _critique_request(kwargs["draft"]),
+    )
+    monkeypatch.setattr(workflow_module, "evaluate_deterministic_objections", lambda **kwargs: [])
+    if engine is None:
+        monkeypatch.setattr(workflow_module.AgenticAnalysisWorkflow, "_persist_trace", lambda self, trace: None)
+
+    outputs = list(
+        synth_outputs
+        if synth_outputs is not None
+        else [
+            {
+                "proposed_decision": resolved_baseline.decision,
+                "confidence": resolved_baseline.confidence,
+                "thesis": "Offline synthesis.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            }
+        ]
+    )
+    synthesizer = DecisionSynthesizer(
+        _ScriptedSynthesizerModel(*outputs, token_usage=synth_token_usage),
+        max_retries=synth_max_retries,
+    )
+    return AgenticAnalysisWorkflow(
+        load_agent_config(settings),
+        engine=engine,
+        embedding_client=embedding_client,
+        decision_synthesizer=synthesizer,
+        llm_io_recorder=_NoopRecorder(),
+    )
+
+
+def _runner_workflow(
+    monkeypatch,
+    *,
+    events=(),
+    raise_error: Exception | None = None,
+    engine=None,
+    critic_mode: str = "off",
+):
+    _poison_network(monkeypatch)
+    settings = Settings(
+        _env_file=None,
+        PIPELINE_MODE="agentic",
+        FUNDAMENTAL_AGENT_MODE="off",
+        TECHNICAL_AGENT_MODE="off",
+        CRITIC_MODE=critic_mode,
+        AGENT_MAX_RETRIES=0,
+    )
+    monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
     monkeypatch.setattr(workflow_module, "resolve_ticker", lambda ticker_reference: _Resolved())
     monkeypatch.setattr(
         workflow_module,
         "analyze_request",
         lambda request, engine=None: _deterministic_response().model_copy(deep=True),
-    )
-    tools = {"retriever": object()} if with_retriever else {}
-    monkeypatch.setattr(
-        workflow_module,
-        "build_agent_registry",
-        lambda config, engine=None, today=None, **_kwargs: AgentRegistry(
-            tools=tools, specialists={}, root_agent=None
-        ),
     )
     monkeypatch.setattr(
         workflow_module,
@@ -152,12 +239,13 @@ def _workflow(monkeypatch, *, events=(), raise_error: Exception | None = None, w
         monkeypatch.setattr(workflow_module.AgenticAnalysisWorkflow, "_persist_trace", lambda self, trace: None)
 
     def _runner(registry, ticker):
+        del registry, ticker
         if raise_error is not None:
             raise raise_error
         return iter(events)
 
     return AgenticAnalysisWorkflow(
-        load_agent_config(Settings(_env_file=None)),
+        load_agent_config(settings),
         engine=engine,
         runner_factory=_runner,
         llm_io_recorder=_NoopRecorder(),
@@ -165,39 +253,44 @@ def _workflow(monkeypatch, *, events=(), raise_error: Exception | None = None, w
 
 
 def test_happy_trajectory_records_observed_steps(monkeypatch):
-    _enable_critic(monkeypatch, mode="shadow")
-    events = [
-        _event("trade_analyst_supervisor", tool_calls=("structured_data_collector", "transfer_to_agent")),
-        _event("fundamental_analyst", text="bullish"),
-        _event("technical_analyst", text="constructive"),
-        _event(
-            "decision_synthesizer",
-            tool_calls=("calculate_risk",),
-            text='{"decision":"no_trade","confidence":0.0,"reasons":[]}',
-        ),
-        _event("critic_guardrail", text="clear"),
-    ]
-    response = _workflow(monkeypatch, events=events).analyze("NVDA")
+    _enable_critic(monkeypatch, mode="shadow", critique_result=_critique_result(token_usage={}))
+    monkeypatch.setattr(workflow_module, "build_fundamental_analysis_request", lambda *a, **k: _request())
+    monkeypatch.setattr(
+        workflow_module,
+        "FundamentalAnalyst",
+        lambda: _AnalystStub(_assessment(accepted=True, adjustment=0)),
+    )
+    monkeypatch.setattr(workflow_module, "build_technical_analysis_request", lambda *a, **k: _technical_request())
+    monkeypatch.setattr(
+        workflow_module,
+        "TechnicalAnalyst",
+        lambda: _AnalystStub(_technical_assessment(accepted=True, adjustment=0).model_copy(update={"token_usage": {}})),
+    )
+    response = _blackboard_workflow(
+        monkeypatch,
+        fundamental_mode="enforced",
+        technical_mode="enforced",
+        critic_mode="shadow",
+    ).analyze("NVDA")
 
-    assert [(step.agent_name, step.status) for step in response.trace.steps] == [
-        ("input_resolver", "completed"),
-        ("deterministic_pipeline", "completed"),
-        ("retriever", "skipped"),
-        ("trade_analyst_supervisor", "completed"),
-        ("fundamental_analyst", "completed"),
-        ("technical_analyst", "completed"),
-        ("decision_synthesizer", "completed"),
-        ("critic_guardrail", "completed"),
-    ]
-    assert response.trace.entered_agent_layer is True
-    assert response.trace.adk_event_count == 5
-    assert response.trace.observed_agents == [
-        "trade_analyst_supervisor",
+    step_names = [step.agent_name for step in response.trace.steps]
+    for expected_name in (
+        "input_resolver",
+        "deterministic_pipeline",
+        "fundamental_context_builder",
         "fundamental_analyst",
+        "technical_context_builder",
         "technical_analyst",
         "decision_synthesizer",
+        "retriever",
         "critic_guardrail",
-    ]
+    ):
+        assert expected_name in step_names
+    assert response.trace.entered_agent_layer is True
+    assert response.trace.adk_event_count > 0
+    for step in response.trace.steps:
+        assert "calculate_risk" not in step.tool_calls
+        assert "transfer_to_agent" not in step.tool_calls
     critic_step = [step for step in response.trace.steps if step.agent_name == "critic_guardrail"][0]
     assert critic_step.output == {
         "source": "typed_critic_view",
@@ -214,7 +307,7 @@ def test_happy_trajectory_records_observed_steps(monkeypatch):
 
 
 def test_zero_events_marks_specialists_as_skipped(monkeypatch):
-    response = _workflow(monkeypatch, events=()).analyze("NVDA")
+    response = _runner_workflow(monkeypatch, events=()).analyze("NVDA")
 
     assert response.trace.entered_agent_layer is False
     assert response.trace.adk_event_count == 0
@@ -235,10 +328,10 @@ def test_zero_events_marks_specialists_as_skipped(monkeypatch):
 
 def test_missing_critic_is_recorded_as_skipped(monkeypatch):
     events = [
-        _event("trade_analyst_supervisor"),
-        _event("decision_synthesizer", text='{"decision":"no_trade","confidence":0.0,"reasons":[]}'),
+        _event("specialist_policy_fold"),
+        _event("decision_synthesizer"),
     ]
-    response = _workflow(monkeypatch, events=events).analyze("NVDA")
+    response = _runner_workflow(monkeypatch, events=events).analyze("NVDA")
 
     critic_steps = [step for step in response.trace.steps if step.agent_name == "critic_guardrail"]
     assert len(critic_steps) == 1
@@ -252,9 +345,10 @@ def test_error_event_is_degraded_and_warned(monkeypatch):
             "technical_analyst",
             error_code="TOOL_ERROR",
             error_message="Tool 'analyze_fundamentals' not found.\nAvailable tools: transfer_to_agent",
-        )
+        ),
+        _event("specialist_policy_fold"),
     ]
-    response = _workflow(monkeypatch, events=events).analyze("NVDA")
+    response = _runner_workflow(monkeypatch, events=events).analyze("NVDA")
 
     assert response.warnings[-1] == "agent_narration_degraded: Tool 'analyze_fundamentals' not found."
     degraded_step = [step for step in response.trace.steps if step.agent_name == "technical_analyst"][0]
@@ -266,7 +360,7 @@ def test_runner_exception_persists_failed_partial_trace(monkeypatch, db_engine):
     run_id = "run-explode"
     monkeypatch.setattr(workflow_module, "uuid4", lambda: run_id)
 
-    workflow = _workflow(monkeypatch, raise_error=RuntimeError("vertex unavailable"), engine=db_engine)
+    workflow = _runner_workflow(monkeypatch, raise_error=RuntimeError("vertex unavailable"), engine=db_engine)
     with pytest.raises(GoogleWorkflowError, match="vertex unavailable"):
         workflow.analyze(
             "NVDA",
@@ -283,17 +377,23 @@ def test_runner_exception_persists_failed_partial_trace(monkeypatch, db_engine):
 
 
 def test_guardrail_rejects_fabricated_risk_values(monkeypatch):
-    events = [
-        _event(
-            "decision_synthesizer",
-            text=(
-                '{"decision":"trade","confidence":0.9,"reasons":["upgrade"],'
-                '"stop_loss":1.0}'
-            ),
-        )
-    ]
     deterministic = _deterministic_response()
-    response = _workflow(monkeypatch, events=events).analyze("NVDA")
+    response = _blackboard_workflow(
+        monkeypatch,
+        baseline=deterministic,
+        synth_outputs=[
+            {
+                "proposed_decision": "trade",
+                "confidence": 0.9,
+                "thesis": "Fabricated risk numbers.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+                "stop_loss": 1.0,
+            }
+        ],
+        synth_max_retries=0,
+    ).analyze("NVDA")
 
     assert response.decision == deterministic.decision
     assert response.entry_range == deterministic.entry_range
@@ -303,12 +403,13 @@ def test_guardrail_rejects_fabricated_risk_values(monkeypatch):
 
     synthesis_step = [step for step in response.trace.steps if step.agent_name == "decision_synthesizer"][0]
     assert synthesis_step.status == "degraded"
-    assert synthesis_step.output["reason"] == "guardrail_rejected"
-    assert any(warning.startswith("guardrail_rejected: agent_output_changed_risk_value") for warning in response.warnings)
+    assert synthesis_step.output["reason"] == "synthesis_fallback"
+    assert "forbidden_response_field:stop_loss" in synthesis_step.output["detail"]
+    assert response.trace.synthesizer_effect is not None
+    assert response.trace.synthesizer_effect.fallback_used is True
 
 
 def test_finalizer_ordering_applies_fundamental_then_synthesizer_then_critic(monkeypatch):
-    monkeypatch.setattr(workflow_module, "_fundamental_agent_mode", lambda: "enforced")
     _enable_critic(
         monkeypatch,
         mode="enforced",
@@ -318,23 +419,27 @@ def test_finalizer_ordering_applies_fundamental_then_synthesizer_then_critic(mon
             objections=[_model_objection()],
         ),
     )
-    workflow = _workflow(
-        monkeypatch,
-        events=[
-            _event("decision_synthesizer", text='{"decision":"watchlist","confidence":0.5,"reasons":["downgrade"]}'),
-            _event("critic_guardrail", text="critic narration"),
-        ],
-    )
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: _watchlist_response().model_copy(update={"decision": "trade"}, deep=True),
-    )
     monkeypatch.setattr(workflow_module, "build_fundamental_analysis_request", lambda *a, **k: _request())
     monkeypatch.setattr(
         workflow_module,
         "FundamentalAnalyst",
         lambda: _AnalystStub(_assessment(accepted=True, adjustment=-1)),
+    )
+    workflow = _blackboard_workflow(
+        monkeypatch,
+        baseline=_watchlist_response().model_copy(update={"decision": "trade"}, deep=True),
+        fundamental_mode="enforced",
+        critic_mode="enforced",
+        synth_outputs=[
+            {
+                "proposed_decision": "watchlist",
+                "confidence": 0.5,
+                "thesis": "Downgrade to watchlist.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            }
+        ],
     )
 
     response = workflow.analyze("NVDA")
@@ -368,31 +473,35 @@ def test_revision_loop_invokes_synthesizer_once_more(monkeypatch):
         ),
     )
 
-    def _fake_revision(self, **kwargs):
-        revision_calls.append(kwargs["revision_instructions"])
-        return workflow_module._DecisionRevisionResult(
-            synthesis=workflow_module.DecisionSynthesis(
-                decision="no_trade",
-                confidence=0.2,
-                reasons=["revised"],
-            ),
-            raw_output='{"decision":"no_trade","confidence":0.2,"reasons":["revised"]}',
-            token_usage={"total_token_count": 4},
-            latency_ms=5.0,
-        )
+    orig_request_revision = AgenticAnalysisWorkflow._request_synthesis_revision
 
-    monkeypatch.setattr(workflow_module.AgenticAnalysisWorkflow, "_request_synthesis_revision", _fake_revision)
-    workflow = _workflow(
+    def _spy_revision(self, **kwargs):
+        revision_calls.append(kwargs["revision_instructions"])
+        return orig_request_revision(self, **kwargs)
+
+    monkeypatch.setattr(workflow_module.AgenticAnalysisWorkflow, "_request_synthesis_revision", _spy_revision)
+    workflow = _blackboard_workflow(
         monkeypatch,
-        events=[
-            _event("decision_synthesizer", text='{"decision":"watchlist","confidence":0.5,"reasons":["first"]}'),
-            _event("critic_guardrail", text="revise"),
+        baseline=_watchlist_response(),
+        critic_mode="enforced",
+        synth_outputs=[
+            {
+                "proposed_decision": "watchlist",
+                "confidence": 0.5,
+                "thesis": "Initial draft.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            },
+            {
+                "proposed_decision": "no_trade",
+                "confidence": 0.2,
+                "thesis": "Revised draft.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            },
         ],
-    )
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: _watchlist_response().model_copy(deep=True),
     )
     response = workflow.analyze("NVDA")
 
@@ -416,25 +525,34 @@ def test_revision_loop_cannot_run_twice(monkeypatch):
         ),
     )
 
-    def _fake_revision(self, **kwargs):
-        revision_calls.append(kwargs["revision_instructions"])
-        return workflow_module._DecisionRevisionResult(
-            synthesis=workflow_module.DecisionSynthesis(
-                decision="watchlist",
-                confidence=0.3,
-                reasons=["revised"],
-            ),
-            raw_output='{"decision":"watchlist","confidence":0.3,"reasons":["revised"]}',
-            token_usage={},
-            latency_ms=1.0,
-        )
+    orig_request_revision = AgenticAnalysisWorkflow._request_synthesis_revision
 
-    monkeypatch.setattr(workflow_module.AgenticAnalysisWorkflow, "_request_synthesis_revision", _fake_revision)
-    _workflow(
+    def _spy_revision(self, **kwargs):
+        revision_calls.append(kwargs["revision_instructions"])
+        return orig_request_revision(self, **kwargs)
+
+    monkeypatch.setattr(workflow_module.AgenticAnalysisWorkflow, "_request_synthesis_revision", _spy_revision)
+    _blackboard_workflow(
         monkeypatch,
-        events=[
-            _event("decision_synthesizer", text='{"decision":"watchlist","confidence":0.5,"reasons":["first"]}'),
-            _event("critic_guardrail", text="revise"),
+        baseline=_watchlist_response(),
+        critic_mode="enforced",
+        synth_outputs=[
+            {
+                "proposed_decision": "watchlist",
+                "confidence": 0.5,
+                "thesis": "Initial draft.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            },
+            {
+                "proposed_decision": "watchlist",
+                "confidence": 0.3,
+                "thesis": "Revised draft.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            },
         ],
     ).analyze("NVDA")
 
@@ -455,7 +573,6 @@ def test_failed_revision_keeps_first_draft_and_marks_degraded(monkeypatch):
         workflow_module.AgenticAnalysisWorkflow,
         "_request_synthesis_revision",
         lambda self, **kwargs: workflow_module._DecisionRevisionResult(
-            synthesis=None,
             raw_output="bad output",
             token_usage={},
             latency_ms=3.0,
@@ -463,27 +580,26 @@ def test_failed_revision_keeps_first_draft_and_marks_degraded(monkeypatch):
             error_detail="timeout",
         ),
     )
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: _watchlist_response().model_copy(deep=True),
-    )
 
-    workflow = _workflow(
+    response = _blackboard_workflow(
         monkeypatch,
-        events=[
-            _event("decision_synthesizer", text='{"decision":"watchlist","confidence":0.5,"reasons":["first"]}'),
-            _event("critic_guardrail", text="revise"),
+        baseline=_watchlist_response(),
+        critic_mode="enforced",
+        synth_outputs=[
+            {
+                "proposed_decision": "watchlist",
+                "confidence": 0.5,
+                "thesis": "First draft thesis.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            }
         ],
-    )
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: _watchlist_response().model_copy(deep=True),
-    )
-    response = workflow.analyze("NVDA")
+    ).analyze("NVDA")
 
     assert response.decision == "watchlist"
+    assert response.memo is not None
+    assert response.memo.thesis == "First draft thesis."
     assert "critic_revision_failed" in response.warnings
     synth_step = [step for step in response.trace.steps if step.agent_name == "decision_synthesizer"][0]
     assert synth_step.status == "degraded"
@@ -503,13 +619,7 @@ def test_critic_model_failure_preserves_http_success_and_deterministic_answer(mo
         ),
     )
 
-    response = _workflow(
-        monkeypatch,
-        events=[
-            _event("decision_synthesizer", text='{"decision":"no_trade","confidence":0.0,"reasons":["first"]}'),
-            _event("critic_guardrail", text="failure"),
-        ],
-    ).analyze("NVDA")
+    response = _blackboard_workflow(monkeypatch, critic_mode="enforced").analyze("NVDA")
 
     assert response.decision == "no_trade"
     critic_step = [step for step in response.trace.steps if step.agent_name == "critic_guardrail"][0]
@@ -531,20 +641,21 @@ def test_critic_trace_output_summarizes_objections_and_decision_change(monkeypat
             ],
         ),
     )
-    workflow = _workflow(
+    response = _blackboard_workflow(
         monkeypatch,
-        events=[
-            _event("decision_synthesizer", text='{"decision":"watchlist","confidence":0.5,"reasons":["first"]}'),
-            _event("critic_guardrail", text="reviewed"),
+        baseline=_watchlist_response(),
+        critic_mode="enforced",
+        synth_outputs=[
+            {
+                "proposed_decision": "watchlist",
+                "confidence": 0.5,
+                "thesis": "First draft.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            }
         ],
-    )
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: _watchlist_response().model_copy(deep=True),
-    )
-
-    response = workflow.analyze("NVDA")
+    ).analyze("NVDA")
 
     critic_step = [step for step in response.trace.steps if step.agent_name == "critic_guardrail"][0]
     assert critic_step.output == {
@@ -587,31 +698,26 @@ def test_critic_trace_output_summarizes_objections_and_decision_change(monkeypat
 
 
 def test_critic_mode_off_skips_policy_and_keeps_current_response(monkeypatch):
-    monkeypatch.setattr(workflow_module, "_critic_mode", lambda: "off")
     monkeypatch.setattr(
         workflow_module.AgenticAnalysisWorkflow,
         "_review_critique",
         lambda self, critique_request: (_ for _ in ()).throw(AssertionError("critic should not run")),
     )
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: _watchlist_response().model_copy(deep=True),
-    )
-
-    workflow = _workflow(
+    response = _blackboard_workflow(
         monkeypatch,
-        events=[
-            _event("decision_synthesizer", text='{"decision":"watchlist","confidence":0.5,"reasons":["first"]}'),
-            _event("critic_guardrail", text="skip"),
+        baseline=_watchlist_response(),
+        critic_mode="off",
+        synth_outputs=[
+            {
+                "proposed_decision": "watchlist",
+                "confidence": 0.5,
+                "thesis": "Watchlist draft.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            }
         ],
-    )
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: _watchlist_response().model_copy(deep=True),
-    )
-    response = workflow.analyze("NVDA")
+    ).analyze("NVDA")
 
     assert response.decision == "watchlist"
     assert response.critic_effect is None
@@ -631,25 +737,21 @@ def test_critic_shadow_mode_populates_effect_without_mutating_fields(monkeypatch
             objections=[_model_objection()],
         ),
     )
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: _watchlist_response().model_copy(deep=True),
-    )
-
-    workflow = _workflow(
+    response = _blackboard_workflow(
         monkeypatch,
-        events=[
-            _event("decision_synthesizer", text='{"decision":"watchlist","confidence":0.5,"reasons":["first"]}'),
-            _event("critic_guardrail", text="shadow"),
+        baseline=_watchlist_response(),
+        critic_mode="shadow",
+        synth_outputs=[
+            {
+                "proposed_decision": "watchlist",
+                "confidence": 0.5,
+                "thesis": "Shadow baseline draft.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            }
         ],
-    )
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: _watchlist_response().model_copy(deep=True),
-    )
-    response = workflow.analyze("NVDA")
+    ).analyze("NVDA")
 
     assert response.decision == "watchlist"
     assert response.confidence == 0.5
@@ -672,13 +774,7 @@ def test_money_fields_remain_identical_across_critic_modes(monkeypatch):
                 objections=[_model_objection()],
             ),
         )
-        response = _workflow(
-            monkeypatch,
-            events=[
-                _event("decision_synthesizer", text='{"decision":"watchlist","confidence":0.5,"reasons":["first"]}'),
-                _event("critic_guardrail", text=mode),
-            ],
-        ).analyze("NVDA")
+        response = _blackboard_workflow(monkeypatch, critic_mode=mode).analyze("NVDA")
         baseline = _deterministic_response()
         assert response.entry_range == baseline.entry_range
         assert response.stop_loss == baseline.stop_loss
@@ -699,13 +795,7 @@ def test_critic_trace_output_is_truncated_when_detail_is_oversized(monkeypatch):
         ),
     )
 
-    response = _workflow(
-        monkeypatch,
-        events=[
-            _event("decision_synthesizer", text='{"decision":"watchlist","confidence":0.5,"reasons":["first"]}'),
-            _event("critic_guardrail", text="failure"),
-        ],
-    ).analyze("NVDA")
+    response = _blackboard_workflow(monkeypatch, critic_mode="enforced").analyze("NVDA")
 
     critic_step = [step for step in response.trace.steps if step.agent_name == "critic_guardrail"][0]
     assert critic_step.status == "degraded"
@@ -721,16 +811,10 @@ def test_critic_token_usage_is_merged_into_trace_total(monkeypatch):
         critique_result=_critique_result(token_usage={"prompt_token_count": 7, "total_token_count": 11}),
     )
 
-    response = _workflow(
+    response = _blackboard_workflow(
         monkeypatch,
-        events=[
-            _event(
-                "decision_synthesizer",
-                text='{"decision":"watchlist","confidence":0.5,"reasons":["first"]}',
-                token_usage={"prompt_token_count": 2, "total_token_count": 3},
-            ),
-            _event("critic_guardrail", text="accepted"),
-        ],
+        critic_mode="enforced",
+        synth_token_usage={"prompt_token_count": 2, "total_token_count": 3},
     ).analyze("NVDA")
 
     assert response.trace.token_usage["prompt_token_count"] == 9
@@ -738,15 +822,9 @@ def test_critic_token_usage_is_merged_into_trace_total(monkeypatch):
 
 
 def test_trace_carries_cost_estimate_for_run_token_usage(monkeypatch):
-    response = _workflow(
+    response = _blackboard_workflow(
         monkeypatch,
-        events=[
-            _event(
-                "decision_synthesizer",
-                text='{"decision":"watchlist","confidence":0.5,"reasons":["first"]}',
-                token_usage={"prompt_token_count": 1000, "candidates_token_count": 500},
-            )
-        ],
+        synth_token_usage={"prompt_token_count": 1000, "candidates_token_count": 500},
     ).analyze("NVDA")
 
     trace = response.trace
@@ -759,9 +837,9 @@ def test_trace_carries_cost_estimate_for_run_token_usage(monkeypatch):
 def test_persisted_run_stores_cost_columns(monkeypatch, db_engine):
     run_id = "run-priced"
     monkeypatch.setattr(workflow_module, "uuid4", lambda: run_id)
-    _workflow(
+    _blackboard_workflow(
         monkeypatch,
-        events=[_event("decision_synthesizer", token_usage={"prompt_token_count": 1_000_000})],
+        synth_token_usage={"prompt_token_count": 1_000_000},
         engine=db_engine,
     ).analyze("NVDA")
 
@@ -773,8 +851,8 @@ def test_persisted_run_stores_cost_columns(monkeypatch, db_engine):
 
 
 def test_completed_non_deterministic_steps_do_not_exceed_event_count(monkeypatch):
-    events = [_event("fundamental_analyst"), _event("technical_analyst")]
-    response = _workflow(monkeypatch, events=events).analyze("NVDA")
+    events = [_event("fundamental_analyst"), _event("technical_analyst"), _event("specialist_policy_fold")]
+    response = _runner_workflow(monkeypatch, events=events).analyze("NVDA")
 
     deterministic_names = {"input_resolver", "deterministic_pipeline"}
     completed_non_deterministic = [
@@ -786,13 +864,16 @@ def test_completed_non_deterministic_steps_do_not_exceed_event_count(monkeypatch
 
 
 def test_explicit_file_recorder_writes_run_artifacts(monkeypatch, tmp_path):
+    _poison_network(monkeypatch)
+    settings = Settings(_env_file=None, FUNDAMENTAL_AGENT_MODE="off", TECHNICAL_AGENT_MODE="off", CRITIC_MODE="off")
+    monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
     monkeypatch.setattr(workflow_module, "resolve_ticker", lambda ticker_reference: _Resolved())
     monkeypatch.setattr(
         workflow_module,
         "analyze_request",
         lambda request, engine=None: _deterministic_response().model_copy(deep=True),
     )
-    registry = build_real_agent_registry(load_agent_config(Settings(_env_file=None)))
+    registry = build_real_agent_registry(load_agent_config(settings))
     monkeypatch.setattr(
         workflow_module,
         "build_agent_registry",
@@ -801,10 +882,14 @@ def test_explicit_file_recorder_writes_run_artifacts(monkeypatch, tmp_path):
     monkeypatch.setattr(workflow_module.AgenticAnalysisWorkflow, "_persist_trace", lambda self, trace: None)
     recorder = FileLlmIoRecorder(tmp_path / "run-1")
     recorder.run_directory.mkdir()
-    events = [_event("trade_analyst_supervisor"), _event("fundamental_analyst", text="bullish")]
+    events = [
+        _event("trade_analyst_supervisor"),
+        _event("fundamental_analyst", text="bullish"),
+        _event("specialist_policy_fold"),
+    ]
 
     workflow = AgenticAnalysisWorkflow(
-        load_agent_config(Settings(_env_file=None)),
+        load_agent_config(settings),
         runner_factory=lambda configured_registry, ticker: iter(events),
         llm_io_recorder=recorder,
     )
@@ -817,6 +902,7 @@ def test_explicit_file_recorder_writes_run_artifacts(monkeypatch, tmp_path):
         "002-user-message.json",
         "003-event-000.json",
         "003-event-001.json",
+        "003-event-002.json",
         "999-summary.json",
     ]
     run_config = json.loads((recorder.run_directory / "000-run-config.json").read_text(encoding="utf-8"))
@@ -834,16 +920,15 @@ def test_default_workflow_uses_null_recorder_when_capture_disabled(monkeypatch):
 
     monkeypatch.setattr(workflow_module, "build_llm_io_recorder", fake_builder)
 
-    workflow = _workflow(monkeypatch, events=[_event("fundamental_analyst")])
+    workflow = _runner_workflow(monkeypatch, events=[_event("fundamental_analyst"), _event("specialist_policy_fold")])
     workflow.llm_io_recorder = None
     response = workflow.analyze("NVDA")
 
     assert recorder_calls == [response.trace.run_id]
-    assert response.trace.adk_event_count == 1
+    assert response.trace.adk_event_count == 2
 
 
 def test_fundamental_mode_off_skips_context_builder(monkeypatch):
-    monkeypatch.setattr(workflow_module, "_fundamental_agent_mode", lambda: "off")
     monkeypatch.setattr(
         workflow_module,
         "build_fundamental_analysis_request",
@@ -855,21 +940,17 @@ def test_fundamental_mode_off_skips_context_builder(monkeypatch):
         lambda: (_ for _ in ()).throw(AssertionError("should not call analyst")),
     )
 
-    response = _workflow(monkeypatch, events=()).analyze("NVDA")
+    response = _blackboard_workflow(monkeypatch, fundamental_mode="off").analyze("NVDA")
 
     assert response.fundamental_agent_effect is None
+    assert "fundamental_context_builder" not in [step.agent_name for step in response.trace.steps]
+    fund_step = next(step for step in response.trace.steps if step.agent_name == "fundamental_analyst")
+    assert fund_step.token_usage == {}
 
 
 def test_fundamental_shadow_mode_records_counterfactual_without_changing_baseline(monkeypatch):
-    monkeypatch.setattr(workflow_module, "_fundamental_agent_mode", lambda: "shadow")
-    workflow = _workflow(monkeypatch, events=())
     baseline = _watchlist_response()
     baseline.diagnosis.checklist_score = 6
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: baseline.model_copy(deep=True),
-    )
     monkeypatch.setattr(workflow_module, "build_fundamental_analysis_request", lambda *a, **k: _request())
     monkeypatch.setattr(
         workflow_module,
@@ -877,7 +958,11 @@ def test_fundamental_shadow_mode_records_counterfactual_without_changing_baselin
         lambda: _AnalystStub(_assessment(accepted=True, adjustment=-2)),
     )
 
-    response = workflow.analyze("NVDA")
+    response = _blackboard_workflow(
+        monkeypatch,
+        baseline=baseline,
+        fundamental_mode="shadow",
+    ).analyze("NVDA")
 
     assert response.decision == "watchlist"
     assert response.fundamental_agent_effect is not None
@@ -889,13 +974,6 @@ def test_fundamental_shadow_mode_records_counterfactual_without_changing_baselin
 
 @pytest.mark.parametrize("adjustment", [1, 2])
 def test_fundamental_enforced_mode_rejects_promotion_without_creating_risk(monkeypatch, adjustment):
-    monkeypatch.setattr(workflow_module, "_fundamental_agent_mode", lambda: "enforced")
-    workflow = _workflow(monkeypatch, events=())
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: _watchlist_response().model_copy(deep=True),
-    )
     monkeypatch.setattr(workflow_module, "build_fundamental_analysis_request", lambda *a, **k: _request())
     monkeypatch.setattr(
         workflow_module,
@@ -903,7 +981,11 @@ def test_fundamental_enforced_mode_rejects_promotion_without_creating_risk(monke
         lambda: _AnalystStub(_assessment(accepted=True, adjustment=adjustment)),
     )
 
-    response = workflow.analyze("NVDA")
+    response = _blackboard_workflow(
+        monkeypatch,
+        baseline=_watchlist_response(),
+        fundamental_mode="enforced",
+    ).analyze("NVDA")
 
     assert response.decision == "watchlist"
     assert response.entry_range is None
@@ -918,50 +1000,26 @@ def test_fundamental_enforced_mode_rejects_promotion_without_creating_risk(monke
 
 
 def test_fundamental_enforced_mode_assesses_once_and_uses_typed_registry_view(monkeypatch):
-    monkeypatch.setattr(workflow_module, "_fundamental_agent_mode", lambda: "enforced")
     assessment = _assessment(accepted=True, adjustment=0).model_copy(
         update={"token_usage": {"total_token_count": 7}}
     )
     model_port_calls = []
-    registry_assessments = []
 
     class _CountingAnalyst:
         def assess(self, request):
             model_port_calls.append(request)
             return assessment
 
-    workflow = _workflow(
-        monkeypatch,
-        events=[
-            _event(
-                "fundamental_analyst",
-                text=json.dumps(
-                    {
-                        "status": "completed",
-                        "overall_signal": "positive",
-                        "proposed_score_adjustment": 0,
-                        "evidence_coverage": 0.5,
-                        "findings": [],
-                        "missing_information": [],
-                        "summary": "Assessment summary.",
-                    }
-                ),
-            )
-        ],
-    )
     monkeypatch.setattr(workflow_module, "build_fundamental_analysis_request", lambda *a, **k: _request())
     monkeypatch.setattr(workflow_module, "FundamentalAnalyst", lambda: _CountingAnalyst())
 
-    def capture_registry(config, engine=None, today=None, **kwargs):
-        registry_assessments.append(kwargs.get("fundamental_assessment"))
-        return AgentRegistry(tools={}, specialists={}, root_agent=None)
-
-    monkeypatch.setattr(workflow_module, "build_agent_registry", capture_registry)
-
-    response = workflow.analyze("NVDA")
+    response = _blackboard_workflow(
+        monkeypatch,
+        fundamental_mode="enforced",
+    ).analyze("NVDA")
 
     assert len(model_port_calls) == 1
-    assert registry_assessments == [assessment]
+    assert response.trace.token_usage["total_token_count"] == 7
     typed_step = next(
         step
         for step in response.trace.steps
@@ -973,7 +1031,6 @@ def test_fundamental_enforced_mode_assesses_once_and_uses_typed_registry_view(mo
 
 
 def test_technical_mode_off_skips_context_builder(monkeypatch):
-    monkeypatch.setattr(workflow_module, "_technical_agent_mode", lambda: "off")
     monkeypatch.setattr(
         workflow_module,
         "build_technical_analysis_request",
@@ -985,23 +1042,17 @@ def test_technical_mode_off_skips_context_builder(monkeypatch):
         lambda: (_ for _ in ()).throw(AssertionError("should not call analyst")),
     )
 
-    response = _workflow(monkeypatch, events=()).analyze("NVDA")
+    response = _blackboard_workflow(monkeypatch, technical_mode="off").analyze("NVDA")
 
     assert response.technical_agent_effect is None
     step_names = [step.agent_name for step in response.trace.steps]
     assert "technical_context_builder" not in step_names
     technical_step = [step for step in response.trace.steps if step.agent_name == "technical_analyst"][0]
-    assert technical_step.status == "skipped"
+    assert technical_step.token_usage == {}
+    assert json.loads(technical_step.output["text"]) == NEUTRAL_TECHNICAL_VIEW
 
 
 def test_technical_shadow_mode_records_counterfactual_without_changing_baseline(monkeypatch):
-    monkeypatch.setattr(workflow_module, "_technical_agent_mode", lambda: "shadow")
-    workflow = _workflow(monkeypatch, events=())
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: _trade_response(checklist_score=8).model_copy(deep=True),
-    )
     monkeypatch.setattr(workflow_module, "build_technical_analysis_request", lambda *a, **k: _technical_request())
     monkeypatch.setattr(
         workflow_module,
@@ -1009,7 +1060,11 @@ def test_technical_shadow_mode_records_counterfactual_without_changing_baseline(
         lambda: _AnalystStub(_technical_assessment(accepted=True, adjustment=-1)),
     )
 
-    response = workflow.analyze("NVDA")
+    response = _blackboard_workflow(
+        monkeypatch,
+        baseline=_trade_response(checklist_score=8),
+        technical_mode="shadow",
+    ).analyze("NVDA")
 
     assert response.decision == "trade"
     assert response.entry_range is not None
@@ -1024,13 +1079,6 @@ def test_technical_shadow_mode_records_counterfactual_without_changing_baseline(
 
 
 def test_technical_enforced_mode_downgrades_trade_and_clears_risk_fields(monkeypatch):
-    monkeypatch.setattr(workflow_module, "_technical_agent_mode", lambda: "enforced")
-    workflow = _workflow(monkeypatch, events=())
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: _trade_response(checklist_score=8).model_copy(deep=True),
-    )
     monkeypatch.setattr(workflow_module, "build_technical_analysis_request", lambda *a, **k: _technical_request())
     monkeypatch.setattr(
         workflow_module,
@@ -1038,7 +1086,11 @@ def test_technical_enforced_mode_downgrades_trade_and_clears_risk_fields(monkeyp
         lambda: _AnalystStub(_technical_assessment(accepted=True, adjustment=-1)),
     )
 
-    response = workflow.analyze("NVDA")
+    response = _blackboard_workflow(
+        monkeypatch,
+        baseline=_trade_response(checklist_score=8),
+        technical_mode="enforced",
+    ).analyze("NVDA")
 
     assert response.decision == "watchlist"
     assert response.entry_range is None
@@ -1053,13 +1105,6 @@ def test_technical_enforced_mode_downgrades_trade_and_clears_risk_fields(monkeyp
 
 
 def test_technical_failing_model_port_leaves_deterministic_response_unchanged(monkeypatch):
-    monkeypatch.setattr(workflow_module, "_technical_agent_mode", lambda: "enforced")
-    workflow = _workflow(monkeypatch, events=())
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: _trade_response(checklist_score=8).model_copy(deep=True),
-    )
     monkeypatch.setattr(workflow_module, "build_technical_analysis_request", lambda *a, **k: _technical_request())
     monkeypatch.setattr(
         workflow_module,
@@ -1069,7 +1114,11 @@ def test_technical_failing_model_port_leaves_deterministic_response_unchanged(mo
         ),
     )
 
-    response = workflow.analyze("NVDA")
+    response = _blackboard_workflow(
+        monkeypatch,
+        baseline=_trade_response(checklist_score=8),
+        technical_mode="enforced",
+    ).analyze("NVDA")
 
     assert response.decision == "trade"
     assert response.entry_range is not None
@@ -1465,22 +1514,19 @@ def _memo_output(decision: str = "watchlist", confidence: float = 0.5, thesis: s
     }
 
 
-def _typed_workflow(monkeypatch, model: _ScriptedSynthesizerModel, *, events=None):
-    monkeypatch.setattr(workflow_module, "_synthesizer_contract", lambda: "typed")
-    workflow = _workflow(
+def _typed_workflow(
+    monkeypatch,
+    model: _ScriptedSynthesizerModel,
+    *,
+    critic_mode: str = "off",
+    synthesizer=None,
+):
+    workflow = _blackboard_workflow(
         monkeypatch,
-        events=events
-        if events is not None
-        else [_event("decision_synthesizer", text="typed"), _event("critic_guardrail", text="clear")],
+        baseline=_watchlist_response().model_copy(update={"warnings": ["stale_price_data"]}, deep=True),
+        critic_mode=critic_mode,
     )
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: _watchlist_response().model_copy(
-            update={"warnings": ["stale_price_data"]}, deep=True
-        ),
-    )
-    workflow.decision_synthesizer = DecisionSynthesizer(model, max_retries=1)
+    workflow.decision_synthesizer = synthesizer or DecisionSynthesizer(model, max_retries=1)
     return workflow
 
 
@@ -1584,44 +1630,21 @@ def test_typed_synthesizer_promotion_is_ignored_even_if_the_service_returned_it(
 
 def test_typed_synthesizer_slot_in_registry_makes_no_llm_call(monkeypatch):
     captured: dict = {}
-    workflow = _typed_workflow(monkeypatch, _ScriptedSynthesizerModel(_memo_output()))
+    orig_build = build_real_agent_registry
 
-    def _capture(config, engine=None, today=None, **kwargs):
-        captured.update(kwargs)
-        return AgentRegistry(tools={}, specialists={}, root_agent=None)
+    def _capture(config, **kwargs):
+        registry = orig_build(config, **kwargs)
+        captured["synthesizer"] = registry.specialists[DECISION_SYNTHESIZER_NAME]
+        return registry
 
     monkeypatch.setattr(workflow_module, "build_agent_registry", _capture)
+    workflow = _typed_workflow(monkeypatch, _ScriptedSynthesizerModel(_memo_output()))
 
     response = workflow.analyze("NVDA")
 
+    assert isinstance(captured["synthesizer"], BlackboardSynthesizerAgent)
     assert response.memo is not None
-    assert "Decision: watchlist" in captured["synthesized_memo"]
-
-
-def test_legacy_synthesizer_contract_has_no_memo_and_no_effect(monkeypatch):
-    workflow = _workflow(
-        monkeypatch,
-        events=[_event("decision_synthesizer", text='{"decision":"watchlist","confidence":0.5,"reasons":[]}')],
-    )
-    monkeypatch.setattr(
-        workflow_module,
-        "analyze_request",
-        lambda request, engine=None: _watchlist_response().model_copy(deep=True),
-    )
-
-    response = workflow.analyze("NVDA")
-
-    assert response.memo is None
-    assert response.trace.synthesizer_effect is None
-
-
-def test_invalid_synthesizer_contract_is_rejected(monkeypatch):
-    monkeypatch.setenv("SYNTHESIZER_CONTRACT", "invalid")
-    workflow_module.get_settings.cache_clear()
-
-    with pytest.raises(ValueError, match="SYNTHESIZER_CONTRACT must be one of"):
-        workflow_module._synthesizer_contract()
-    workflow_module.get_settings.cache_clear()
+    assert _synthesizer_step(response).token_usage == {}
 
 
 def test_typed_revision_loop_reuses_the_synthesizer_with_critic_findings(monkeypatch):
@@ -1639,13 +1662,8 @@ def test_typed_revision_loop_reuses_the_synthesizer_with_critic_findings(monkeyp
             objections=[_model_objection()],
         ),
     )
-    monkeypatch.setattr(
-        workflow_module.AgenticAnalysisWorkflow,
-        "_build_revision_prompt",
-        lambda self, **kwargs: pytest.fail("Legacy revision prompt must not be used in typed mode."),
-    )
 
-    response = _typed_workflow(monkeypatch, model).analyze("NVDA")
+    response = _typed_workflow(monkeypatch, model, critic_mode="enforced").analyze("NVDA")
 
     assert len(model.prompts) == 2
     assert "Lower confidence." in model.prompts[1]
@@ -1665,7 +1683,7 @@ def test_typed_revision_loop_reuses_the_synthesizer_with_critic_findings(monkeyp
 def test_typed_memo_claims_reach_the_critic_draft(monkeypatch):
     seen_drafts: list[DraftRecommendation] = []
     _enable_critic(monkeypatch, mode="shadow")
-    workflow = _typed_workflow(monkeypatch, _ScriptedSynthesizerModel(_memo_output()))
+    workflow = _typed_workflow(monkeypatch, _ScriptedSynthesizerModel(_memo_output()), critic_mode="shadow")
     monkeypatch.setattr(
         workflow_module,
         "build_critique_request",
@@ -1680,18 +1698,11 @@ def test_typed_memo_claims_reach_the_critic_draft(monkeypatch):
 
 
 def _setup_real_adk_all_typed_workflow(monkeypatch, *, critic_mode: str):
-    import socket
-
-    def _reject_network(*_args, **_kwargs):
-        raise AssertionError("Live network calls are forbidden in offline workflow tests.")
-
-    monkeypatch.setattr(socket.socket, "connect", _reject_network)
-    monkeypatch.setattr(socket.socket, "connect_ex", _reject_network)
+    _poison_network(monkeypatch)
     settings = Settings(
         _env_file=None,
         FUNDAMENTAL_AGENT_MODE="enforced",
         TECHNICAL_AGENT_MODE="enforced",
-        SYNTHESIZER_CONTRACT="typed",
         CRITIC_MODE=critic_mode,
     )
     monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
@@ -1746,7 +1757,7 @@ def test_real_adk_runner_critic_mode_off_makes_zero_critic_calls_and_zero_tokens
     assert critic_step.status == "skipped"
     assert critic_step.output == {"reason": "critic_mode_off"}
     assert critic_step.token_usage == {}
-    assert response.trace.token_usage == {"total_token_count": 9}
+    assert response.trace.token_usage == {"total_token_count": 12}
     assert (
         evaluate_agentic_invariants(
             deterministic_response=baseline,
@@ -1775,7 +1786,7 @@ def test_real_adk_runner_typed_critic_view_runs_at_most_one_critic_call(monkeypa
     assert critic_step.output["source"] == "typed_critic_view"
     assert critic_step.output["adk_token_usage"] == {}
     assert critic_step.token_usage == {"prompt_token_count": 7, "total_token_count": 11}
-    assert response.trace.token_usage == {"prompt_token_count": 7, "total_token_count": 20}
+    assert response.trace.token_usage == {"prompt_token_count": 7, "total_token_count": 23}
     assert (
         evaluate_agentic_invariants(
             deterministic_response=baseline,
@@ -1792,13 +1803,14 @@ def test_redundant_adk_critic_tokens_trigger_trust_invariant_violations(monkeypa
     events = [
         _event("fundamental_analyst", text="ok"),
         _event("technical_analyst", text="ok"),
-        _event("decision_synthesizer", text='{"decision":"no_trade","confidence":0.0,"reasons":[]}'),
+        _event("specialist_policy_fold"),
+        _event("decision_synthesizer"),
         _event("critic_guardrail", text="redundant", token_usage={"prompt_token_count": 4, "total_token_count": 9}),
     ]
     baseline = _deterministic_response()
 
     _enable_critic(monkeypatch, mode="enforced")
-    enforced_response = _workflow(monkeypatch, events=events).analyze("NVDA")
+    enforced_response = _runner_workflow(monkeypatch, events=events, critic_mode="enforced").analyze("NVDA")
     enforced_violations = evaluate_agentic_invariants(
         deterministic_response=baseline,
         agentic_response=enforced_response,
@@ -1807,7 +1819,7 @@ def test_redundant_adk_critic_tokens_trigger_trust_invariant_violations(monkeypa
     assert "critic_redundant_adk_tokens" in {violation.code for violation in enforced_violations}
 
     monkeypatch.setattr(workflow_module, "_critic_mode", lambda: "off")
-    off_response = _workflow(monkeypatch, events=events).analyze("NVDA")
+    off_response = _runner_workflow(monkeypatch, events=events, critic_mode="off").analyze("NVDA")
     off_violations = evaluate_agentic_invariants(
         deterministic_response=baseline,
         agentic_response=off_response,
@@ -1817,3 +1829,65 @@ def test_redundant_adk_critic_tokens_trigger_trust_invariant_violations(monkeypa
     assert {"critic_redundant_adk_tokens", "critic_skipped_step_nonzero_tokens"} <= {
         violation.code for violation in off_violations
     }
+
+
+def test_real_adk_workflow_all_modes_off_runs_zero_llm_calls_and_zero_tokens_on_specialists_and_critic(monkeypatch):
+    from app.trust.invariants import CRITIC_OFF_ALLOWED_SKIPS, evaluate_agentic_invariants
+
+    monkeypatch.setattr(
+        workflow_module,
+        "build_fundamental_analysis_request",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("Fundamental builder must not run when off.")),
+    )
+    monkeypatch.setattr(
+        workflow_module,
+        "FundamentalAnalyst",
+        lambda: (_ for _ in ()).throw(AssertionError("FundamentalAnalyst must not run when off.")),
+    )
+    monkeypatch.setattr(
+        workflow_module,
+        "build_technical_analysis_request",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("Technical builder must not run when off.")),
+    )
+    monkeypatch.setattr(
+        workflow_module,
+        "TechnicalAnalyst",
+        lambda: (_ for _ in ()).throw(AssertionError("TechnicalAnalyst must not run when off.")),
+    )
+    monkeypatch.setattr(
+        workflow_module.AgenticAnalysisWorkflow,
+        "_review_critique",
+        lambda self, critique_request: (_ for _ in ()).throw(AssertionError("Critic must not run when off.")),
+    )
+
+    baseline = _deterministic_response()
+    response = _blackboard_workflow(
+        monkeypatch,
+        baseline=baseline,
+        fundamental_mode="off",
+        technical_mode="off",
+        critic_mode="off",
+        synth_token_usage={},
+    ).analyze("NVDA")
+
+    fund_step = next(step for step in response.trace.steps if step.agent_name == "fundamental_analyst")
+    tech_step = next(step for step in response.trace.steps if step.agent_name == "technical_analyst")
+    critic_step = next(step for step in response.trace.steps if step.agent_name == "critic_guardrail")
+    assert fund_step.token_usage == {}
+    assert tech_step.token_usage == {}
+    assert critic_step.status == "skipped"
+    assert critic_step.output == {"reason": "critic_mode_off"}
+    assert critic_step.token_usage == {}
+    assert response.fundamental_agent_effect is None
+    assert response.technical_agent_effect is None
+    assert response.critic_effect is None
+    assert response.trace.synthesizer_effect is not None
+    assert (
+        evaluate_agentic_invariants(
+            deterministic_response=baseline,
+            agentic_response=response,
+            trace=response.trace,
+            allowed_skip_reasons=CRITIC_OFF_ALLOWED_SKIPS,
+        )
+        == []
+    )

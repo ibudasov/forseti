@@ -33,11 +33,10 @@ from the decision the previous stage produced:
   (`published_at <= snapshot_at`) `pgvector` evidence lookup deduplicated
   against `FundamentalAnalysisRequest.evidence_chunks` and passes the tension
   and supplemental chunks into `DecisionSynthesisRequest` and `CritiqueRequest`.
-- The Critic runs last on the unified ADK blackboard (`BlackboardCriticAgent` /
-  `TypedCriticViewAgent`), executing at most one Critic LLM call per run in
-  `shadow`/`enforced` modes and zero LLM calls / zero tokens when
-  `CRITIC_MODE=off` (enforced by `check_critic_step_zero_redundant_tokens` in
-  `app/trust/invariants.py`).
+- The Critic runs last on the unified ADK blackboard (`BlackboardCriticAgent`),
+  executing at most one Critic LLM call per run in `shadow`/`enforced` modes and
+  zero LLM calls / zero tokens when `CRITIC_MODE=off` (enforced by
+  `check_critic_step_zero_redundant_tokens` in `app/trust/invariants.py`).
 
 ## What the Critic checks
 
@@ -141,6 +140,7 @@ The persisted `critic_effect.reason_codes` field may contain these policy codes:
 
 - `guardrail_rejected: risk_number_mismatch`
 - `guardrail_rejected: decision_upgrade_attempt`
+- `guardrail_rejected: memo_claim_mismatch`
 - `guardrail_forced_no_trade`
 - `guardrail_capped_watchlist`
 - `guardrail_analyst_contradiction`
@@ -157,12 +157,18 @@ for example `provider_error:timeout`, `unknown_chunk_citation`, or
 
 ## Warning strings
 
-The workflow warning strings that matter operationally are:
+The workflow warning string that matters operationally for Critic revisions is:
 
-- `critic_revision_failed` — the bounded rewrite could not be parsed or failed
-  validation
-- `guardrail_rejected` — the upstream Decision Synthesizer attempted to mutate
-  deterministic risk math before the Critic stage
+- `critic_revision_failed` — the bounded rewrite could not be parsed, failed
+  validation, or was rejected by the deterministic post-revision gate
+
+Guardrail rejections (`guardrail_rejected: risk_number_mismatch`,
+`guardrail_rejected: decision_upgrade_attempt`,
+`guardrail_rejected: memo_claim_mismatch`) are persisted in
+`critic_effect.reason_codes` (listed above), while `DecisionSynthesizer`
+failures fall back deterministically with `synthesis_fallback` on the
+`decision_synthesizer` trace step rather than emitting a legacy
+`guardrail_rejected` workflow warning.
 
 ## Reading `critic_effect`
 

@@ -71,7 +71,6 @@ def execute_preflight(args: argparse.Namespace) -> tuple[dict[str, Any], Path]:
         "fundamental": settings.FUNDAMENTAL_AGENT_MODE,
         "technical": settings.TECHNICAL_AGENT_MODE,
         "critic": settings.CRITIC_MODE,
-        "synthesizer_contract": settings.SYNTHESIZER_CONTRACT,
     }
     report_dir = Path(args.report_dir).resolve()
     report_dir.mkdir(parents=True, exist_ok=True)

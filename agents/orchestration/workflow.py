@@ -2,21 +2,16 @@
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import os
 import time
-from dataclasses import dataclass, field as dataclass_field
-from datetime import date, datetime, time as dt_time, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Callable, Iterable, Literal, Mapping, Optional, Sequence, cast
 from uuid import uuid4
 
-from pydantic import ValidationError
-
-from agents.config import HARD_RULES_TEXT
 from agents.config import AgentWorkflowConfig
 from agents.observability.llm_io_recorder import build_llm_io_recorder
 from agents.orchestration.adk_events import (
@@ -29,15 +24,10 @@ from agents.orchestration.adk_events import (
 from agents.orchestration.blackboard import (
     MAX_CRITIC_REVISIONS,
     BlackboardRuntime,
-    BoundedRevisionOutcome,
-    DecisionSynthesis,
     _DecisionRevisionResult,
-    _FundamentalAssessmentOutcome,
-    _TechnicalAssessmentOutcome,
+    apply_downgrade_only_transition,
     apply_technical_effect_to_response,
-    enforce_downgrade_only,
     read_state_model,
-    run_bounded_critic_revision,
     validate_risk_output,
     write_state_model,
 )
@@ -83,13 +73,10 @@ from app.rag.embedding import EmbeddingClient, embedding_usage_of
 from app.schemas.analyze import AnalysisTrace, AnalyzeRequest, AnalyzeResponse, TraceStep
 from app.schemas.critique import (
     CritiqueObjection,
-    CritiqueRequest,
     CritiqueResult,
     CritiqueRevisionTarget,
-    DraftRecommendation,
 )
 from app.schemas.fundamentals import (
-    EvidenceChunkInput,
     FundamentalAnalysisRequest,
     FundamentalAssessmentResult,
 )
@@ -97,24 +84,17 @@ from app.schemas.memo import DecisionMemo, SynthesizerEffect
 from app.schemas.synthesis import DecisionMemoResult, DecisionSynthesisRequest
 from app.schemas.technicals import TechnicalAgentEffect, TechnicalAnalysisRequest, TechnicalAssessmentResult
 from app.schemas.tension import CrossDomainTension
-from app.services.critic import Critic, RetryableModelError
-from app.services.critic_policy import apply_critic_policy
+from app.services.critic import Critic
 from app.services.critic_rules import evaluate_deterministic_objections
-from app.services.cross_domain_tension import CrossDomainTensionResolution, resolve_cross_domain_tension
+from app.services.cross_domain_tension import resolve_cross_domain_tension
 from app.services.trace_cost import price_trace
 from app.services.decision_synthesizer import DecisionSynthesizer, build_decision_memo, memo_hash
-from app.services.critique_context import (
-    build_analyst_views,
-    build_critique_request,
-    build_draft_from_response,
-)
+from app.services.critique_context import build_critique_request
 from app.services.fundamental_analyst import FundamentalAnalyst
 from app.services.fundamental_context import build_fundamental_analysis_request
-from app.services.fundamental_policy import apply_fundamental_policy
 from app.services.synthesis_context import build_synthesis_request
 from app.services.technical_analyst import TechnicalAnalyst
 from app.services.technical_context import build_technical_analysis_request
-from app.services.technical_policy import apply_technical_policy
 from app.services.analyzer import analyze_request
 from app.services.agent_run_dates import resolve_agent_run_as_of_date
 from app.settings import get_settings
@@ -123,12 +103,10 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "AgenticAnalysisWorkflow",
-    "DecisionSynthesis",
     "GoogleWorkflowError",
     "MAX_CRITIC_REVISIONS",
     "RunnerFactory",
     "UnresolvableTickerError",
-    "enforce_downgrade_only",
     "load_trace",
     "validate_risk_output",
 ]
@@ -211,96 +189,7 @@ class _TypedSynthesisRun:
         )
 
 
-@dataclass(frozen=True)
-class _CriticStepResult:
-    step: _PendingTraceStep
-    synthesis_retries: int = 0
-    additional_token_usage: dict[str, int] = dataclass_field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class _ModelOutput:
-    text: str
-    token_usage: dict[str, int]
-
-
-def _decision_rank(decision: str) -> int:
-    return {"no_trade": 0, "watchlist": 1, "trade": 2}[decision]
-
-
-def _downgrade_only_outcome(
-    *,
-    baseline_decision: str,
-    baseline_confidence: float,
-    proposed_decision: str,
-    proposed_confidence: float,
-) -> tuple[Literal["trade", "watchlist", "no_trade"], float]:
-    decision = cast(Literal["trade", "watchlist", "no_trade"], proposed_decision)
-    if _decision_rank(decision) > _decision_rank(baseline_decision):
-        decision = cast(Literal["trade", "watchlist", "no_trade"], baseline_decision)
-    confidence = min(proposed_confidence, baseline_confidence)
-    return decision, confidence
-
-
-def _token_usage(response: Any) -> dict[str, int]:
-    usage_metadata = getattr(response, "usage_metadata", None)
-    if usage_metadata is None:
-        return {}
-    return {
-        key: int(value)
-        for key in (
-            "prompt_token_count",
-            "candidates_token_count",
-            "total_token_count",
-            "thoughts_token_count",
-            "cached_content_token_count",
-        )
-        if (value := getattr(usage_metadata, key, None)) is not None
-    }
-
-
-class _GeminiDecisionRevisionModel:
-    def __init__(
-        self,
-        *,
-        model_name: str,
-        vertex_project: str | None,
-        vertex_location: str,
-        temperature: float,
-    ) -> None:
-        self.model_name = model_name
-        self._vertex_project = vertex_project
-        self._vertex_location = vertex_location
-        self._temperature = temperature
-
-    def generate(self, prompt: str) -> _ModelOutput:
-        if not self._vertex_project:
-            raise RetryableModelError("vertex_project_not_configured")
-        try:
-            import vertexai
-            from vertexai.generative_models import GenerativeModel
-
-            vertexai.init(project=self._vertex_project, location=self._vertex_location)
-            response = GenerativeModel(self.model_name).generate_content(
-                prompt,
-                generation_config={
-                    "temperature": self._temperature,
-                    "response_mime_type": "application/json",
-                },
-            )
-        except Exception as exc:
-            raise RetryableModelError(str(exc)) from exc
-        return _ModelOutput(text=response.text, token_usage=_token_usage(response))
-
-
 RunnerFactory = Callable[[AgentRegistry, str], Iterable[Any]]
-
-
-def _synthesis_token_usage(typed_synthesis: "_TypedSynthesisRun | None") -> dict[str, int]:
-    token_usage: dict[str, int] = {}
-    if typed_synthesis is not None:
-        _merge_token_usage(token_usage, typed_synthesis.result.token_usage)
-    return token_usage
 
 
 def _merge_token_usage(total: dict[str, int], event_usage: dict[str, int]) -> None:
@@ -326,20 +215,18 @@ def _merge_adk_event_token_usage(
     _merge_token_usage(total, event_usage)
 
 
-def _skipped_critic_step(latency_ms: float, adk_token_usage: dict[str, int]) -> _CriticStepResult:
+def _skipped_critic_step(latency_ms: float, adk_token_usage: dict[str, int]) -> _PendingTraceStep:
     nonzero_adk_usage = _nonzero_token_usage(adk_token_usage)
     output: dict[str, Any] = {"reason": "critic_mode_off"}
     if nonzero_adk_usage:
         output["adk_token_usage"] = nonzero_adk_usage
-    return _CriticStepResult(
-        step=_PendingTraceStep(
-            status="skipped",
-            reason="critic_mode_off",
-            tool_calls=[],
-            output=output,
-            latency_ms=latency_ms,
-            token_usage=nonzero_adk_usage,
-        )
+    return _PendingTraceStep(
+        status="skipped",
+        reason="critic_mode_off",
+        tool_calls=[],
+        output=output,
+        latency_ms=latency_ms,
+        token_usage=nonzero_adk_usage,
     )
 
 
@@ -360,47 +247,6 @@ def _typed_analyst_trace_output(text: str) -> dict[str, Any]:
     except (TypeError, ValueError):
         rendered = {"text": text}
     return {"source": "typed_assessment", **rendered}
-
-
-def _objection_counts_by_severity(objections: Iterable[CritiqueObjection]) -> dict[str, int]:
-    return dict(Counter(objection.severity for objection in objections))
-
-
-def _critic_findings(critique_result: CritiqueResult) -> list[str]:
-    response = critique_result.response
-    findings = [response.revision_instructions, *(objection.claim for objection in response.objections)]
-    return [finding for finding in findings if finding.strip()]
-
-
-def _serialize_critic_objections(objections: Iterable[CritiqueObjection]) -> list[dict[str, str]]:
-    serialized: list[dict[str, str]] = []
-    for objection in objections:
-        references = []
-        if objection.metric_ids:
-            references.append(f"metrics={','.join(objection.metric_ids)}")
-        if objection.chunk_ids:
-            references.append(f"chunks={','.join(str(chunk_id) for chunk_id in objection.chunk_ids)}")
-        if objection.warning_codes:
-            references.append(f"warnings={','.join(objection.warning_codes)}")
-        reference_suffix = f" ({'; '.join(references)})" if references else ""
-        serialized.append(
-            {
-                "objection_code": objection.objection_id,
-                "category": objection.category,
-                "severity": objection.severity,
-                "source": objection.source,
-                "reason": f"{objection.category}: {objection.claim}{reference_suffix}"[:240],
-            }
-        )
-    return serialized
-
-
-def _update_critic_trace_output(step: _PendingTraceStep, effect: Any) -> None:
-    if step.output is None:
-        return
-    step.output["baseline_decision"] = effect.baseline_decision
-    step.output["final_decision"] = effect.final_decision
-    step.output["reason_codes"] = list(effect.reason_codes)
 
 
 def _apply_technical_effect_to_response(effect: TechnicalAgentEffect, response: AnalyzeResponse) -> None:
@@ -432,13 +278,6 @@ def _critic_mode() -> Literal["off", "shadow", "enforced"]:
     return cast(Literal["off", "shadow", "enforced"], mode)
 
 
-def _synthesizer_contract() -> Literal["legacy", "typed"]:
-    contract = get_settings().SYNTHESIZER_CONTRACT.strip().lower()
-    if contract not in {"legacy", "typed"}:
-        raise ValueError("SYNTHESIZER_CONTRACT must be one of ('legacy', 'typed').")
-    return cast(Literal["legacy", "typed"], contract)
-
-
 def _deterministic_fields(response: AnalyzeResponse) -> dict[str, Any]:
     return {
         "decision": response.decision,
@@ -452,19 +291,6 @@ def _deterministic_fields(response: AnalyzeResponse) -> dict[str, Any]:
         "warnings": sorted(set(response.warnings)),
         "reasons": list(response.reasons),
     }
-
-
-def _resolve_snapshot_at(
-    *,
-    effective_as_of: date,
-    fundamental_outcome: _FundamentalAssessmentOutcome | None,
-    technical_outcome: _TechnicalAssessmentOutcome | None,
-) -> datetime:
-    if fundamental_outcome is not None:
-        return fundamental_outcome.context.snapshot_at
-    if technical_outcome is not None:
-        return technical_outcome.context.snapshot_at
-    return datetime.combine(effective_as_of, dt_time.max, tzinfo=timezone.utc)
 
 
 def _runner_ignores_registry(runner_factory: RunnerFactory) -> bool:
@@ -518,165 +344,32 @@ class AgenticAnalysisWorkflow:
 
         fundamental_mode = _fundamental_agent_mode()
         technical_mode = _technical_agent_mode()
-        synthesizer_contract = _synthesizer_contract()
         critic_mode = _critic_mode()
-        if self._can_run_in_adk_blackboard(
+        runtime = self._build_blackboard_runtime(
             fundamental_mode=fundamental_mode,
             technical_mode=technical_mode,
-            synthesizer_contract=synthesizer_contract,
             critic_mode=critic_mode,
-        ):
-            runtime = self._build_blackboard_runtime(
-                fundamental_mode=fundamental_mode,
-                technical_mode=technical_mode,
-                synthesizer_contract=synthesizer_contract,
-                critic_mode=critic_mode,
-            )
-            registry = self._build_registry(
-                trace_recorder,
-                warnings,
-                today=analysis_date,
-                fundamental_mode=fundamental_mode,
-                technical_mode=technical_mode,
-                synthesizer_contract=synthesizer_contract,
-                critic_mode=critic_mode,
-                blackboard_runtime=runtime,
-                defer_retriever_skip=True,
-            )
-            if registry.root_agent is not None and SPECIALIST_POLICY_FOLD_NAME in registry.specialists:
-                return self._execute_blackboard_run(
-                    registry=registry,
-                    resolved_ticker=resolved_ticker,
-                    request=request,
-                    run_id=run_id,
-                    analysis_date=analysis_date,
-                    effective_as_of=effective_as_of,
-                    deterministic_snapshot=deterministic_snapshot,
-                    response=response,
-                    trace_recorder=trace_recorder,
-                    warnings=warnings,
-                    recorder=recorder,
-                    started_at=started_at,
-                )
-            if RETRIEVER_TOOL_NAME not in registry.tools:
-                trace_recorder.record_skipped(RETRIEVER_TOOL_NAME, "retriever_tool_unavailable")
-
-        fundamental_outcome, technical_outcome = self._assess_specialists(
-            run_id=run_id,
-            request=request,
-            as_of=effective_as_of,
-        )
-        fundamental_assessment = self._fold_fundamental_outcome(
-            outcome=fundamental_outcome,
-            response=response,
-            trace_recorder=trace_recorder,
-        )
-        defer_technical_trace = fundamental_outcome is None and technical_outcome is not None
-        technical_assessment = self._fold_technical_outcome(
-            outcome=technical_outcome,
-            deterministic_response=deterministic_snapshot,
-            response=response,
-            trace_recorder=trace_recorder,
-            record_trace=not defer_technical_trace,
-        )
-        deferred_technical = (
-            (technical_outcome, deterministic_snapshot, response)
-            if defer_technical_trace and technical_outcome is not None
-            else None
-        )
-        snapshot_at = _resolve_snapshot_at(
-            effective_as_of=effective_as_of,
-            fundamental_outcome=fundamental_outcome,
-            technical_outcome=technical_outcome,
-        )
-        tension_resolution = self._resolve_cross_domain_tension(
-            ticker=resolved_ticker,
-            snapshot_at=snapshot_at,
-            fundamental_outcome=fundamental_outcome,
-            technical_outcome=technical_outcome,
-            fundamental_assessment=fundamental_assessment,
-            technical_assessment=technical_assessment,
-            trace_recorder=trace_recorder,
-        )
-        typed_synthesis = self._synthesize_typed_memo_if_enabled(
-            run_id=run_id,
-            response=response,
-            fundamental_assessment=fundamental_assessment,
-            technical_assessment=technical_assessment,
-            as_of_date=effective_as_of,
-            snapshot_at=snapshot_at,
-            cross_domain_tension=tension_resolution.tension,
-            supplemental_evidence_chunks=tension_resolution.supplemental_chunks,
         )
         registry = self._build_registry(
-            trace_recorder,
             warnings,
             today=analysis_date,
-            fundamental_assessment=fundamental_assessment,
-            technical_assessment=technical_assessment,
-            synthesized_memo=typed_synthesis.result.rendered_memo if typed_synthesis is not None else None,
+            fundamental_mode=fundamental_mode,
+            technical_mode=technical_mode,
             critic_mode=critic_mode,
+            blackboard_runtime=runtime,
         )
-
-        self._record_run_metadata(recorder, run_id, resolved_ticker, registry, today=analysis_date)
-        user_message = f"Analyze ticker {resolved_ticker}"
-        recorder.record_user_message(user_message)
-
-        try:
-            adk_result = self._run_adk(
-                registry,
-                resolved_ticker,
-                request=request,
-                run_id=run_id,
-                trace_recorder=trace_recorder,
-                response=response,
-                baseline=build_draft_from_response(response, source="deterministic"),
-                fundamental_assessment=fundamental_assessment,
-                technical_assessment=technical_assessment,
-                typed_synthesis=typed_synthesis,
-                effective_as_of=effective_as_of,
-                snapshot_at=snapshot_at,
-                fundamental_request=fundamental_outcome.context if fundamental_outcome is not None else None,
-                cross_domain_tension=tension_resolution.tension,
-                supplemental_evidence_chunks=tension_resolution.supplemental_chunks,
-                deferred_technical=deferred_technical,
-                recorder=recorder,
-            )
-        except _AdkExecutionError as exc:
-            self._record_unreached_specialists(
-                trace_recorder,
-                exc.result.observed_agents,
-                deferred_technical=deferred_technical,
-            )
-            return self._handle_adk_execution_error(
-                exc=exc,
-                run_id=run_id,
-                resolved_ticker=resolved_ticker,
-                analysis_date=analysis_date,
-                trace_recorder=trace_recorder,
-                response=response,
-                warnings=warnings,
-                started_at=started_at,
-                typed_synthesis=typed_synthesis,
-                recorder=recorder,
-            )
-
-        self._record_unreached_specialists(
-            trace_recorder,
-            adk_result.observed_agents,
-            deferred_technical=deferred_technical,
-        )
-        return self._finalize_analysis_response(
-            run_id=run_id,
+        return self._execute_blackboard_run(
+            registry=registry,
             resolved_ticker=resolved_ticker,
+            run_id=run_id,
             analysis_date=analysis_date,
-            trace_recorder=trace_recorder,
+            effective_as_of=effective_as_of,
+            deterministic_snapshot=deterministic_snapshot,
             response=response,
+            trace_recorder=trace_recorder,
             warnings=warnings,
-            adk_result=adk_result,
-            started_at=started_at,
-            typed_synthesis=typed_synthesis,
             recorder=recorder,
+            started_at=started_at,
         )
 
     def _resolve_ticker(self, ticker_reference: str, trace_recorder: TraceRecorder) -> str:
@@ -711,34 +404,11 @@ class AgenticAnalysisWorkflow:
         )
         return response
 
-    def _can_run_in_adk_blackboard(
-        self,
-        *,
-        fundamental_mode: Literal["off", "shadow", "enforced"],
-        technical_mode: Literal["off", "shadow", "enforced"],
-        synthesizer_contract: Literal["legacy", "typed"],
-        critic_mode: Literal["off", "shadow", "enforced"],
-    ) -> bool:
-        if _runner_ignores_registry(self.runner_factory):
-            return False
-        uses_registry = self.runner_factory == self._default_runner_factory or bool(
-            getattr(self.runner_factory, "executes_registry", False)
-        )
-        if not uses_registry:
-            return False
-        return (
-            fundamental_mode != "off"
-            or technical_mode != "off"
-            or synthesizer_contract == "typed"
-            or critic_mode != "off"
-        )
-
     def _build_blackboard_runtime(
         self,
         *,
         fundamental_mode: Literal["off", "shadow", "enforced"],
         technical_mode: Literal["off", "shadow", "enforced"],
-        synthesizer_contract: Literal["legacy", "typed"],
         critic_mode: Literal["off", "shadow", "enforced"],
     ) -> BlackboardRuntime:
         return BlackboardRuntime(
@@ -747,7 +417,6 @@ class AgenticAnalysisWorkflow:
             embedding_client_provider=lambda: self.embedding_client,
             fundamental_mode=fundamental_mode,
             technical_mode=technical_mode,
-            synthesizer_contract=synthesizer_contract,
             critic_mode=critic_mode,
             config=self.config,
             decision_synthesizer_provider=self._typed_synthesizer,
@@ -762,37 +431,26 @@ class AgenticAnalysisWorkflow:
             review_critique_fn=self._review_critique,
             request_synthesis_revision_fn=lambda **kwargs: self._request_synthesis_revision(**kwargs),
             validate_risk_output_fn=lambda proposal, resp: validate_risk_output(proposal, resp),
-            fundamental_mode_fn=_fundamental_agent_mode,
-            technical_mode_fn=_technical_agent_mode,
-            synthesizer_contract_fn=_synthesizer_contract,
-            critic_mode_fn=_critic_mode,
+            fundamental_mode_fn=lambda: _fundamental_agent_mode(),
+            technical_mode_fn=lambda: _technical_agent_mode(),
+            critic_mode_fn=lambda: _critic_mode(),
         )
 
     def _build_registry(
         self,
-        trace_recorder: TraceRecorder,
         warnings: list[str],
         *,
         today: date | None,
-        fundamental_assessment: FundamentalAssessmentResult | None = None,
-        technical_assessment: TechnicalAssessmentResult | None = None,
-        synthesized_memo: str | None = None,
         critic_mode: Literal["off", "shadow", "enforced"] | None = None,
         fundamental_mode: Literal["off", "shadow", "enforced"] | None = None,
         technical_mode: Literal["off", "shadow", "enforced"] | None = None,
-        synthesizer_contract: Literal["legacy", "typed"] | None = None,
         blackboard_runtime: BlackboardRuntime | None = None,
-        defer_retriever_skip: bool = False,
     ) -> AgentRegistry:
         optional_kwargs = {
             "embedding_client": self.embedding_client,
-            "fundamental_assessment": fundamental_assessment,
-            "technical_assessment": technical_assessment,
-            "synthesized_memo": synthesized_memo,
             "critic_mode": critic_mode,
             "fundamental_mode": fundamental_mode,
             "technical_mode": technical_mode,
-            "synthesizer_contract": synthesizer_contract,
             "blackboard_runtime": blackboard_runtime,
         }
         registry_kwargs: dict[str, Any] = {
@@ -805,8 +463,6 @@ class AgenticAnalysisWorkflow:
         if _runner_ignores_registry(self.runner_factory):
             return registry
         if RETRIEVER_TOOL_NAME not in registry.tools:
-            if not defer_retriever_skip:
-                trace_recorder.record_skipped(RETRIEVER_TOOL_NAME, "retriever_tool_unavailable")
             warnings.append("retriever_tool_unavailable")
         return registry
 
@@ -815,7 +471,6 @@ class AgenticAnalysisWorkflow:
         *,
         registry: AgentRegistry,
         resolved_ticker: str,
-        request: AnalyzeRequest,
         run_id: str,
         analysis_date: date | None,
         effective_as_of: date,
@@ -826,7 +481,6 @@ class AgenticAnalysisWorkflow:
         recorder: Any,
         started_at: float,
     ) -> AnalyzeResponse:
-        del request
         self._record_run_metadata(recorder, run_id, resolved_ticker, registry, today=analysis_date)
         recorder.record_user_message(f"Analyze ticker {resolved_ticker}")
         initial_state: dict[str, Any] = {
@@ -1180,6 +834,7 @@ class AgenticAnalysisWorkflow:
         tech_res = read_state_model(state, TECHNICAL_ASSESSMENT_KEY, TechnicalAssessmentResult)
 
         if fund_req is not None and fund_res is not None:
+            _merge_token_usage(token_usage, fund_res.token_usage)
             self._record_fundamental_steps_from_state(
                 fund_req=fund_req,
                 fund_res=fund_res,
@@ -1198,6 +853,7 @@ class AgenticAnalysisWorkflow:
             )
 
         if tech_req is not None and tech_res is not None:
+            _merge_token_usage(token_usage, tech_res.token_usage)
             self._record_technical_steps_from_state(
                 tech_req=tech_req,
                 tech_res=tech_res,
@@ -1321,19 +977,22 @@ class AgenticAnalysisWorkflow:
         usage: dict[str, int],
         token_usage: dict[str, int],
     ) -> tuple[_PendingTraceStep, DecisionMemoResult | None]:
+        del warnings
         _merge_adk_event_token_usage(token_usage, author=DECISION_SYNTHESIZER_NAME, event_usage=usage)
         memo_result = read_state_model(state, DECISION_MEMO_RESULT_KEY, DecisionMemoResult)
         synth_request = read_state_model(state, DECISION_SYNTHESIS_REQUEST_KEY, DecisionSynthesisRequest)
         if memo_result is None or synth_request is None:
-            step = self._build_decision_synthesizer_step(
-                response=response,
-                warnings=warnings,
-                text=text,
-                tool_calls=tool_calls,
-                latency_ms=latency_ms,
-                token_usage=usage,
+            return (
+                _PendingTraceStep(
+                    status="degraded",
+                    reason="missing_typed_synthesis",
+                    tool_calls=tool_calls,
+                    output={"text": text} if text else None,
+                    latency_ms=latency_ms,
+                    token_usage=usage,
+                ),
+                None,
             )
-            return step, None
 
         _merge_token_usage(token_usage, memo_result.token_usage)
         typed_run = _TypedSynthesisRun(request=synth_request, results=[memo_result])
@@ -1360,9 +1019,9 @@ class AgenticAnalysisWorkflow:
         _merge_adk_event_token_usage(token_usage, author=CRITIC_NAME, event_usage=usage)
         mode = _critic_mode()
         if mode == "off":
-            critic_result = _skipped_critic_step(latency_ms, usage)
+            critic_step = _skipped_critic_step(latency_ms, usage)
             self._flush_pending_synthesis(trace_recorder, pending_synthesis)
-            self._record_pending_step(trace_recorder, CRITIC_NAME, critic_result.step)
+            self._record_pending_step(trace_recorder, CRITIC_NAME, critic_step)
             return None
 
         meta = dict(state.get(CRITIC_STEP_META_KEY) or {})
@@ -1375,7 +1034,6 @@ class AgenticAnalysisWorkflow:
         self._update_pending_synthesis_from_blackboard_meta(
             pending_synthesis=pending_synthesis,
             meta=meta,
-            is_typed=DECISION_MEMO_RESULT_KEY in state,
         )
         self._flush_pending_synthesis(
             trace_recorder,
@@ -1428,7 +1086,6 @@ class AgenticAnalysisWorkflow:
         *,
         pending_synthesis: _PendingTraceStep | None,
         meta: dict[str, Any],
-        is_typed: bool,
     ) -> None:
         if pending_synthesis is None:
             return
@@ -1454,11 +1111,6 @@ class AgenticAnalysisWorkflow:
                 "revision_targets": list(meta.get("revision_targets") or []),
             }
             pending_synthesis.latency_ms += float(meta.get("revision_latency_ms", 0.0))
-            if not is_typed:
-                pending_synthesis.token_usage = _merged_token_usage(
-                    pending_synthesis.token_usage,
-                    dict(meta.get("revision_token_usage") or {}),
-                )
 
     def _sync_blackboard_technical_hooks(self, state: Mapping[str, Any]) -> None:
         tech_req = read_state_model(state, TECHNICAL_REQUEST_KEY, TechnicalAnalysisRequest)
@@ -1637,284 +1289,10 @@ class AgenticAnalysisWorkflow:
             logger.info("llm_io_captured run_id=%s directory=%s", run_id, recorder.run_directory)
         return response
 
-    def _run_adk(
-        self,
-        registry: AgentRegistry,
-        ticker: str,
-        *,
-        request: AnalyzeRequest,
-        run_id: str,
-        trace_recorder: TraceRecorder,
-        response: AnalyzeResponse,
-        baseline: DraftRecommendation,
-        fundamental_assessment: FundamentalAssessmentResult | None,
-        technical_assessment: TechnicalAssessmentResult | None,
-        typed_synthesis: _TypedSynthesisRun | None = None,
-        effective_as_of: date | None = None,
-        snapshot_at: datetime | None = None,
-        fundamental_request: FundamentalAnalysisRequest | None = None,
-        cross_domain_tension: CrossDomainTension | None = None,
-        supplemental_evidence_chunks: Sequence[EvidenceChunkInput] = (),
-        deferred_technical: tuple[_TechnicalAssessmentOutcome, AnalyzeResponse, AnalyzeResponse] | None = None,
-        recorder=None,
-    ) -> _AdkRunResult:
-        token_usage = _synthesis_token_usage(typed_synthesis)
-        warnings: list[str] = []
-        observed_agents: list[str] = []
-        event_count = 0
-        previous_event_at = time.monotonic()
-        pending_synthesis: _PendingTraceStep | None = None
-        pending_deferred_technical = deferred_technical
-
-        try:
-            events = self.runner_factory(registry, ticker)
-            for event in events:
-                event_count += 1
-                if recorder is not None:
-                    recorder.record_event(event_count - 1, event)
-
-                now = time.monotonic()
-                latency_ms = (now - previous_event_at) * 1000
-                previous_event_at = now
-                pending_synthesis, pending_deferred_technical = self._dispatch_adk_event(
-                    event=event,
-                    ticker=ticker,
-                    request=request,
-                    run_id=run_id,
-                    trace_recorder=trace_recorder,
-                    response=response,
-                    baseline=baseline,
-                    fundamental_assessment=fundamental_assessment,
-                    technical_assessment=technical_assessment,
-                    typed_synthesis=typed_synthesis,
-                    effective_as_of=effective_as_of,
-                    snapshot_at=snapshot_at,
-                    fundamental_request=fundamental_request,
-                    cross_domain_tension=cross_domain_tension,
-                    supplemental_evidence_chunks=supplemental_evidence_chunks,
-                    warnings=warnings,
-                    observed_agents=observed_agents,
-                    token_usage=token_usage,
-                    latency_ms=latency_ms,
-                    pending_synthesis=pending_synthesis,
-                    pending_deferred_technical=pending_deferred_technical,
-                )
-            self._flush_pending_synthesis(trace_recorder, pending_synthesis)
-            return _AdkRunResult(
-                token_usage=token_usage,
-                warnings=warnings,
-                event_count=event_count,
-                observed_agents=observed_agents,
-            )
-        except Exception as exc:
-            detail = str(exc)[:500]
-            trace_recorder.record_failed(
-                ROOT_AGENT_NAME,
-                "adk_runner_exception",
-                detail=detail,
-            )
-            logger.exception("google_adk_workflow_failed: ticker=%s", ticker)
-            result = _AdkRunResult(
-                token_usage=token_usage,
-                warnings=warnings,
-                event_count=event_count,
-                observed_agents=observed_agents,
-            )
-            raise _AdkExecutionError(f"ADK execution failed: {exc}", result) from exc
-
-    def _dispatch_adk_event(
-        self,
-        *,
-        event: Any,
-        ticker: str,
-        request: AnalyzeRequest,
-        run_id: str,
-        trace_recorder: TraceRecorder,
-        response: AnalyzeResponse,
-        baseline: DraftRecommendation,
-        fundamental_assessment: FundamentalAssessmentResult | None,
-        technical_assessment: TechnicalAssessmentResult | None,
-        typed_synthesis: _TypedSynthesisRun | None,
-        effective_as_of: date | None,
-        snapshot_at: datetime | None,
-        fundamental_request: FundamentalAnalysisRequest | None,
-        cross_domain_tension: CrossDomainTension | None,
-        supplemental_evidence_chunks: Sequence[EvidenceChunkInput],
-        warnings: list[str],
-        observed_agents: list[str],
-        token_usage: dict[str, int],
-        latency_ms: float,
-        pending_synthesis: _PendingTraceStep | None,
-        pending_deferred_technical: tuple[_TechnicalAssessmentOutcome, AnalyzeResponse, AnalyzeResponse] | None,
-    ) -> tuple[
-        _PendingTraceStep | None,
-        tuple[_TechnicalAssessmentOutcome, AnalyzeResponse, AnalyzeResponse] | None,
-    ]:
-        author = event_author(event)
-        if author not in observed_agents:
-            observed_agents.append(author)
-        tool_calls = event_function_calls(event)
-        text = event_text(event)
-        usage = event_token_usage(event)
-        _merge_adk_event_token_usage(token_usage, author=author, event_usage=usage)
-
-        if author in {TECHNICAL_ANALYST_NAME, DECISION_SYNTHESIZER_NAME, CRITIC_NAME}:
-            self._flush_deferred_technical(
-                trace_recorder,
-                pending_deferred_technical,
-            )
-            pending_deferred_technical = None
-
-        error_detail = event_error(event)
-        if error_detail is not None:
-            self._flush_pending_synthesis(trace_recorder, pending_synthesis)
-            warnings.append(f"agent_narration_degraded: {error_detail}")
-            self._record_degraded_adk_event(
-                trace_recorder=trace_recorder,
-                author=author,
-                error_detail=error_detail,
-                tool_calls=tool_calls,
-                text=text,
-                latency_ms=latency_ms,
-                usage=usage,
-            )
-            if author == FUNDAMENTAL_ANALYST_NAME:
-                self._flush_deferred_technical(
-                    trace_recorder,
-                    pending_deferred_technical,
-                )
-                pending_deferred_technical = None
-            return None, pending_deferred_technical
-
-        if author == DECISION_SYNTHESIZER_NAME:
-            next_pending = self._build_synthesis_step(
-                response=response,
-                warnings=warnings,
-                typed_synthesis=typed_synthesis,
-                text=text,
-                tool_calls=tool_calls,
-                latency_ms=latency_ms,
-                token_usage=usage,
-            )
-            return next_pending, pending_deferred_technical
-
-        if author == CRITIC_NAME:
-            critic_result = self._record_critic_policy_step(
-                ticker=ticker,
-                request=request,
-                run_id=run_id,
-                trace_recorder=trace_recorder,
-                response=response,
-                baseline=baseline,
-                fundamental_assessment=fundamental_assessment,
-                technical_assessment=technical_assessment,
-                warnings=warnings,
-                tool_calls=tool_calls,
-                latency_ms=latency_ms,
-                token_usage=usage,
-                pending_synthesis=pending_synthesis,
-                typed_synthesis=typed_synthesis,
-                effective_as_of=effective_as_of,
-                snapshot_at=snapshot_at,
-                fundamental_request=fundamental_request,
-                cross_domain_tension=cross_domain_tension,
-                supplemental_evidence_chunks=supplemental_evidence_chunks,
-            )
-            _merge_token_usage(token_usage, critic_result.additional_token_usage)
-            self._flush_pending_synthesis(
-                trace_recorder,
-                pending_synthesis,
-                retries=critic_result.synthesis_retries,
-            )
-            self._record_pending_step(
-                trace_recorder,
-                CRITIC_NAME,
-                critic_result.step,
-            )
-            return None, pending_deferred_technical
-
-        self._flush_pending_synthesis(trace_recorder, pending_synthesis)
-        is_typed_analyst = (
-            (author == FUNDAMENTAL_ANALYST_NAME and fundamental_assessment is not None)
-            or (author == TECHNICAL_ANALYST_NAME and technical_assessment is not None)
-        )
-        output = _typed_analyst_trace_output(text) if is_typed_analyst else ({"text": text} if text else None)
-        trace_recorder.record_completed(
-            author,
-            tool_calls=tool_calls,
-            output=output,
-            latency_ms=latency_ms,
-            token_usage=usage,
-        )
-        if author == FUNDAMENTAL_ANALYST_NAME:
-            self._flush_deferred_technical(
-                trace_recorder,
-                pending_deferred_technical,
-            )
-            pending_deferred_technical = None
-        return None, pending_deferred_technical
-
-    def _synthesize_typed_memo_if_enabled(
-        self,
-        *,
-        run_id: str,
-        response: AnalyzeResponse,
-        fundamental_assessment: FundamentalAssessmentResult | None,
-        technical_assessment: TechnicalAssessmentResult | None,
-        as_of_date: date,
-        snapshot_at: datetime,
-        cross_domain_tension: CrossDomainTension | None = None,
-        supplemental_evidence_chunks: Sequence[EvidenceChunkInput] = (),
-    ) -> _TypedSynthesisRun | None:
-        if _synthesizer_contract() != "typed":
-            return None
-
-        synthesis_request = build_synthesis_request(
-            run_id=run_id,
-            response=response,
-            analyst_views=build_analyst_views(
-                fundamental=fundamental_assessment, technical=technical_assessment
-            ),
-            as_of_date=as_of_date,
-            snapshot_at=snapshot_at,
-            cross_domain_tension=cross_domain_tension,
-            supplemental_evidence_chunks=supplemental_evidence_chunks,
-        )
-        result = self._typed_synthesizer().synthesize(synthesis_request)
-        return _TypedSynthesisRun(request=synthesis_request, results=[result])
-
     def _typed_synthesizer(self) -> DecisionSynthesizer:
         if self.decision_synthesizer is None:
             self.decision_synthesizer = DecisionSynthesizer()
         return self.decision_synthesizer
-
-    def _build_synthesis_step(
-        self,
-        *,
-        response: AnalyzeResponse,
-        warnings: list[str],
-        typed_synthesis: _TypedSynthesisRun | None,
-        text: str,
-        tool_calls: list[str],
-        latency_ms: float,
-        token_usage: dict[str, int],
-    ) -> _PendingTraceStep:
-        if typed_synthesis is None:
-            return self._build_decision_synthesizer_step(
-                response=response,
-                warnings=warnings,
-                text=text,
-                tool_calls=tool_calls,
-                latency_ms=latency_ms,
-                token_usage=token_usage,
-            )
-        return self._build_typed_synthesizer_step(
-            response=response,
-            typed_synthesis=typed_synthesis,
-            tool_calls=tool_calls,
-            latency_ms=latency_ms,
-            token_usage=token_usage,
-        )
 
     def _build_typed_synthesizer_step(
         self,
@@ -1926,7 +1304,7 @@ class AgenticAnalysisWorkflow:
         token_usage: dict[str, int],
     ) -> _PendingTraceStep:
         result = typed_synthesis.result
-        was_downgraded = self._apply_downgrade_only_transition(
+        was_downgraded = apply_downgrade_only_transition(
             response=response,
             proposed_decision=result.response.proposed_decision,
             proposed_confidence=result.response.confidence,
@@ -1957,97 +1335,6 @@ class AgenticAnalysisWorkflow:
             latency_ms=step_latency_ms,
             token_usage=token_usage,
         )
-
-    def _build_decision_synthesizer_step(
-        self,
-        *,
-        response: AnalyzeResponse,
-        warnings: list[str],
-        text: str,
-        tool_calls: list[str],
-        latency_ms: float,
-        token_usage: dict[str, int],
-    ) -> _PendingTraceStep:
-        synthesis = self._parse_synthesis(text)
-        if synthesis is None:
-            return _PendingTraceStep(
-                status="degraded",
-                reason="unparsable_synthesis",
-                tool_calls=tool_calls,
-                output={"text": text} if text else None,
-                latency_ms=latency_ms,
-                token_usage=token_usage,
-            )
-
-        try:
-            validate_risk_output(synthesis, response)
-        except ValueError as exc:
-            detail = str(exc)
-            warnings.append(f"guardrail_rejected: {detail}")
-            return _PendingTraceStep(
-                status="degraded",
-                reason="guardrail_rejected",
-                detail=detail,
-                tool_calls=tool_calls,
-                output={"text": text} if text else None,
-                latency_ms=latency_ms,
-                token_usage=token_usage,
-            )
-
-        was_downgraded = self._apply_downgrade_only_transition(
-            response=response,
-            proposed_decision=synthesis.decision,
-            proposed_confidence=synthesis.confidence,
-        )
-        for field_name in (
-            "entry_range",
-            "stop_loss",
-            "take_profit",
-            "risk_reward",
-            "position_size_eur",
-        ):
-            proposed_value = getattr(synthesis, field_name)
-            if proposed_value is None:
-                continue
-            setattr(response, field_name, proposed_value)
-        return _PendingTraceStep(
-            status="completed",
-            tool_calls=tool_calls,
-            output={
-                "text": text,
-                "guardrail": "downgraded" if was_downgraded else "unchanged",
-            },
-            latency_ms=latency_ms,
-            token_usage=token_usage,
-        )
-
-    def _parse_synthesis(self, text: str) -> DecisionSynthesis | None:
-        if not text.strip():
-            return None
-        try:
-            return DecisionSynthesis.model_validate_json(text)
-        except ValidationError:
-            return None
-
-    def _apply_downgrade_only_transition(
-        self,
-        *,
-        response: AnalyzeResponse,
-        proposed_decision: str,
-        proposed_confidence: float,
-    ) -> bool:
-        next_decision, next_confidence = _downgrade_only_outcome(
-            baseline_decision=response.decision,
-            baseline_confidence=response.confidence,
-            proposed_decision=proposed_decision,
-            proposed_confidence=proposed_confidence,
-        )
-        was_changed = (
-            next_decision != response.decision or next_confidence != response.confidence
-        )
-        response.decision = next_decision
-        response.confidence = next_confidence
-        return was_changed
 
     def _flush_pending_synthesis(
         self,
@@ -2098,297 +1385,13 @@ class AgenticAnalysisWorkflow:
             retries=step.retries,
         )
 
-    def _record_critic_policy_step(
-        self,
-        *,
-        ticker: str,
-        request: AnalyzeRequest,
-        run_id: str,
-        trace_recorder: TraceRecorder,
-        response: AnalyzeResponse,
-        baseline: DraftRecommendation,
-        fundamental_assessment: FundamentalAssessmentResult | None,
-        technical_assessment: TechnicalAssessmentResult | None,
-        warnings: list[str],
-        tool_calls: list[str],
-        latency_ms: float,
-        token_usage: dict[str, int],
-        pending_synthesis: _PendingTraceStep | None,
-        typed_synthesis: _TypedSynthesisRun | None = None,
-        effective_as_of: date | None = None,
-        snapshot_at: datetime | None = None,
-        fundamental_request: FundamentalAnalysisRequest | None = None,
-        cross_domain_tension: CrossDomainTension | None = None,
-        supplemental_evidence_chunks: Sequence[EvidenceChunkInput] = (),
-    ) -> _CriticStepResult:
-        # `technical_assessment` threads TA-4's validated result into the
-        # Critic, so there is a single technical interpretation per run.
-        del trace_recorder
-        mode = _critic_mode()
-        if mode == "off":
-            return _skipped_critic_step(latency_ms, token_usage)
-
-        critique_request = self._build_run_critique_request(
-            ticker=ticker,
-            run_id=run_id,
-            response=response,
-            fundamental_assessment=fundamental_assessment,
-            technical_assessment=technical_assessment,
-            pending_synthesis=pending_synthesis,
-            typed_synthesis=typed_synthesis,
-            as_of=effective_as_of or request.as_of_date,
-            snapshot_at=snapshot_at,
-            fundamental_request=fundamental_request,
-            cross_domain_tension=cross_domain_tension,
-            supplemental_evidence_chunks=supplemental_evidence_chunks,
-        )
-        deterministic_objections = evaluate_deterministic_objections(
-            request=critique_request,
-            baseline=baseline,
-        )
-        critique_result = self._review_critique(critique_request)
-        effect = apply_critic_policy(
-            mode=mode,
-            response=response.model_copy(deep=True),
-            request=critique_request,
-            baseline=baseline,
-            critique_result=critique_result,
-            deterministic_objections=deterministic_objections,
-        )
-        response.critic_effect = effect
-
-        critic_step = self._build_critic_trace_step(
-            critique_result=critique_result,
-            deterministic_objections=deterministic_objections,
-            effect=effect,
-            tool_calls=tool_calls,
-            latency_ms=latency_ms + critique_result.latency_ms,
-            token_usage=_merged_token_usage(token_usage, critique_result.token_usage),
-            adk_token_usage=token_usage,
-        )
-        synthesis_retries = 0
-        additional_token_usage = dict(critique_result.token_usage)
-        if mode == "shadow":
-            return _CriticStepResult(
-                step=critic_step,
-                additional_token_usage=additional_token_usage,
-            )
-
-        if effect.decision_changed or effect.final_confidence != response.confidence:
-            self._apply_downgrade_only_transition(
-                response=response,
-                proposed_decision=effect.final_decision,
-                proposed_confidence=effect.final_confidence,
-            )
-
-        if effect.revisions_requested == 1:
-            synthesis_retries = self._apply_bounded_revision(
-                run_id=run_id,
-                request=request,
-                response=response,
-                baseline=baseline,
-                critique_result=critique_result,
-                effect=effect,
-                pre_revision_objections=deterministic_objections,
-                pending_synthesis=pending_synthesis,
-                critic_step=critic_step,
-                additional_token_usage=additional_token_usage,
-                warnings=warnings,
-                typed_synthesis=typed_synthesis,
-                fundamental_assessment=fundamental_assessment,
-                technical_assessment=technical_assessment,
-                effective_as_of=effective_as_of,
-                snapshot_at=snapshot_at,
-                fundamental_request=fundamental_request,
-                cross_domain_tension=cross_domain_tension,
-                supplemental_evidence_chunks=supplemental_evidence_chunks,
-            )
-            effect.revisions_performed = synthesis_retries
-            effect.final_decision = response.decision
-            effect.final_confidence = response.confidence
-            effect.decision_changed = effect.final_decision != effect.baseline_decision
-
-        response.critic_effect = effect
-        _update_critic_trace_output(critic_step, effect)
-        return _CriticStepResult(
-            step=critic_step,
-            synthesis_retries=synthesis_retries,
-            additional_token_usage=additional_token_usage,
-        )
-
-    def _build_critic_trace_step(
-        self,
-        *,
-        critique_result: CritiqueResult,
-        deterministic_objections: list[CritiqueObjection],
-        effect,
-        tool_calls: list[str],
-        latency_ms: float,
-        token_usage: dict[str, int],
-        adk_token_usage: dict[str, int],
-    ) -> _PendingTraceStep:
-        objections = [
-            *deterministic_objections,
-            *critique_result.response.objections,
-        ]
-        output = {
-            "source": "typed_critic_view",
-            "adk_token_usage": dict(adk_token_usage),
-            "status": critique_result.response.status,
-            "verdict": critique_result.response.verdict,
-            "objection_counts_by_severity": _objection_counts_by_severity(objections),
-            "objections": _serialize_critic_objections(objections),
-            "baseline_decision": effect.baseline_decision,
-            "final_decision": effect.final_decision,
-            "accepted": critique_result.validation.accepted,
-            "reason_codes": list(effect.reason_codes),
-        }
-        if critique_result.validation.accepted:
-            return _PendingTraceStep(
-                status="completed",
-                tool_calls=tool_calls,
-                output=output,
-                latency_ms=latency_ms,
-                token_usage=token_usage,
-            )
-        return _PendingTraceStep(
-            status="degraded",
-            reason="assessment_invalid",
-            detail="; ".join(
-                [
-                    *critique_result.validation.reason_codes,
-                    *critique_result.validation_diagnostics,
-                ]
-            ),
-            tool_calls=tool_calls,
-            output=output,
-            latency_ms=latency_ms,
-            token_usage=token_usage,
-        )
-
-    def _apply_bounded_revision(
-        self,
-        *,
-        run_id: str,
-        request: AnalyzeRequest,
-        response: AnalyzeResponse,
-        baseline: DraftRecommendation,
-        critique_result: CritiqueResult,
-        effect: Any,
-        pre_revision_objections: Sequence[CritiqueObjection],
-        pending_synthesis: _PendingTraceStep | None,
-        critic_step: _PendingTraceStep,
-        additional_token_usage: dict[str, int],
-        warnings: list[str],
-        typed_synthesis: _TypedSynthesisRun | None = None,
-        fundamental_assessment: FundamentalAssessmentResult | None = None,
-        technical_assessment: TechnicalAssessmentResult | None = None,
-        effective_as_of: date | None = None,
-        snapshot_at: datetime | None = None,
-        fundamental_request: FundamentalAnalysisRequest | None = None,
-        cross_domain_tension: CrossDomainTension | None = None,
-        supplemental_evidence_chunks: Sequence[EvidenceChunkInput] = (),
-    ) -> int:
-        runtime = self._build_blackboard_runtime(
-            fundamental_mode=_fundamental_agent_mode(),
-            technical_mode=_technical_agent_mode(),
-            synthesizer_contract=_synthesizer_contract(),
-            critic_mode=_critic_mode(),
-        )
-        outcome = run_bounded_critic_revision(
-            runtime=runtime,
-            ticker=request.ticker,
-            run_id=run_id,
-            request=request,
-            response=response,
-            baseline=baseline,
-            critique_result=critique_result,
-            effect=effect,
-            pre_revision_objections=pre_revision_objections,
-            fundamental_assessment=fundamental_assessment,
-            technical_assessment=technical_assessment,
-            fundamental_request=fundamental_request,
-            cross_domain_tension=cross_domain_tension,
-            supplemental_evidence_chunks=supplemental_evidence_chunks,
-            effective_as_of=effective_as_of,
-            snapshot_at=snapshot_at,
-            typed_synthesis_request=typed_synthesis.request if typed_synthesis is not None else None,
-            typed_results_len=len(typed_synthesis.results) if typed_synthesis is not None else 0,
-            draft_memo_text=self._synthesizer_memo(pending_synthesis),
-            session_state={},
-            warnings=warnings,
-            typed_synthesis_obj=typed_synthesis,
-        )
-        _merge_token_usage(additional_token_usage, outcome.token_usage)
-        self._apply_revision_outcome_to_steps(
-            outcome=outcome,
-            critique_result=critique_result,
-            pending_synthesis=pending_synthesis,
-            critic_step=critic_step,
-            typed_synthesis=typed_synthesis,
-        )
-        return outcome.revisions_performed
-
-    @staticmethod
-    def _apply_revision_outcome_to_steps(
-        *,
-        outcome: BoundedRevisionOutcome,
-        critique_result: CritiqueResult,
-        pending_synthesis: _PendingTraceStep | None,
-        critic_step: _PendingTraceStep,
-        typed_synthesis: _TypedSynthesisRun | None,
-    ) -> None:
-        routing_payload = {
-            "revision_objection_ids": list(outcome.routing.revision_objection_ids),
-            "revision_targets": [
-                target.model_dump(mode="json") for target in outcome.routing.revision_targets
-            ],
-        }
-        if critic_step.output is not None:
-            critic_step.output.update(routing_payload)
-
-        if outcome.rejected:
-            if pending_synthesis is not None:
-                pending_synthesis.status = "degraded"
-                pending_synthesis.reason = outcome.error_reason or "critic_revision_failed"
-                pending_synthesis.detail = outcome.error_detail
-                pending_synthesis.output = {
-                    **(pending_synthesis.output or {}),
-                    "revision_instructions": critique_result.response.revision_instructions,
-                    "revision_text": outcome.raw_output,
-                    **routing_payload,
-                }
-            critic_step.status = "degraded"
-            critic_step.reason = outcome.error_reason or "critic_revision_failed"
-            critic_step.detail = outcome.error_detail
-            return
-
-        if typed_synthesis is not None and outcome.typed_request is not None and outcome.typed_result is not None:
-            typed_synthesis.record_revision(outcome.typed_request, outcome.typed_result)
-        if pending_synthesis is not None:
-            pending_synthesis.output = {
-                **(pending_synthesis.output or {}),
-                "revision_guardrail": "applied",
-                "revision_text": outcome.raw_output,
-                **routing_payload,
-            }
-            pending_synthesis.latency_ms += outcome.latency_ms
-            if typed_synthesis is None:
-                pending_synthesis.token_usage = _merged_token_usage(
-                    pending_synthesis.token_usage,
-                    outcome.token_usage,
-                )
-
     def _review_critique(self, critique_request) -> CritiqueResult:
         return Critic().review(critique_request)
 
     def _request_synthesis_revision(
         self,
         *,
-        ticker: str,
-        request: AnalyzeRequest,
         response: AnalyzeResponse,
-        baseline: DraftRecommendation,
         revision_instructions: str,
         critic_findings: list[str] | None = None,
         critic_objections: Sequence[CritiqueObjection] = (),
@@ -2396,62 +1399,16 @@ class AgenticAnalysisWorkflow:
         revision_targets: Sequence[CritiqueRevisionTarget] = (),
         typed_synthesis: _TypedSynthesisRun | None = None,
         typed_request: DecisionSynthesisRequest | None = None,
+        **_: Any,
     ) -> _DecisionRevisionResult:
-        del ticker
-        if typed_synthesis is not None or typed_request is not None:
-            return self._request_typed_synthesis_revision(
-                response=response,
-                typed_synthesis=typed_synthesis,
-                typed_request=typed_request,
-                critic_findings=critic_findings or [revision_instructions],
-                critic_objections=critic_objections,
-                revision_objection_ids=revision_objection_ids,
-                revision_targets=revision_targets,
-            )
-        prompt = self._build_revision_prompt(
-            request=request,
+        return self._request_typed_synthesis_revision(
             response=response,
-            baseline=baseline,
-            revision_instructions=revision_instructions,
+            typed_synthesis=typed_synthesis,
+            typed_request=typed_request,
+            critic_findings=critic_findings or [revision_instructions],
             critic_objections=critic_objections,
             revision_objection_ids=revision_objection_ids,
             revision_targets=revision_targets,
-        )
-        settings = get_settings()
-        model = _GeminiDecisionRevisionModel(
-            model_name=settings.GEMINI_MODEL,
-            vertex_project=settings.VERTEX_AI_PROJECT,
-            vertex_location=settings.VERTEX_AI_LOCATION,
-            temperature=settings.AGENT_MODEL_TEMPERATURE,
-        )
-        started_at = time.monotonic()
-        try:
-            model_output = model.generate(prompt)
-            synthesis = self._parse_synthesis(model_output.text)
-        except RetryableModelError as exc:
-            return _DecisionRevisionResult(
-                synthesis=None,
-                raw_output="",
-                token_usage={},
-                latency_ms=(time.monotonic() - started_at) * 1000,
-                error_reason="critic_revision_failed",
-                error_detail=str(exc),
-            )
-
-        if synthesis is None:
-            return _DecisionRevisionResult(
-                synthesis=None,
-                raw_output=model_output.text,
-                token_usage=model_output.token_usage,
-                latency_ms=(time.monotonic() - started_at) * 1000,
-                error_reason="critic_revision_failed",
-                error_detail="unparsable_synthesis",
-            )
-        return _DecisionRevisionResult(
-            synthesis=synthesis,
-            raw_output=model_output.text,
-            token_usage=model_output.token_usage,
-            latency_ms=(time.monotonic() - started_at) * 1000,
         )
 
     def _request_typed_synthesis_revision(
@@ -2486,11 +1443,6 @@ class AgenticAnalysisWorkflow:
         started_at = time.monotonic()
         result = self._typed_synthesizer().synthesize(revision_request)
         return _DecisionRevisionResult(
-            synthesis=DecisionSynthesis(
-                decision=result.response.proposed_decision,
-                confidence=result.response.confidence,
-                reasons=[item.claim for item in result.response.key_reasons],
-            ),
             raw_output=result.rendered_memo,
             token_usage=result.token_usage,
             latency_ms=(time.monotonic() - started_at) * 1000,
@@ -2498,72 +1450,13 @@ class AgenticAnalysisWorkflow:
             typed_result=result,
         )
 
-    def _build_revision_prompt(
-        self,
-        *,
-        request: AnalyzeRequest,
-        response: AnalyzeResponse,
-        baseline: DraftRecommendation,
-        revision_instructions: str,
-        critic_objections: Sequence[CritiqueObjection] = (),
-        revision_objection_ids: Sequence[str] = (),
-        revision_targets: Sequence[CritiqueRevisionTarget] = (),
-    ) -> str:
-        payload: dict[str, Any] = {
-            "ticker": request.ticker,
-            "as_of_date": request.as_of_date.isoformat() if request.as_of_date is not None else None,
-            "baseline": baseline.model_dump(mode="json"),
-            "current_draft": build_draft_from_response(
-                response,
-                source="decision_synthesizer",
-            ).model_dump(mode="json"),
-            "revision_instructions": revision_instructions,
-        }
-        if critic_objections:
-            payload["critic_objections"] = [obj.model_dump(mode="json") for obj in critic_objections]
-        if revision_objection_ids:
-            payload["revision_objection_ids"] = list(revision_objection_ids)
-        if revision_targets:
-            payload["revision_targets"] = [target.model_dump(mode="json") for target in revision_targets]
-        return (
-            f"{HARD_RULES_TEXT}\n\n"
-            "You are revising the Decision Synthesizer output for Forseti.\n"
-            "Return JSON only for this schema:\n"
-            "{\n"
-            '  "decision": "trade|watchlist|no_trade",\n'
-            '  "confidence": 0.0,\n'
-            '  "reasons": [],\n'
-            '  "entry_range": null,\n'
-            '  "stop_loss": null,\n'
-            '  "take_profit": null,\n'
-            '  "risk_reward": null,\n'
-            '  "position_size_eur": null\n'
-            "}\n"
-            "Reuse every risk number verbatim from the current draft or leave the field null.\n"
-            "Never invent new money fields.\n"
-            f"Revision context:\n{json.dumps(payload, sort_keys=True, indent=2)}\n"
-        )
-
-    @staticmethod
-    def _synthesizer_memo(pending_synthesis: _PendingTraceStep | None) -> str:
-        if pending_synthesis is None or pending_synthesis.output is None:
-            return ""
-        text = pending_synthesis.output.get("text")
-        return text if isinstance(text, str) else ""
-
     def _record_unreached_specialists(
         self,
         trace_recorder: TraceRecorder,
         observed_agents: list[str],
-        *,
-        deferred_technical: tuple[_TechnicalAssessmentOutcome, AnalyzeResponse, AnalyzeResponse] | None = None,
     ) -> None:
         observed = set(observed_agents)
-        pending_deferred = deferred_technical
         for agent_name, reason in _SPECIALIST_SKIP_REASONS.items():
-            if agent_name == TECHNICAL_ANALYST_NAME and pending_deferred is not None:
-                self._flush_deferred_technical(trace_recorder, pending_deferred)
-                pending_deferred = None
             if agent_name not in observed:
                 trace_recorder.record_skipped(agent_name, reason)
 
@@ -2592,194 +1485,6 @@ class AgenticAnalysisWorkflow:
             }
         )
         recorder.record_agent_prompts(registry)
-
-    def _assess_specialists(
-        self,
-        *,
-        run_id: str,
-        request: AnalyzeRequest,
-        as_of: date,
-    ) -> tuple[_FundamentalAssessmentOutcome | None, _TechnicalAssessmentOutcome | None]:
-        fundamental_mode = _fundamental_agent_mode()
-        technical_mode = _technical_agent_mode()
-        if fundamental_mode != "off" and technical_mode != "off":
-            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="specialist") as executor:
-                fundamental_future = executor.submit(
-                    self._run_fundamental_assessment,
-                    mode=fundamental_mode,
-                    ticker=request.ticker,
-                    run_id=run_id,
-                    as_of=as_of,
-                )
-                technical_future = executor.submit(
-                    self._run_technical_assessment,
-                    mode=technical_mode,
-                    ticker=request.ticker,
-                    run_id=run_id,
-                    as_of=as_of,
-                )
-                return fundamental_future.result(), technical_future.result()
-
-        fundamental_outcome = (
-            self._run_fundamental_assessment(
-                mode=fundamental_mode,
-                ticker=request.ticker,
-                run_id=run_id,
-                as_of=as_of,
-            )
-            if fundamental_mode != "off"
-            else None
-        )
-        technical_outcome = (
-            self._run_technical_assessment(
-                mode=technical_mode,
-                ticker=request.ticker,
-                run_id=run_id,
-                as_of=as_of,
-            )
-            if technical_mode != "off"
-            else None
-        )
-        return fundamental_outcome, technical_outcome
-
-    def _build_run_critique_request(
-        self,
-        *,
-        ticker: str,
-        run_id: str,
-        response: AnalyzeResponse,
-        fundamental_assessment: FundamentalAssessmentResult | None,
-        technical_assessment: TechnicalAssessmentResult | None,
-        pending_synthesis: _PendingTraceStep | None,
-        typed_synthesis: _TypedSynthesisRun | None,
-        as_of: date | None,
-        snapshot_at: datetime | None,
-        fundamental_request: FundamentalAnalysisRequest | None,
-        cross_domain_tension: CrossDomainTension | None,
-        supplemental_evidence_chunks: Sequence[EvidenceChunkInput],
-    ) -> CritiqueRequest:
-        critique_kwargs: dict[str, Any] = {
-            "ticker": ticker,
-            "run_id": run_id,
-            "draft": build_draft_from_response(
-                response,
-                memo=self._synthesizer_memo(pending_synthesis),
-                memo_claims=typed_synthesis.memo_claims() if typed_synthesis is not None else (),
-                source="decision_synthesizer",
-            ),
-            "analyst_views": build_analyst_views(
-                fundamental=fundamental_assessment, technical=technical_assessment
-            ),
-            "deterministic_warnings": response.warnings,
-            "deterministic_diagnosis": response.diagnosis,
-            "as_of": as_of,
-            "engine": self.engine,
-            "fundamental_request": fundamental_request,
-            "cross_domain_tension": cross_domain_tension,
-            "supplemental_evidence_chunks": supplemental_evidence_chunks,
-            "snapshot_at": snapshot_at,
-        }
-        if self.embedding_client is not None and callable(getattr(self.embedding_client, "embed_texts", None)):
-            critique_kwargs["embedding_client"] = self.embedding_client
-        return build_critique_request(**critique_kwargs)
-
-    def _resolve_cross_domain_tension(
-        self,
-        *,
-        ticker: str,
-        snapshot_at: datetime,
-        fundamental_outcome: _FundamentalAssessmentOutcome | None,
-        technical_outcome: _TechnicalAssessmentOutcome | None,
-        fundamental_assessment: FundamentalAssessmentResult | None,
-        technical_assessment: TechnicalAssessmentResult | None,
-        trace_recorder: TraceRecorder,
-    ) -> CrossDomainTensionResolution:
-        started_at = time.monotonic()
-        resolution = resolve_cross_domain_tension(
-            ticker=ticker,
-            snapshot_at=snapshot_at,
-            fundamental_assessment=fundamental_assessment,
-            technical_assessment=technical_assessment,
-            fundamental_request=fundamental_outcome.context if fundamental_outcome is not None else None,
-            technical_request=technical_outcome.context if technical_outcome is not None else None,
-            embedding_client=self.embedding_client,
-            engine=self.engine,
-        )
-        if resolution.tension is not None:
-            trace_recorder.record_completed(
-                "cross_domain_tension",
-                latency_ms=(time.monotonic() - started_at) * 1000,
-                token_usage={},
-                output={
-                    "conflict_type": resolution.tension.conflict_type,
-                    "fundamental_signal": resolution.tension.fundamental_signal,
-                    "technical_signal": resolution.tension.technical_signal,
-                    "supplemental_chunk_ids": list(resolution.tension.supplemental_chunk_ids),
-                    "date_window_days": resolution.tension.date_window_days,
-                },
-            )
-        return resolution
-
-    def _run_fundamental_assessment(
-        self,
-        *,
-        mode: Literal["shadow", "enforced"],
-        ticker: str,
-        run_id: str,
-        as_of: date | None,
-    ) -> _FundamentalAssessmentOutcome:
-        context_started_at = time.monotonic()
-        context_kwargs: dict[str, Any] = {
-            "as_of": as_of,
-            "engine": self.engine,
-        }
-        if self.embedding_client is not None and callable(getattr(self.embedding_client, "embed_texts", None)):
-            context_kwargs["embedding_client"] = self.embedding_client
-        context = build_fundamental_analysis_request(
-            ticker,
-            run_id,
-            **context_kwargs,
-        )
-        context_latency_ms = (time.monotonic() - context_started_at) * 1000
-
-        assessment_started_at = time.monotonic()
-        assessment_result = FundamentalAnalyst().assess(context)
-        assessment_latency_ms = (time.monotonic() - assessment_started_at) * 1000
-        return _FundamentalAssessmentOutcome(
-            mode=mode,
-            context=context,
-            context_latency_ms=context_latency_ms,
-            assessment_result=assessment_result,
-            assessment_latency_ms=assessment_latency_ms,
-        )
-
-    def _run_technical_assessment(
-        self,
-        *,
-        mode: Literal["shadow", "enforced"],
-        ticker: str,
-        run_id: str,
-        as_of: date | None,
-    ) -> _TechnicalAssessmentOutcome:
-        context_started_at = time.monotonic()
-        context = build_technical_analysis_request(
-            ticker,
-            run_id,
-            as_of=as_of,
-            engine=self.engine,
-        )
-        context_latency_ms = (time.monotonic() - context_started_at) * 1000
-
-        assessment_started_at = time.monotonic()
-        assessment_result = TechnicalAnalyst().assess(context)
-        assessment_latency_ms = (time.monotonic() - assessment_started_at) * 1000
-        return _TechnicalAssessmentOutcome(
-            mode=mode,
-            context=context,
-            context_latency_ms=context_latency_ms,
-            assessment_result=assessment_result,
-            assessment_latency_ms=assessment_latency_ms,
-        )
 
     @staticmethod
     def _record_fundamental_steps_from_state(
@@ -2817,49 +1522,6 @@ class AgenticAnalysisWorkflow:
                 token_usage=fund_res.token_usage,
                 output={"status": fund_res.response.status},
             )
-
-    def _fold_fundamental_outcome(
-        self,
-        *,
-        outcome: _FundamentalAssessmentOutcome | None,
-        response: AnalyzeResponse,
-        trace_recorder: TraceRecorder,
-    ) -> FundamentalAssessmentResult | None:
-        if outcome is None:
-            return None
-
-        assessment_result = outcome.assessment_result
-        self._record_fundamental_steps_from_state(
-            fund_req=outcome.context,
-            fund_res=assessment_result,
-            context_latency_ms=outcome.context_latency_ms,
-            assessment_latency_ms=outcome.assessment_latency_ms,
-            trace_recorder=trace_recorder,
-        )
-
-        effect = apply_fundamental_policy(
-            mode=outcome.mode,
-            deterministic_response=response.model_copy(deep=True),
-            request=outcome.context,
-            assessment_result=assessment_result,
-        )
-        updated_effect = self._apply_policy_effect_to_response(effect, response)
-        response.fundamental_agent_effect = updated_effect
-        return assessment_result
-
-    def _apply_policy_effect_to_response(
-        self,
-        effect,
-        response: AnalyzeResponse,
-    ):
-        self._apply_downgrade_only_transition(
-            response=response,
-            proposed_decision=effect.final_decision,
-            proposed_confidence=response.confidence,
-        )
-        effect.final_decision = response.decision
-        effect.decision_changed = effect.final_decision != effect.baseline_decision
-        return effect
 
     @staticmethod
     def _record_technical_steps_from_state(
@@ -2899,58 +1561,6 @@ class AgenticAnalysisWorkflow:
                 token_usage=tech_res.token_usage,
                 output={"status": tech_res.response.status},
             )
-
-    def _flush_deferred_technical(
-        self,
-        trace_recorder: TraceRecorder,
-        deferred_technical: tuple[_TechnicalAssessmentOutcome, AnalyzeResponse, AnalyzeResponse] | None,
-    ) -> None:
-        if deferred_technical is None:
-            return None
-        outcome, _det_resp, _resp = deferred_technical
-        self._record_technical_steps_from_state(
-            tech_req=outcome.context,
-            tech_res=outcome.assessment_result,
-            context_latency_ms=outcome.context_latency_ms,
-            assessment_latency_ms=outcome.assessment_latency_ms,
-            trace_recorder=trace_recorder,
-        )
-        return None
-
-    def _fold_technical_outcome(
-        self,
-        *,
-        outcome: _TechnicalAssessmentOutcome | None,
-        deterministic_response: AnalyzeResponse,
-        response: AnalyzeResponse,
-        trace_recorder: TraceRecorder,
-        record_trace: bool = True,
-    ) -> TechnicalAssessmentResult | None:
-        if outcome is None:
-            return None
-
-        assessment_result = outcome.assessment_result
-        if record_trace:
-            self._record_technical_steps_from_state(
-                tech_req=outcome.context,
-                tech_res=assessment_result,
-                context_latency_ms=outcome.context_latency_ms,
-                assessment_latency_ms=outcome.assessment_latency_ms,
-                trace_recorder=trace_recorder,
-            )
-
-        effect = apply_technical_policy(
-            mode=outcome.mode,
-            deterministic_response=deterministic_response,
-            post_fundamental_response=response.model_copy(deep=True),
-            request=outcome.context,
-            assessment_result=assessment_result,
-        )
-        _apply_technical_effect_to_response(effect, response)
-        response.technical_agent_effect = effect
-        self.last_technical_assessment = assessment_result
-        self.last_technical_request = outcome.context
-        return assessment_result
 
     def _build_trace(
         self,

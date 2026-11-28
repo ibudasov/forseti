@@ -14,7 +14,6 @@ import agents.orchestration.workflow as workflow_module
 from agents.config import load_agent_config
 from agents.orchestration.blackboard import (
     DRAFT_RECOMMENDATION_OUTPUT_KEY,
-    DecisionSynthesis,
     _DecisionRevisionResult,
 )
 from agents.orchestration.workflow import MAX_CRITIC_REVISIONS, AgenticAnalysisWorkflow
@@ -254,7 +253,6 @@ def _setup_blackboard_workflow(
     monkeypatch,
     *,
     baseline: AnalyzeResponse,
-    synthesizer_contract: str = "typed",
     critic_mode: str = "enforced",
     synth_outputs: list[dict[str, Any]] | None = None,
 ):
@@ -264,7 +262,6 @@ def _setup_blackboard_workflow(
         PIPELINE_MODE="agentic",
         FUNDAMENTAL_AGENT_MODE="enforced",
         TECHNICAL_AGENT_MODE="enforced",
-        SYNTHESIZER_CONTRACT=synthesizer_contract,
         CRITIC_MODE=critic_mode,
         AGENT_MAX_RETRIES=0,
     )
@@ -479,7 +476,6 @@ def test_post_revision_gate_rejects_decision_upgrade_and_memo_claim_mismatch_wit
             what_would_change=[],
         )
         return _DecisionRevisionResult(
-            synthesis=DecisionSynthesis(decision="trade", confidence=0.95, reasons=["Upgrade attempt"]),
             raw_output=render_decision_memo(bad_memo, typed_req),
             token_usage={"total_token_count": 4},
             latency_ms=2.0,
@@ -579,106 +575,6 @@ def test_post_revision_gate_rejects_risk_mutation_and_corrupted_session_draft_wi
     assert "guardrail_rejected: risk_number_mismatch" in response.critic_effect.reason_codes
 
 
-def test_post_revision_gate_rejects_legacy_revision_risk_mutation(monkeypatch):
-    baseline = _baseline(decision="trade", with_risk=True)
-    workflow, _ = _setup_blackboard_workflow(
-        monkeypatch,
-        baseline=baseline,
-        synthesizer_contract="legacy",
-    )
-
-    def _legacy_runner(_registry, _ticker):
-        return iter(
-            [
-                SimpleNamespace(
-                    author="fundamental_analyst",
-                    content=SimpleNamespace(parts=[SimpleNamespace(text="ok")]),
-                    usage_metadata=None,
-                    error_code=None,
-                    error_message=None,
-                ),
-                SimpleNamespace(
-                    author="technical_analyst",
-                    content=SimpleNamespace(parts=[SimpleNamespace(text="ok")]),
-                    usage_metadata=None,
-                    error_code=None,
-                    error_message=None,
-                ),
-                SimpleNamespace(
-                    author="decision_synthesizer",
-                    content=SimpleNamespace(
-                        parts=[SimpleNamespace(text='{"decision":"trade","confidence":0.7,"reasons":[]}')]
-                    ),
-                    usage_metadata=None,
-                    error_code=None,
-                    error_message=None,
-                ),
-                SimpleNamespace(
-                    author="critic_guardrail",
-                    content=SimpleNamespace(parts=[SimpleNamespace(text="ok")]),
-                    usage_metadata=None,
-                    error_code=None,
-                    error_message=None,
-                ),
-            ]
-        )
-
-    workflow.runner_factory = _legacy_runner
-    critic_calls = []
-
-    def _revise_critic(self, critique_request):
-        del self
-        critic_calls.append(critique_request)
-        return CritiqueResult(
-            response=CritiqueResponse(
-                run_id=critique_request.run_id,
-                context_hash=critique_request.context_hash,
-                status="completed",
-                verdict="revise",
-                objections=[
-                    CritiqueObjection(
-                        objection_id="model:1",
-                        category="unsupported_claim",
-                        severity="low",
-                        source="model",
-                        claim="Clarify stop.",
-                    )
-                ],
-                revision_instructions="Clarify stop.",
-                summary="Revise.",
-            ),
-            validation=CritiqueValidation(accepted=True),
-            model_name="offline-critic",
-            prompt_version="critic-guardrail.v1",
-        )
-
-    def _mutating_legacy_revision(self, **kwargs):
-        del self, kwargs
-        return _DecisionRevisionResult(
-            synthesis=DecisionSynthesis(
-                decision="trade",
-                confidence=0.70,
-                reasons=["Mutated stop loss"],
-                stop_loss=80.0,
-            ),
-            raw_output='{"decision":"trade","confidence":0.7,"stop_loss":80.0}',
-            token_usage={"total_token_count": 3},
-            latency_ms=1.0,
-        )
-
-    monkeypatch.setattr(AgenticAnalysisWorkflow, "_review_critique", _revise_critic)
-    monkeypatch.setattr(AgenticAnalysisWorkflow, "_request_synthesis_revision", _mutating_legacy_revision)
-
-    response = workflow.analyze("NVDA", request=AnalyzeRequest(ticker="NVDA", as_of_date=AS_OF))
-
-    assert len(critic_calls) == 1
-    assert response.stop_loss == 95.0
-    assert "critic_revision_failed" in response.warnings
-    assert response.critic_effect is not None
-    assert response.critic_effect.revisions_performed == 0
-    assert "guardrail_rejected: risk_number_mismatch" in response.critic_effect.reason_codes
-
-
 @pytest.mark.parametrize("critic_mode", ["off", "enforced"])
 def test_degraded_error_critic_guardrail_event_normalizes_adk_token_usage(monkeypatch, critic_mode):
     _poison_network(monkeypatch)
@@ -687,7 +583,6 @@ def test_degraded_error_critic_guardrail_event_normalizes_adk_token_usage(monkey
         PIPELINE_MODE="agentic",
         FUNDAMENTAL_AGENT_MODE="off",
         TECHNICAL_AGENT_MODE="off",
-        SYNTHESIZER_CONTRACT="legacy",
         CRITIC_MODE=critic_mode,
     )
     monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
@@ -718,10 +613,15 @@ def test_degraded_error_critic_guardrail_event_normalizes_adk_token_usage(monkey
                     error_message=None,
                 ),
                 SimpleNamespace(
+                    author="specialist_policy_fold",
+                    content=SimpleNamespace(parts=[SimpleNamespace(text="{}")]),
+                    usage_metadata=None,
+                    error_code=None,
+                    error_message=None,
+                ),
+                SimpleNamespace(
                     author="decision_synthesizer",
-                    content=SimpleNamespace(
-                        parts=[SimpleNamespace(text='{"decision":"watchlist","confidence":0.6,"reasons":[]}')]
-                    ),
+                    content=SimpleNamespace(parts=[SimpleNamespace(text="synthesized")]),
                     usage_metadata=None,
                     error_code=None,
                     error_message=None,

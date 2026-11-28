@@ -5,13 +5,11 @@ import math
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Literal, cast
 from unittest.mock import patch
 
 import agents.orchestration.workflow as workflow_module
 from agents.config import load_agent_config
-from agents.orchestration.registry import AgentRegistry
 from agents.orchestration.workflow import AgenticAnalysisWorkflow
 from app.db.models import AgentRun, AgentRunStep
 from app.schemas.analyze import AnalyzeRequest, AnalyzeResponse
@@ -30,6 +28,11 @@ from app.schemas.fundamentals import EvidenceChunkInput
 from app.services.critic import Critic, ModelOutput, RetryableModelError
 from app.services.critic_policy import apply_critic_policy
 from app.services.critic_rules import evaluate_deterministic_objections
+from app.services.decision_synthesizer import (
+    DecisionSynthesizer,
+    ModelOutput as SynthModelOutput,
+    RetryableModelError as SynthRetryableModelError,
+)
 from app.settings import Settings
 
 FIXTURE_DIR = Path(__file__).resolve().parent
@@ -537,16 +540,7 @@ def _run_workflow_case(case: CriticGoldenCase) -> CriticCaseResult:
         critique_results = [_require_value(case.critique_result, case.filename, "critique_result")]
     revision_outcome = _require_value(case.revision_outcome, case.filename, "revision_outcome")
     review_call_count = 0
-    revision_call_count = 0
-    synthesizer_payload = {
-        "decision": case.response.decision,
-        "confidence": case.response.confidence,
-        "reasons": list(case.response.reasons),
-    }
-    events = [
-        _event("decision_synthesizer", text=json.dumps(synthesizer_payload)),
-        _event("critic_guardrail", text="reviewed"),
-    ]
+    synth_call_count = 0
 
     def _review(self, critique_request):
         del self, critique_request
@@ -556,32 +550,60 @@ def _run_workflow_case(case: CriticGoldenCase) -> CriticCaseResult:
             raise AssertionError(f"{case.filename}: workflow requested an unexpected extra critique review.")
         return critique_results.pop(0)
 
-    def _request_revision(self, **kwargs):
-        del self, kwargs
-        nonlocal revision_call_count
-        revision_call_count += 1
-        synthesis = workflow_module.DecisionSynthesis(
-            decision=revision_outcome.decision,
-            confidence=revision_outcome.confidence,
-            reasons=list(revision_outcome.reasons),
-        )
-        return workflow_module._DecisionRevisionResult(
-            synthesis=synthesis,
-            raw_output=revision_outcome.raw_output,
-            token_usage=revision_outcome.token_usage,
-            latency_ms=revision_outcome.latency_ms,
-            error_reason=revision_outcome.error_reason,
-            error_detail=revision_outcome.error_detail,
-        )
+    class _ScriptedSynthModel:
+        model_name = "fixture-synthesizer"
 
-    with patch.object(workflow_module, "resolve_ticker", lambda ticker_reference: _Resolved()), patch.object(
+        def generate(self, prompt: str) -> SynthModelOutput:
+            nonlocal synth_call_count
+            synth_call_count += 1
+            payload = json.loads(prompt.split("DecisionSynthesisRequest:\n", 1)[1])
+            if synth_call_count == 1:
+                memo = {
+                    "schema_version": "1.0",
+                    "run_id": payload["run_id"],
+                    "context_hash": payload["context_hash"],
+                    "proposed_decision": case.response.decision,
+                    "confidence": min(case.response.confidence, payload["max_confidence"]),
+                    "thesis": "Initial synthesized draft.",
+                    "key_reasons": [],
+                    "key_risks": [],
+                    "what_would_change": [],
+                }
+                return SynthModelOutput(text=json.dumps(memo), token_usage={})
+            if revision_outcome.error_reason is not None:
+                raise SynthRetryableModelError(revision_outcome.error_detail or revision_outcome.error_reason)
+            memo = {
+                "schema_version": "1.0",
+                "run_id": payload["run_id"],
+                "context_hash": payload["context_hash"],
+                "proposed_decision": revision_outcome.decision,
+                "confidence": min(revision_outcome.confidence, payload["max_confidence"]),
+                "thesis": "Revised synthesized draft.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            }
+            return SynthModelOutput(
+                text=json.dumps(memo),
+                token_usage=dict(revision_outcome.token_usage),
+            )
+
+    settings = Settings(
+        _env_file=None,
+        PIPELINE_MODE="agentic",
+        FUNDAMENTAL_AGENT_MODE="off",
+        TECHNICAL_AGENT_MODE="off",
+        CRITIC_MODE=case.mode,
+        AGENT_MAX_RETRIES=0,
+    )
+    synthesizer = DecisionSynthesizer(model_port=_ScriptedSynthModel(), max_retries=0)
+
+    with patch.object(workflow_module, "get_settings", lambda: settings), patch.object(
+        workflow_module, "resolve_ticker", lambda ticker_reference: _Resolved()
+    ), patch.object(
         workflow_module,
         "analyze_request",
         lambda request, engine=None: case.response.model_copy(deep=True),
-    ), patch.object(
-        workflow_module,
-        "build_agent_registry",
-        lambda config, engine=None, today=None, **_kwargs: AgentRegistry(tools={}, specialists={}, root_agent=None),
     ), patch.object(
         workflow_module,
         "build_critique_request",
@@ -602,14 +624,10 @@ def _run_workflow_case(case: CriticGoldenCase) -> CriticCaseResult:
         workflow_module.AgenticAnalysisWorkflow,
         "_review_critique",
         _review,
-    ), patch.object(
-        workflow_module.AgenticAnalysisWorkflow,
-        "_request_synthesis_revision",
-        _request_revision,
     ):
         workflow = AgenticAnalysisWorkflow(
-            load_agent_config(Settings(_env_file=None)),
-            runner_factory=lambda registry, ticker: iter(events),
+            load_agent_config(settings),
+            decision_synthesizer=synthesizer,
             llm_io_recorder=_NoopRecorder(),
         )
         analyzed = workflow.analyze(
@@ -619,7 +637,7 @@ def _run_workflow_case(case: CriticGoldenCase) -> CriticCaseResult:
 
     effect = _require_value(analyzed.critic_effect, case.filename, "critic_effect")
     _assert_effect(case, effect)
-    actual_synthesizer_calls = 1 + revision_call_count
+    actual_synthesizer_calls = synth_call_count
     _assert_runtime_count(
         case.filename,
         "decision_synthesizer_call_count",
@@ -1101,26 +1119,6 @@ def _critique_objection(payload: Any, filename: str) -> CritiqueObjection:
     if construct:
         return CritiqueObjection.model_construct(**data)
     return CritiqueObjection.model_validate(data)
-
-
-def _event(
-    author: str,
-    *,
-    text: str = "",
-    token_usage: dict[str, int] | None = None,
-    error_code: str | None = None,
-    error_message: str | None = None,
-):
-    parts = []
-    if text:
-        parts.append(SimpleNamespace(text=text))
-    return SimpleNamespace(
-        author=author,
-        content=SimpleNamespace(parts=parts),
-        usage_metadata=SimpleNamespace(**(token_usage or {})),
-        error_code=error_code,
-        error_message=error_message,
-    )
 
 
 def _model_port_from_failure(config: dict[str, Any]):

@@ -1,30 +1,52 @@
-"""Unit tests for the deterministic typed-view technical agent."""
+"""Unit tests for typed view rendering helpers and off-mode blackboard agents."""
 from __future__ import annotations
 
 import asyncio
+from datetime import date, datetime, timezone
 import json
+from types import SimpleNamespace
 
-from app.schemas.technicals import (
-    TechnicalAssessmentResponse,
-    TechnicalAssessmentResult,
-    TechnicalAssessmentValidation,
-    TechnicalFinding,
+from agents.orchestration.adk_events import event_author, event_text, event_token_usage
+from agents.orchestration.blackboard import (
+    BlackboardCriticAgent,
+    BlackboardFundamentalAgent,
+    BlackboardRuntime,
+    BlackboardTechnicalAgent,
 )
+from agents.orchestration.constants import (
+    CRITIC_REVISION_COUNT_KEY,
+    CRITIQUE_OUTPUT_KEY,
+    FUNDAMENTAL_ASSESSMENT_KEY,
+    FUNDAMENTAL_REQUEST_KEY,
+    FUNDAMENTAL_VIEW_OUTPUT_KEY,
+    TECHNICAL_ASSESSMENT_KEY,
+    TECHNICAL_REQUEST_KEY,
+    TECHNICAL_VIEW_OUTPUT_KEY,
+)
+from agents.orchestration.typed_view_agent import (
+    NEUTRAL_FUNDAMENTAL_VIEW,
+    NEUTRAL_TECHNICAL_VIEW,
+    render_fundamental_view,
+    render_technical_view,
+)
+from app.domain.fundamentals import DeterministicFundamentalAnalysis
+from app.domain.technicals import DeterministicTechnicalAnalysis
+from app.schemas.analyze import AnalyzeResponse
 from app.schemas.fundamentals import (
     CitedFinding,
+    FundamentalAnalysisRequest,
     FundamentalAssessmentResponse,
     FundamentalAssessmentResult,
     FundamentalAssessmentValidation,
+    FundamentalContextCoverage,
 )
-from agents.orchestration.adk_events import event_author, event_text, event_token_usage
-from agents.orchestration.typed_view_agent import (
-    TypedAnalystViewAgent,
-    TypedCriticViewAgent,
-    NEUTRAL_TECHNICAL_VIEW,
-    TypedTechnicalViewAgent,
-    render_critic_view,
-    render_fundamental_view,
-    render_technical_view,
+from app.schemas.technicals import (
+    TechnicalAnalysisRequest,
+    TechnicalAssessmentResponse,
+    TechnicalAssessmentResult,
+    TechnicalAssessmentValidation,
+    TechnicalContextCoverage,
+    TechnicalFinding,
 )
 
 
@@ -99,8 +121,8 @@ def _fundamental_assessment() -> FundamentalAssessmentResult:
     )
 
 
-def _run_agent(agent: TypedTechnicalViewAgent):
-    """Run the agent through real ADK session/runner machinery (no model call)."""
+def _run_agent(agent):
+    """Run a blackboard BaseAgent through real ADK session/runner machinery."""
     from google.adk.runners import Runner
     from google.adk.sessions import InMemorySessionService
     from google.genai.types import Content, Part
@@ -119,6 +141,18 @@ def _run_agent(agent: TypedTechnicalViewAgent):
         session_service.get_session(app_name="forseti-test", user_id="NVDA", session_id=session.id)
     )
     return events, final_session
+
+
+def _baseline_response() -> AnalyzeResponse:
+    return AnalyzeResponse(
+        ticker="NVDA",
+        decision="watchlist",
+        confidence=0.6,
+        reasons=["Checklist baseline"],
+        warnings=[],
+        engine_version="v1.rules.0",
+        trace_id="run-1",
+    )
 
 
 def test_render_technical_view_merges_findings_contradictions_and_risk_flags():
@@ -167,103 +201,165 @@ def test_render_technical_view_returns_neutral_status_when_assessment_failed():
     assert rendered["findings"] == []
 
 
-def test_agent_emits_one_event_authored_as_technical_analyst_with_zero_tokens():
+def test_render_fundamental_view_handles_absent_failed_and_completed():
+    assert render_fundamental_view(None) == NEUTRAL_FUNDAMENTAL_VIEW
+
+    failed = _fundamental_assessment()
+    failed_resp = failed.response.model_copy(update={"status": "failed"})
+    assert render_fundamental_view(failed.model_copy(update={"response": failed_resp})) == {
+        **NEUTRAL_FUNDAMENTAL_VIEW,
+        "status": "failed",
+    }
+
+    completed = render_fundamental_view(_fundamental_assessment())
+    assert completed["status"] == "completed"
+    assert completed["findings"][0]["metric_ids"] == ["revenue_growth:2026-06-30"]
+    assert completed["findings"][0]["chunk_ids"] == [10]
+
+
+def test_blackboard_technical_agent_emits_zero_tokens_and_writes_state():
+    as_of = date(2026, 9, 8)
+    snapshot = datetime(2026, 9, 8, 23, 59, 59, tzinfo=timezone.utc)
+    tech_req = TechnicalAnalysisRequest(
+        run_id="run-1",
+        context_hash="ctx-1",
+        ticker="NVDA",
+        sector="ai",
+        snapshot_at=snapshot,
+        as_of_date=as_of,
+        deterministic_result=DeterministicTechnicalAnalysis(
+            ticker="NVDA",
+            as_of_date=as_of,
+            score=0,
+            maximum_score=5,
+            rule_results=[],
+            metrics=[],
+        ),
+        facts=[],
+        series=[],
+        coverage=TechnicalContextCoverage(
+            bar_count=120,
+            required_facts_missing=[],
+            latest_bar_date=as_of,
+            bars_stale=False,
+            series_truncated=False,
+        ),
+    )
     assessment = _assessment(findings=[_finding()])
-    agent = TypedTechnicalViewAgent(name="technical_analyst", assessment=assessment)
-
-    events, _ = _run_agent(agent)
-
-    assert len(events) == 1
-    event = events[0]
-    assert event_author(event) == "technical_analyst"
-    assert event_token_usage(event) == {}
-
-
-def test_agent_writes_rendered_assessment_to_session_state():
-    assessment = _assessment(findings=[_finding()])
-    agent = TypedTechnicalViewAgent(name="technical_analyst", assessment=assessment)
+    runtime = BlackboardRuntime(
+        technical_mode="enforced",
+        analyze_request_fn=lambda req, engine=None: _baseline_response(),
+        build_technical_request_fn=lambda *a, **k: tech_req,
+        technical_analyst_factory=lambda: SimpleNamespace(assess=lambda req: assessment),
+    )
+    agent = BlackboardTechnicalAgent(name="technical_analyst", runtime=runtime)
 
     events, session = _run_agent(agent)
 
     expected = render_technical_view(assessment)
-    assert session.state["technical_view"] == expected
+    assert len(events) == 1
+    assert event_author(events[0]) == "technical_analyst"
+    assert event_token_usage(events[0]) == {}
+    assert session.state[TECHNICAL_VIEW_OUTPUT_KEY] == expected
+    assert TECHNICAL_REQUEST_KEY in session.state
+    assert TECHNICAL_ASSESSMENT_KEY in session.state
     assert json.loads(event_text(events[0])) == expected
 
 
-def test_agent_writes_neutral_view_when_assessment_is_absent():
-    agent = TypedTechnicalViewAgent(name="technical_analyst", assessment=None)
-
-    _, session = _run_agent(agent)
-
-    assert session.state["technical_view"] == NEUTRAL_TECHNICAL_VIEW
-
-
-def test_fundamental_typed_agent_emits_one_zero_token_event_and_writes_cited_view():
-    assessment = _fundamental_assessment()
-    agent = TypedAnalystViewAgent(
-        name="fundamental_analyst",
-        state_key="fundamental_view",
-        assessment=assessment,
+def test_blackboard_technical_agent_off_mode_writes_neutral_view_with_zero_tokens():
+    runtime = BlackboardRuntime(
+        technical_mode="off",
+        analyze_request_fn=lambda req, engine=None: _baseline_response(),
+        build_technical_request_fn=lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not run")),
     )
+    agent = BlackboardTechnicalAgent(name="technical_analyst", runtime=runtime)
 
     events, session = _run_agent(agent)
+
+    assert len(events) == 1
+    assert event_author(events[0]) == "technical_analyst"
+    assert event_token_usage(events[0]) == {}
+    assert session.state[TECHNICAL_VIEW_OUTPUT_KEY] == NEUTRAL_TECHNICAL_VIEW
+    assert TECHNICAL_REQUEST_KEY not in session.state
+
+
+def test_blackboard_fundamental_agent_enforced_and_off_modes():
+    as_of = date(2026, 9, 8)
+    snapshot = datetime(2026, 9, 8, 23, 59, 59, tzinfo=timezone.utc)
+    fund_req = FundamentalAnalysisRequest(
+        run_id="run-1",
+        context_hash="ctx-1",
+        ticker="NVDA",
+        company_name="NVIDIA",
+        sector="ai",
+        currency="USD",
+        snapshot_at=snapshot,
+        as_of_date=as_of,
+        deterministic_result=DeterministicFundamentalAnalysis(
+            ticker="NVDA",
+            as_of_date=date(2026, 6, 30),
+            score=0,
+            maximum_score=6,
+            rule_results=[],
+            warnings=[],
+            metrics=[],
+        ),
+        metric_series=[],
+        evidence_chunks=[],
+        coverage=FundamentalContextCoverage(
+            required_metrics_present=[],
+            required_metrics_missing=[],
+            annual_period_counts={},
+            quarterly_period_counts={},
+            source_types_present=[],
+            source_types_missing=[],
+            evidence_stale=False,
+            evidence_truncated=False,
+            metric_series_truncated=False,
+            selected_chunk_count=0,
+            selected_character_count=0,
+            question_coverage=[],
+        ),
+    )
+    assessment = _fundamental_assessment()
+    enforced_runtime = BlackboardRuntime(
+        fundamental_mode="enforced",
+        embedding_client_provider=lambda: None,
+        analyze_request_fn=lambda req, engine=None: _baseline_response(),
+        build_fundamental_request_fn=lambda *a, **k: fund_req,
+        fundamental_analyst_factory=lambda: SimpleNamespace(assess=lambda req: assessment),
+    )
+    events, session = _run_agent(BlackboardFundamentalAgent(name="fundamental_analyst", runtime=enforced_runtime))
 
     expected = render_fundamental_view(assessment)
     assert len(events) == 1
     assert event_author(events[0]) == "fundamental_analyst"
     assert event_token_usage(events[0]) == {}
-    assert session.state["fundamental_view"] == expected
-    assert json.loads(event_text(events[0])) == expected
-    assert expected["findings"][0]["metric_ids"] == ["revenue_growth:2026-06-30"]
-    assert expected["findings"][0]["chunk_ids"] == [10]
+    assert session.state[FUNDAMENTAL_VIEW_OUTPUT_KEY] == expected
+    assert FUNDAMENTAL_REQUEST_KEY in session.state
+    assert FUNDAMENTAL_ASSESSMENT_KEY in session.state
 
-
-def test_render_critic_view_handles_modes_and_custom_payload():
-    assert render_critic_view("off") == {"status": "skipped", "reason": "critic_mode_off"}
-    assert render_critic_view("shadow") == {
-        "status": "pending",
-        "mode": "shadow",
-        "source": "typed_critic_view",
-    }
-    assert render_critic_view("enforced") == {
-        "status": "pending",
-        "mode": "enforced",
-        "source": "typed_critic_view",
-    }
-    custom = {"status": "completed", "verdict": "accept"}
-    rendered = render_critic_view("enforced", custom)
-    assert rendered == custom
-    assert rendered is not custom
-
-
-def test_typed_critic_view_agent_emits_zero_token_event_and_writes_state():
-    for mode in ("off", "shadow", "enforced"):
-        agent = TypedCriticViewAgent(name="critic_guardrail", critic_mode=mode)
-
-        events, session = _run_agent(agent)
-
-        expected = render_critic_view(mode)
-        assert agent.output_key == "critique"
-        assert len(events) == 1
-        assert event_author(events[0]) == "critic_guardrail"
-        assert event_token_usage(events[0]) == {}
-        assert session.state["critique"] == expected
-        assert json.loads(event_text(events[0])) == expected
-
-
-def test_typed_critic_view_agent_writes_custom_payload_with_zero_tokens():
-    payload = {"status": "completed", "verdict": "accept", "source": "typed_critic_view"}
-    agent = TypedCriticViewAgent(
-        name="critic_guardrail",
-        state_key="custom_critique",
-        critic_mode="enforced",
-        critique_payload=payload,
+    off_runtime = BlackboardRuntime(
+        fundamental_mode="off",
+        analyze_request_fn=lambda req, engine=None: _baseline_response(),
+        build_fundamental_request_fn=lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not run")),
     )
+    off_events, off_session = _run_agent(BlackboardFundamentalAgent(name="fundamental_analyst", runtime=off_runtime))
+    assert len(off_events) == 1
+    assert event_token_usage(off_events[0]) == {}
+    assert off_session.state[FUNDAMENTAL_VIEW_OUTPUT_KEY] == NEUTRAL_FUNDAMENTAL_VIEW
+    assert FUNDAMENTAL_REQUEST_KEY not in off_session.state
 
-    events, session = _run_agent(agent)
 
-    assert agent.output_key == "custom_critique"
+def test_blackboard_critic_agent_off_mode_emits_zero_token_skip_payload():
+    runtime = BlackboardRuntime(
+        critic_mode="off",
+        review_critique_fn=lambda _req: (_ for _ in ()).throw(AssertionError("should not run")),
+    )
+    events, session = _run_agent(BlackboardCriticAgent(name="critic_guardrail", runtime=runtime))
+
     assert len(events) == 1
+    assert event_author(events[0]) == "critic_guardrail"
     assert event_token_usage(events[0]) == {}
-    assert session.state["custom_critique"] == payload
-    assert json.loads(event_text(events[0])) == payload
+    assert session.state[CRITIQUE_OUTPUT_KEY] == {"status": "skipped", "reason": "critic_mode_off"}
+    assert session.state[CRITIC_REVISION_COUNT_KEY] == 0

@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted.
+Accepted. In `#243`, typed `DecisionSynthesizer` was promoted to the **sole**
+synthesizer contract across all agentic runs (retiring the `SYNTHESIZER_CONTRACT=legacy`
+feature flag).
 
 ## Context
 
@@ -56,3 +58,29 @@ outputs among 3 recorded outputs.
   `revision_objection_ids`, and `revision_targets`, and the revised memo is
   re-verified via zero-token `evaluate_deterministic_objections` before
   finalizing.
+
+## Addendum (#243): Sole Synthesizer Contract, Legacy Retirement & Compatibility
+
+- **Unconditional typed synthesis**: `DecisionSynthesizer`
+  (`DecisionSynthesisRequest` -> `DecisionMemoResponse` +
+  `build_deterministic_fallback`) is executed unconditionally by
+  `BlackboardSynthesizerAgent` and `_default_request_synthesis_revision`
+  (`agents/orchestration/blackboard.py`) across `POST /analyze`, `make adk-web`,
+  and offline tests, persisting `SynthesizerEffect(contract="typed", ...)`.
+- **Legacy retirement**: Removed the legacy plain-text synthesizer, legacy
+  revision helpers, and unused wrappers (`_build_legacy_revision_prompt`,
+  `_call_gemini_legacy_revision`, `parse_legacy_synthesis`,
+  `unparsable_synthesis`, `DecisionSynthesis`, `_fold_legacy_draft_into_response`,
+  `BlackboardRuntime.synthesizer_contract*`, `_GeminiDecisionRevisionModel`,
+  and `TypedDecisionMemoAgent`).
+- **Config & environment cleanup**: Removed `SYNTHESIZER_CONTRACT=legacy` pins
+  and defaults from `.env`, `.env.example`, `.env.cloud.example`, `Makefile`,
+  `app/settings.py`, and `agents/config.py`.
+- **Cloud Run & historical read compatibility**: `Settings.model_config`
+  (`app/settings.py`) sets `extra="ignore"` so existing Cloud Run environment
+  pins (`SYNTHESIZER_CONTRACT = "typed"` in `infra/terraform/main/run_api.tf`)
+  do not fail startup validation. `app/schemas/memo.py` retains
+  `SYNTHESIZER_CONTRACT = Literal["legacy", "typed"]` with nullable
+  `AnalysisTrace.synthesizer_effect` so `GET /runs/{run_id}` (`load_trace`)
+  continues to deserialize historical `agent_runs` rows (`synthesizer_effect=None`
+  or `contract="legacy"`).

@@ -430,8 +430,8 @@ def check_technical_numeric_claims_grounded(
 def check_technical_step_zero_tokens_in_typed_mode(trace: AnalysisTrace) -> list[InvariantViolation]:
     """TA-7 invariant `technical_step_zero_tokens_in_typed_mode`.
 
-    The ADK step for `technical_analyst` is the typed view from TA-5
-    (`agents.orchestration.typed_view_agent.TypedTechnicalViewAgent`): it
+    The ADK step for `technical_analyst` is emitted by
+    (`agents.orchestration.blackboard.BlackboardTechnicalAgent`): it
     only serialises the already-computed `TechnicalAssessmentResult` into
     session state and must never make a model call. Any persisted
     `technical_analyst` trace step whose output carries

@@ -25,7 +25,6 @@ def cloud_settings():
         FUNDAMENTAL_AGENT_MODE="enforced",
         TECHNICAL_AGENT_MODE="shadow",
         CRITIC_MODE="off",
-        SYNTHESIZER_CONTRACT="typed",
     )
 
 
@@ -44,7 +43,6 @@ def cloud_settings():
     ("FUNDAMENTAL_AGENT_MODE", "invalid"),
     ("TECHNICAL_AGENT_MODE", "invalid"),
     ("CRITIC_MODE", "invalid"),
-    ("SYNTHESIZER_CONTRACT", "invalid"),
 ])
 def test_cloud_rejects_unsafe_settings(cloud_settings, name, value):
     settings = cloud_settings.model_copy(update={name: value})

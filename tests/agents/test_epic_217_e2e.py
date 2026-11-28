@@ -92,7 +92,6 @@ def _configure_settings(
     fundamental_mode: str = "enforced",
     technical_mode: str = "enforced",
     critic_mode: str = "enforced",
-    synthesizer_contract: str = "typed",
 ) -> Settings:
     settings = Settings(
         _env_file=None,
@@ -100,7 +99,6 @@ def _configure_settings(
         FUNDAMENTAL_AGENT_MODE=fundamental_mode,
         TECHNICAL_AGENT_MODE=technical_mode,
         CRITIC_MODE=critic_mode,
-        SYNTHESIZER_CONTRACT=synthesizer_contract,
         DEBUG_LLM_IO=False,
         VERTEX_AI_PROJECT=None,
         GOOGLE_CLOUD_PROJECT=None,
@@ -288,7 +286,7 @@ def test_epic_217_full_pipeline_parallel_tension_revision_and_single_critic_call
     _seed_full_security(db_engine, ticker=ticker, as_of_date=AS_OF_DATE)
     embedder = DeterministicEmbeddingClient()
     _past_id, _tension_id, future_id = _seed_pit_chunks(db_engine, ticker=ticker, embedder=embedder)
-    settings = _configure_settings(monkeypatch, critic_mode="enforced", synthesizer_contract="typed")
+    settings = _configure_settings(monkeypatch, critic_mode="enforced")
     monkeypatch.setattr(fundamental_context_module, "_build_embedding_client", lambda: embedder)
 
     baseline = _trade_baseline(ticker)
@@ -457,7 +455,7 @@ def test_epic_217_critic_off_vs_shadow_vs_enforced_parity(db_engine, monkeypatch
 
     outcomes: dict[str, tuple[AnalyzeResponse, int]] = {}
     for mode in ("off", "shadow", "enforced"):
-        settings = _configure_settings(monkeypatch, critic_mode=mode, synthesizer_contract="typed")
+        settings = _configure_settings(monkeypatch, critic_mode=mode)
         calls = 0
 
         def _review(critique_request) -> CritiqueResult:
