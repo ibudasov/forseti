@@ -16,9 +16,7 @@ TYPED_TRACE_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "trust" / "typed_techni
 TYPED_VIEWS_TRACE_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "trust" / "typed_views_trajectory.json"
 TYPED_SYNTHESIZER_TRACE_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "trust" / "typed_synthesizer_trajectory.json"
 TYPED_CRITIC_TRACE_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "trust" / "typed_critic_trajectory.json"
-ALLOWED_TOOL_CALLS = {
-    DECISION_SYNTHESIZER_NAME: {"calculate_risk"},
-}
+ALLOWED_TOOL_CALLS: dict[str, set[str]] = {}
 
 
 def _load_trace(fixture_path: Path = TRACE_FIXTURE) -> tuple[str, AnalysisTrace]:
@@ -37,7 +35,7 @@ def _load_trace(fixture_path: Path = TRACE_FIXTURE) -> tuple[str, AnalysisTrace]
 def test_recorded_trace_fixture_tracks_its_source():
     source, _ = _load_trace()
 
-    assert source == "tests/fixtures/golden/clear_trade/cassette/003-event-000.json..004.json"
+    assert source == "tests/fixtures/golden/clear_trade/cassette/003-event-000.json..005.json"
 
 
 def test_recorded_trace_matches_specialist_order_and_tool_policy():
@@ -50,6 +48,8 @@ def test_recorded_trace_matches_specialist_order_and_tool_policy():
         for step in trace.steps
         for tool_name in step.tool_calls
     )
+    assert check_synthesizer_step_zero_tokens_in_typed_mode(trace) == []
+    assert check_critic_step_zero_redundant_tokens(trace) == []
 
     for step in trace.steps:
         allowed_tool_calls = ALLOWED_TOOL_CALLS.get(step.agent_name, set())

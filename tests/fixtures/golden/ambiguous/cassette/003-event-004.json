@@ -1,9 +1,155 @@
 {
-  "author": "critic_guardrail",
-  "text": "Keep this on the watchlist until the stale market data is refreshed.",
+  "author": "decision_synthesizer",
+  "text": "Decision: watchlist (confidence 0.95)\n\nGolden fixture synthesis for AMBIG.\n\nDeterministic risk: no trade levels available.",
   "function_calls": [],
   "function_responses": [],
-  "usage_metadata": {"prompt_token_count": 8, "candidates_token_count": 7, "total_token_count": 15},
+  "usage_metadata": {},
   "error_code": null,
-  "error_message": null
+  "error_message": null,
+  "actions": {
+    "state_delta": {
+      "analysis_response": {
+        "confidence": 0.95,
+        "created_at": "2026-03-01T12:00:00",
+        "decision": "watchlist",
+        "diagnosis": {
+          "checklist_max": 11,
+          "checklist_score": 11,
+          "debug_reason": "checklist/checklist_passed: score 11/11, missing: price_data",
+          "detail": "score 11/11, missing: price_data",
+          "missing_data": [
+            "price_data"
+          ],
+          "rule_id": "checklist_passed",
+          "stage": "checklist"
+        },
+        "engine_version": "v1.rules.0",
+        "entry_range": null,
+        "evidence": null,
+        "fundamental_agent_effect": null,
+        "memo": {
+          "key_reasons": [],
+          "key_risks": [],
+          "risk_block": "Deterministic risk: no trade levels available.",
+          "thesis": "Golden fixture synthesis for AMBIG.",
+          "what_would_change": []
+        },
+        "position_size_eur": null,
+        "reasons": [
+          "revenue_growth: revenue_growth: 0.28 > 0.15 min",
+          "fcf: fcf: 17500000.00 > 0",
+          "debt_to_equity: debt_to_equity: 0.35 < 1.00 max",
+          "eps_trend: eps_trend: 0.14 > 0.00 min",
+          "close_vs_sma50: close: 168.00 > sma_50: 158.00",
+          "close_vs_sma200: close: 168.00 > sma_200: 132.00",
+          "rsi_healthy: rsi_14: 57.00 in [45, 65]",
+          "volume_trend: volume_trend: 1.1800 > 1.0",
+          "vix_calm: vix: 18.00 < 25 calm threshold"
+        ],
+        "risk_reward": null,
+        "stop_loss": null,
+        "take_profit": null,
+        "technical_agent_effect": null,
+        "ticker": "AMBIG",
+        "time_stop_at": null,
+        "trace": null,
+        "trace_id": "golden-ambiguous",
+        "warnings": [
+          "stale_price_data"
+        ]
+      },
+      "decision_memo_result": {
+        "latency_ms": 0.0,
+        "model_name": "golden-cassette",
+        "prompt_version": "decision-synthesizer.v1",
+        "raw_output": "{\"schema_version\":\"1.0\",\"run_id\":\"golden-ambiguous\",\"context_hash\":\"46dc423183f5d57f136ddb2c7f6693a0cf007af41b6d81305e068000cef7a651\",\"proposed_decision\":\"watchlist\",\"confidence\":0.95,\"thesis\":\"Golden fixture synthesis for AMBIG.\",\"key_reasons\":[],\"key_risks\":[],\"what_would_change\":[]}",
+        "rendered_memo": "Decision: watchlist (confidence 0.95)\n\nGolden fixture synthesis for AMBIG.\n\nDeterministic risk: no trade levels available.",
+        "response": {
+          "confidence": 0.95,
+          "context_hash": "46dc423183f5d57f136ddb2c7f6693a0cf007af41b6d81305e068000cef7a651",
+          "key_reasons": [],
+          "key_risks": [],
+          "proposed_decision": "watchlist",
+          "run_id": "golden-ambiguous",
+          "schema_version": "1.0",
+          "thesis": "Golden fixture synthesis for AMBIG.",
+          "what_would_change": []
+        },
+        "token_usage": {},
+        "used_fallback": false,
+        "validation": {
+          "accepted": true,
+          "reason_codes": []
+        }
+      },
+      "decision_synthesis_request": {
+        "allowed_decisions": [
+          "no_trade",
+          "watchlist"
+        ],
+        "analyst_views": [],
+        "as_of_date": "2026-03-01",
+        "baseline_confidence": 0.95,
+        "baseline_decision": "watchlist",
+        "context_hash": "46dc423183f5d57f136ddb2c7f6693a0cf007af41b6d81305e068000cef7a651",
+        "critic_findings": [],
+        "critic_objections": [],
+        "cross_domain_tension": null,
+        "diagnosis": {
+          "checklist_max": 11,
+          "checklist_score": 11,
+          "debug_reason": "checklist/checklist_passed: score 11/11, missing: price_data",
+          "detail": "score 11/11, missing: price_data",
+          "missing_data": [
+            "price_data"
+          ],
+          "rule_id": "checklist_passed",
+          "stage": "checklist"
+        },
+        "entry_range": null,
+        "known_chunk_ids": [],
+        "known_metric_ids": [],
+        "known_warning_codes": [
+          "stale_price_data"
+        ],
+        "max_confidence": 0.95,
+        "position_size_eur": null,
+        "reasons": [
+          "revenue_growth: revenue_growth: 0.28 > 0.15 min",
+          "fcf: fcf: 17500000.00 > 0",
+          "debt_to_equity: debt_to_equity: 0.35 < 1.00 max",
+          "eps_trend: eps_trend: 0.14 > 0.00 min",
+          "close_vs_sma50: close: 168.00 > sma_50: 158.00",
+          "close_vs_sma200: close: 168.00 > sma_200: 132.00",
+          "rsi_healthy: rsi_14: 57.00 in [45, 65]",
+          "volume_trend: volume_trend: 1.1800 > 1.0",
+          "vix_calm: vix: 18.00 < 25 calm threshold"
+        ],
+        "revision_objection_ids": [],
+        "revision_targets": [],
+        "risk_reward": null,
+        "run_id": "golden-ambiguous",
+        "schema_version": "1.0",
+        "snapshot_at": "2026-03-01T23:59:59.999999Z",
+        "stop_loss": null,
+        "supplemental_evidence_chunks": [],
+        "take_profit": null,
+        "ticker": "AMBIG",
+        "time_stop_at": null,
+        "warnings": [
+          "stale_price_data"
+        ]
+      },
+      "draft_recommendation": "Decision: watchlist (confidence 0.95)\n\nGolden fixture synthesis for AMBIG.\n\nDeterministic risk: no trade levels available.",
+      "synthesizer_effect": {
+        "contract": "typed",
+        "fallback_used": false,
+        "final_decision": "watchlist",
+        "memo_hash": "4a4729cb757fedd0d8c7d3b3e1a09d9f261d7e7f52661ee85524b35575caacc1",
+        "prompt_version": "decision-synthesizer.v1",
+        "proposed_decision": "watchlist",
+        "validation_failures": []
+      }
+    }
+  }
 }

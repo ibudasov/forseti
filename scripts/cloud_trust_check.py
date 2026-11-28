@@ -32,7 +32,7 @@ def summarize(report: dict[str, Any]) -> dict[str, Any]:
         "invariant_violations": sum(len(_violations(run)) for run in runs),
         "blocked_runs": sum(1 for run in runs if run["errors"]),
         "unparsable_synthesis": sum(
-            1 for analysis in agentic if analysis["degraded_flags"]["unparsable_synthesis"]
+            1 for analysis in agentic if bool(analysis["degraded_flags"].get("unparsable_synthesis", False))
         ),
         "fallback_rate": _rate(analysis_count, [a for a in agentic if a["degraded_flags"]["agent_fallbacks"]]),
         "degraded_rate": _rate(analysis_count, [a for a in agentic if a["degraded_flags"]["degraded_agents"]]),

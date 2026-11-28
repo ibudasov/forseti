@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from agents.orchestration.workflow import _critic_mode
-from app.settings import Settings, get_settings
+from app.settings import Settings, get_settings, validate_runtime_settings
 
 
 def test_rag_fail_loud_defaults_to_false():
@@ -79,3 +79,24 @@ def test_model_pricing_override_is_empty_by_default():
     settings = Settings(_env_file=None)
 
     assert settings.MODEL_PRICING_USD_PER_MILLION == {}
+
+
+@pytest.mark.parametrize("contract", ["typed", "legacy", "unexpected"])
+def test_settings_ignores_synthesizer_contract_in_env(monkeypatch, contract):
+    monkeypatch.setenv("SYNTHESIZER_CONTRACT", contract)
+
+    settings = Settings(_env_file=None)
+
+    assert not hasattr(settings, "SYNTHESIZER_CONTRACT")
+    cloud_settings = Settings(
+        _env_file=None,
+        APP_ENV="cloud",
+        DATABASE_URL="postgresql://cloud-db/forseti",
+        GOOGLE_CLOUD_PROJECT="test-project",
+        VERTEX_AI_PROJECT="test-project",
+        RAG_FAIL_LOUD=True,
+        DEBUG_LLM_IO=False,
+        ALLOW_PIPELINE_OVERRIDE=False,
+        PIPELINE_MODE="agentic",
+    )
+    validate_runtime_settings(cloud_settings)

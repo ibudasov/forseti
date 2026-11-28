@@ -1,5 +1,5 @@
 {
-  "source": "tests/fixtures/golden/clear_trade/cassette/003-event-000.json..004.json",
+  "source": "tests/fixtures/golden/clear_trade/cassette/003-event-000.json..005.json",
   "run_id": "fixture-clear-trade",
   "ticker": "TRDUP",
   "steps": [
@@ -9,10 +9,30 @@
       "status": "completed",
       "tool_calls": [],
       "latency_ms": 0.0,
-      "token_usage": {
-        "prompt_token_count": 14,
-        "candidates_token_count": 12,
-        "total_token_count": 26
+      "token_usage": {},
+      "output": {
+        "source": "typed_assessment",
+        "status": "completed",
+        "overall_signal": "positive",
+        "proposed_score_adjustment": 0,
+        "evidence_coverage": 0.75,
+        "findings": [
+          {
+            "finding_id": "growth-quality",
+            "category": "growth_quality",
+            "direction": "positive",
+            "materiality": "high",
+            "claim": "Revenue growth is supported by cited evidence.",
+            "metric_ids": [
+              "revenue_growth:2026-06-30"
+            ],
+            "chunk_ids": [
+              10
+            ]
+          }
+        ],
+        "missing_information": [],
+        "summary": "Fundamental evidence supports the baseline."
       }
     },
     {
@@ -21,24 +41,39 @@
       "status": "completed",
       "tool_calls": [],
       "latency_ms": 0.0,
-      "token_usage": {
-        "prompt_token_count": 13,
-        "candidates_token_count": 11,
-        "total_token_count": 24
+      "token_usage": {},
+      "output": {
+        "source": "typed_assessment",
+        "status": "completed",
+        "overall_signal": "positive",
+        "trend_state": "uptrend",
+        "momentum_state": "strengthening",
+        "proposed_score_adjustment": 0,
+        "findings": [
+          {
+            "finding_id": "trend-50dma",
+            "category": "trend",
+            "direction": "positive",
+            "materiality": "high",
+            "claim": "Price above the 50-day moving average.",
+            "metric_ids": [
+              "trend_50dma:2026-09-08"
+            ]
+          }
+        ],
+        "summary": "Uptrend confirmed with strengthening momentum."
       }
     },
     {
       "sequence": 3,
       "agent_name": "decision_synthesizer",
       "status": "completed",
-      "tool_calls": [
-        "calculate_risk"
-      ],
+      "tool_calls": [],
       "latency_ms": 0.0,
-      "token_usage": {
-        "prompt_token_count": 17,
-        "candidates_token_count": 9,
-        "total_token_count": 26
+      "token_usage": {},
+      "output": {
+        "source": "typed_synthesis",
+        "text": "Thesis: Cited evidence supports the baseline trade.\n\nRisk block: deterministic risk numbers."
       }
     },
     {
@@ -51,6 +86,18 @@
         "prompt_token_count": 8,
         "candidates_token_count": 7,
         "total_token_count": 15
+      },
+      "output": {
+        "source": "typed_critic_view",
+        "adk_token_usage": {},
+        "status": "completed",
+        "verdict": "accept",
+        "objection_counts_by_severity": {},
+        "objections": [],
+        "baseline_decision": "trade",
+        "final_decision": "trade",
+        "accepted": true,
+        "reason_codes": []
       }
     }
   ]

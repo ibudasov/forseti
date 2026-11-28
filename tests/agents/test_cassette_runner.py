@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -15,9 +15,21 @@ from agents.orchestration.cassette_runner import (
     CassetteNotFoundError,
     build_cassette_runner_factory,
 )
+from agents.orchestration.constants import (
+    ANALYSIS_RESPONSE_KEY,
+    DECISION_MEMO_RESULT_KEY,
+    DECISION_SYNTHESIS_REQUEST_KEY,
+    DRAFT_RECOMMENDATION_OUTPUT_KEY,
+    SYNTHESIZER_EFFECT_KEY,
+)
 from agents.orchestration.registry import AgentRegistry
+from agents.orchestration.typed_view_agent import NEUTRAL_FUNDAMENTAL_VIEW, NEUTRAL_TECHNICAL_VIEW
 from agents.orchestration.workflow import AgenticAnalysisWorkflow
 from app.schemas.analyze import AnalyzeRequest, AnalyzeResponse
+from app.schemas.memo import SynthesizerEffect
+from app.schemas.synthesis import DecisionMemoResponse, DecisionMemoResult, DecisionMemoValidation
+from app.services.decision_synthesizer import build_decision_memo, memo_hash, render_decision_memo
+from app.services.synthesis_context import build_synthesis_request
 from app.settings import Settings
 
 
@@ -163,28 +175,128 @@ def test_malformed_event_names_the_file(tmp_path):
         list(build_cassette_runner_factory(cassette_dir)(None, "NVDA"))
 
 
+def test_extracts_state_delta_from_top_level_actions_and_raw(tmp_path):
+    cassette_dir = tmp_path / "cassette"
+    cassette_dir.mkdir()
+    _write_event(cassette_dir, 0, {"author": "fundamental_analyst", "state_delta": {"k": "top"}})
+    _write_event(
+        cassette_dir,
+        1,
+        {"author": "technical_analyst", "actions": {"state_delta": {"k": "actions"}}},
+    )
+    _write_event(
+        cassette_dir,
+        2,
+        {"author": "decision_synthesizer", "raw": {"actions": {"state_delta": {"k": "raw"}}}},
+    )
+    _write_event(cassette_dir, 3, {"author": "critic_guardrail"})
+
+    events = list(build_cassette_runner_factory(cassette_dir)(None, "NVDA"))
+
+    assert events[0].actions.state_delta == {"k": "top"}
+    assert events[1].actions.state_delta == {"k": "actions"}
+    assert events[2].actions.state_delta == {"k": "raw"}
+    assert events[3].actions is None
+
+
+def _synthesizer_state_delta(base_response: AnalyzeResponse) -> tuple[str, dict]:
+    as_of = date(2026, 3, 1)
+    synth_request = build_synthesis_request(
+        run_id="cassette-run",
+        response=base_response,
+        analyst_views=[],
+        as_of_date=as_of,
+        snapshot_at=datetime(2026, 3, 1, 23, 59, 59, tzinfo=timezone.utc),
+    )
+    memo_resp = DecisionMemoResponse(
+        run_id=synth_request.run_id,
+        context_hash=synth_request.context_hash,
+        proposed_decision=base_response.decision,
+        confidence=base_response.confidence,
+        thesis="Cassette replay thesis.",
+    )
+    rendered = render_decision_memo(memo_resp, synth_request)
+    memo_result = DecisionMemoResult(
+        response=memo_resp,
+        validation=DecisionMemoValidation(accepted=True),
+        rendered_memo=rendered,
+        used_fallback=False,
+        raw_output=memo_resp.model_dump_json(),
+        latency_ms=0.0,
+        token_usage={},
+        model_name="cassette-fixture",
+        prompt_version="decision-synthesizer.v1",
+    )
+    memo = build_decision_memo(memo_resp, synth_request)
+    updated_response = base_response.model_copy(update={"memo": memo})
+    effect = SynthesizerEffect(
+        contract="typed",
+        prompt_version=memo_result.prompt_version,
+        fallback_used=False,
+        proposed_decision=memo_resp.proposed_decision,
+        final_decision=updated_response.decision,
+        validation_failures=[],
+        memo_hash=memo_hash(memo),
+    )
+    return rendered, {
+        DECISION_SYNTHESIS_REQUEST_KEY: synth_request.model_dump(mode="json"),
+        DECISION_MEMO_RESULT_KEY: memo_result.model_dump(mode="json"),
+        SYNTHESIZER_EFFECT_KEY: effect.model_dump(mode="json"),
+        DRAFT_RECOMMENDATION_OUTPUT_KEY: rendered,
+        ANALYSIS_RESPONSE_KEY: updated_response.model_dump(mode="json"),
+    }
+
+
 def test_workflow_accepts_cassette_runner_factory(monkeypatch, tmp_path):
     cassette_dir = tmp_path / "cassette"
     cassette_dir.mkdir()
-    _write_event(
-        cassette_dir,
-        0,
+    rendered_memo, synth_state_delta = _synthesizer_state_delta(_deterministic_response())
+    events = [
+        {"author": "fundamental_analyst", "text": json.dumps(NEUTRAL_FUNDAMENTAL_VIEW, sort_keys=True)},
+        {"author": "technical_analyst", "text": json.dumps(NEUTRAL_TECHNICAL_VIEW, sort_keys=True)},
+        {"author": "specialist_policy_fold", "text": json.dumps({"decision": "watchlist"}, sort_keys=True)},
+        {"author": "cross_domain_tension", "text": json.dumps({"has_tension": False}, sort_keys=True)},
         {
             "author": "decision_synthesizer",
-            "text": "{\"decision\":\"watchlist\",\"confidence\":0.5,\"reasons\":[]}",
-            "function_calls": [],
-            "function_responses": [],
-            "usage_metadata": {},
-            "error_code": None,
-            "error_message": None,
+            "text": rendered_memo,
+            "raw": {"actions": {"state_delta": synth_state_delta}},
         },
-    )
+        {
+            "author": "critic_guardrail",
+            "text": json.dumps({"reason": "critic_mode_off", "status": "skipped"}, sort_keys=True),
+        },
+    ]
+    for index, payload in enumerate(events):
+        _write_event(
+            cassette_dir,
+            index,
+            {
+                "function_calls": [],
+                "function_responses": [],
+                "usage_metadata": {},
+                "error_code": None,
+                "error_message": None,
+                **payload,
+            },
+        )
 
     response = _workflow(monkeypatch, build_cassette_runner_factory(cassette_dir)).analyze(
         "NVDA",
         request=AnalyzeRequest(ticker="NVDA", as_of_date=date(2026, 3, 1)),
     )
 
+    assert response.memo is not None
     assert response.trace is not None
     assert response.trace.entered_agent_layer is True
-    assert response.trace.observed_agents == ["decision_synthesizer"]
+    assert response.trace.observed_agents == [
+        "fundamental_analyst",
+        "technical_analyst",
+        "decision_synthesizer",
+        "critic_guardrail",
+    ]
+    synth_step = next(step for step in response.trace.steps if step.agent_name == "decision_synthesizer")
+    assert synth_step.status == "completed"
+    assert synth_step.output is not None
+    assert synth_step.output["source"] == "typed_synthesis"
+    assert response.trace.synthesizer_effect is not None
+    assert response.trace.synthesizer_effect.contract == "typed"

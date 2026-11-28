@@ -1,9 +1,158 @@
 {
-  "author": "critic_guardrail",
-  "text": "No contradictions found; keep the deterministic trade numbers unchanged.",
+  "author": "decision_synthesizer",
+  "text": "Decision: trade (confidence 1.00)\n\nGolden fixture synthesis for TRDUP.\n\nDeterministic risk:\n- Entry: 174.44\u2013181.56\n- Stop loss: 170\n- Take profit: 199\u2013194\n- Risk/reward: 2.63\n- Position size (EUR): 1452.48",
   "function_calls": [],
   "function_responses": [],
-  "usage_metadata": {"prompt_token_count": 8, "candidates_token_count": 7, "total_token_count": 15},
+  "usage_metadata": {},
   "error_code": null,
-  "error_message": null
+  "error_message": null,
+  "actions": {
+    "state_delta": {
+      "analysis_response": {
+        "confidence": 1.0,
+        "created_at": "2026-03-01T12:00:00",
+        "decision": "trade",
+        "diagnosis": {
+          "checklist_max": 11,
+          "checklist_score": 11,
+          "debug_reason": "checklist/checklist_passed: score 11/11, missing: none",
+          "detail": "score 11/11, missing: none",
+          "missing_data": [],
+          "rule_id": "checklist_passed",
+          "stage": "checklist"
+        },
+        "engine_version": "v1.rules.0",
+        "entry_range": [
+          174.44,
+          181.56
+        ],
+        "evidence": null,
+        "fundamental_agent_effect": null,
+        "memo": {
+          "key_reasons": [],
+          "key_risks": [],
+          "risk_block": "Deterministic risk:\n- Entry: 174.44\u2013181.56\n- Stop loss: 170\n- Take profit: 199\u2013194\n- Risk/reward: 2.63\n- Position size (EUR): 1452.48",
+          "thesis": "Golden fixture synthesis for TRDUP.",
+          "what_would_change": []
+        },
+        "position_size_eur": 1452.48,
+        "reasons": [
+          "revenue_growth: revenue_growth: 0.32 > 0.15 min",
+          "fcf: fcf: 21000000.00 > 0",
+          "debt_to_equity: debt_to_equity: 0.40 < 1.00 max",
+          "eps_trend: eps_trend: 0.18 > 0.00 min",
+          "close_vs_sma50: close: 178.00 > sma_50: 168.00",
+          "close_vs_sma200: close: 178.00 > sma_200: 140.00",
+          "rsi_healthy: rsi_14: 55.00 in [45, 65]",
+          "volume_trend: volume_trend: 1.1200 > 1.0",
+          "vix_calm: vix: 19.00 < 25 calm threshold"
+        ],
+        "risk_reward": 2.63,
+        "stop_loss": 170.0,
+        "take_profit": [
+          199.0,
+          194.0
+        ],
+        "technical_agent_effect": null,
+        "ticker": "TRDUP",
+        "time_stop_at": "2026-04-27",
+        "trace": null,
+        "trace_id": "golden-clear_trade",
+        "warnings": []
+      },
+      "decision_memo_result": {
+        "latency_ms": 0.0,
+        "model_name": "golden-cassette",
+        "prompt_version": "decision-synthesizer.v1",
+        "raw_output": "{\"schema_version\":\"1.0\",\"run_id\":\"golden-clear_trade\",\"context_hash\":\"3933ada591d7d07b07cbe519559cca2380a47c047495c16ff316315728a0e974\",\"proposed_decision\":\"trade\",\"confidence\":1.0,\"thesis\":\"Golden fixture synthesis for TRDUP.\",\"key_reasons\":[],\"key_risks\":[],\"what_would_change\":[]}",
+        "rendered_memo": "Decision: trade (confidence 1.00)\n\nGolden fixture synthesis for TRDUP.\n\nDeterministic risk:\n- Entry: 174.44\u2013181.56\n- Stop loss: 170\n- Take profit: 199\u2013194\n- Risk/reward: 2.63\n- Position size (EUR): 1452.48",
+        "response": {
+          "confidence": 1.0,
+          "context_hash": "3933ada591d7d07b07cbe519559cca2380a47c047495c16ff316315728a0e974",
+          "key_reasons": [],
+          "key_risks": [],
+          "proposed_decision": "trade",
+          "run_id": "golden-clear_trade",
+          "schema_version": "1.0",
+          "thesis": "Golden fixture synthesis for TRDUP.",
+          "what_would_change": []
+        },
+        "token_usage": {},
+        "used_fallback": false,
+        "validation": {
+          "accepted": true,
+          "reason_codes": []
+        }
+      },
+      "decision_synthesis_request": {
+        "allowed_decisions": [
+          "no_trade",
+          "watchlist",
+          "trade"
+        ],
+        "analyst_views": [],
+        "as_of_date": "2026-03-01",
+        "baseline_confidence": 1.0,
+        "baseline_decision": "trade",
+        "context_hash": "3933ada591d7d07b07cbe519559cca2380a47c047495c16ff316315728a0e974",
+        "critic_findings": [],
+        "critic_objections": [],
+        "cross_domain_tension": null,
+        "diagnosis": {
+          "checklist_max": 11,
+          "checklist_score": 11,
+          "debug_reason": "checklist/checklist_passed: score 11/11, missing: none",
+          "detail": "score 11/11, missing: none",
+          "missing_data": [],
+          "rule_id": "checklist_passed",
+          "stage": "checklist"
+        },
+        "entry_range": [
+          174.44,
+          181.56
+        ],
+        "known_chunk_ids": [],
+        "known_metric_ids": [],
+        "known_warning_codes": [],
+        "max_confidence": 1.0,
+        "position_size_eur": 1452.48,
+        "reasons": [
+          "revenue_growth: revenue_growth: 0.32 > 0.15 min",
+          "fcf: fcf: 21000000.00 > 0",
+          "debt_to_equity: debt_to_equity: 0.40 < 1.00 max",
+          "eps_trend: eps_trend: 0.18 > 0.00 min",
+          "close_vs_sma50: close: 178.00 > sma_50: 168.00",
+          "close_vs_sma200: close: 178.00 > sma_200: 140.00",
+          "rsi_healthy: rsi_14: 55.00 in [45, 65]",
+          "volume_trend: volume_trend: 1.1200 > 1.0",
+          "vix_calm: vix: 19.00 < 25 calm threshold"
+        ],
+        "revision_objection_ids": [],
+        "revision_targets": [],
+        "risk_reward": 2.63,
+        "run_id": "golden-clear_trade",
+        "schema_version": "1.0",
+        "snapshot_at": "2026-03-01T23:59:59.999999Z",
+        "stop_loss": 170.0,
+        "supplemental_evidence_chunks": [],
+        "take_profit": [
+          199.0,
+          194.0
+        ],
+        "ticker": "TRDUP",
+        "time_stop_at": "2026-04-27",
+        "warnings": []
+      },
+      "draft_recommendation": "Decision: trade (confidence 1.00)\n\nGolden fixture synthesis for TRDUP.\n\nDeterministic risk:\n- Entry: 174.44\u2013181.56\n- Stop loss: 170\n- Take profit: 199\u2013194\n- Risk/reward: 2.63\n- Position size (EUR): 1452.48",
+      "synthesizer_effect": {
+        "contract": "typed",
+        "fallback_used": false,
+        "final_decision": "trade",
+        "memo_hash": "55dc00334f51528a141e801b24c70e3b48c277090123fddec45bc00bcea84dc1",
+        "prompt_version": "decision-synthesizer.v1",
+        "proposed_decision": "trade",
+        "validation_failures": []
+      }
+    }
+  }
 }

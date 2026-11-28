@@ -1,5 +1,5 @@
 {
-  "source": "synthetic: typed fundamental, technical and decision_synthesizer steps (SYNTHESIZER_CONTRACT=typed)",
+  "source": "synthetic: typed fundamental, technical, and decision_synthesizer blackboard steps",
   "run_id": "fixture-clear-trade-typed-synthesizer",
   "ticker": "TRDUP",
   "steps": [
@@ -86,6 +86,18 @@
         "prompt_token_count": 8,
         "candidates_token_count": 7,
         "total_token_count": 15
+      },
+      "output": {
+        "source": "typed_critic_view",
+        "adk_token_usage": {},
+        "status": "completed",
+        "verdict": "accept",
+        "objection_counts_by_severity": {},
+        "objections": [],
+        "baseline_decision": "trade",
+        "final_decision": "trade",
+        "accepted": true,
+        "reason_codes": []
       }
     }
   ]

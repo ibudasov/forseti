@@ -2,8 +2,9 @@
 
 The Decision Synthesizer turns the deterministic recommendation and typed analyst
 views into a structured, cited memo. Its contract and policy are implemented in
-`app/schemas/synthesis.py` and `app/services/decision_synthesizer.py`. The agentic
-workflow uses it when `SYNTHESIZER_CONTRACT=typed` (see [Workflow integration](#workflow-integration)).
+`app/schemas/synthesis.py` and `app/services/decision_synthesizer.py`. All
+agentic runs execute it unconditionally through the unified ADK blackboard spine
+(see [Workflow integration](#workflow-integration)).
 
 ## Authority and contract
 
@@ -26,24 +27,29 @@ baseline memo. The fallback never raises the baseline decision or confidence.
 
 ## Workflow integration
 
-`SYNTHESIZER_CONTRACT=legacy|typed` selects the synthesizer (default `legacy`; the
-Makefile test targets pin `legacy`). In `typed` mode the workflow:
+`DecisionSynthesizer` is the sole synthesizer contract across all agentic runs
+(`POST /analyze`, `make adk-web`, and offline tests). In every agentic run the
+workflow:
 
 - builds a `DecisionSynthesisRequest` inside the unified ADK blackboard node
-  (`BlackboardSynthesizerAgent` on `session.state`, or `TypedDecisionMemoAgent`
-  in legacy view mode) after the specialist views and optional
-  `CrossDomainTension` resolution are complete;
+  (`BlackboardSynthesizerAgent` on `session.state`) after the specialist views
+  (`fundamental_view`, `technical_view`), sequential policy folding
+  (`specialist_policy_fold`), and optional `CrossDomainTension` resolution
+  (`cross_domain_tension`) are complete;
 - includes `cross_domain_tension` and deduplicated `supplemental_evidence_chunks`
   when Fundamental and Technical views conflict (omitting them from the canonical
   `context_hash` payload when absent/empty to preserve hash stability);
-- executes the typed `DecisionSynthesizer.synthesize` service once (no duplicate
-  narrative `LlmAgent` call, no `calculate_risk` tool), reporting zero redundant
-  ADK view tokens;
+- executes `DecisionSynthesizer.synthesize` once (`BlackboardSynthesizerAgent`
+  records `output.source = "typed_synthesis"` with `token_usage = {}` on the
+  `decision_synthesizer` trace step, while `DecisionMemoResult.token_usage` is
+  merged into `AnalysisTrace.token_usage`);
 - applies `proposed_decision` through the shared downgrade-only transition, so a
   promotion is ignored. Risk numbers always come from the rules and the memo risk
   block is rendered from them;
-- never reaches `unparsable_synthesis`; a rejected memo becomes a deterministic
-  fallback memo and the step is marked degraded with reason `synthesis_fallback`;
+- turns any provider, parse, or validation failure into a deterministic
+  fallback memo (`build_deterministic_fallback`) and marks the step `degraded`
+  with `reason = "synthesis_fallback"` (the legacy `unparsable_synthesis`
+  failure mode has been retired);
 - reuses the service for the bounded Critic revision loop (`MAX_CRITIC_REVISIONS = 1`)
   with structured `critic_objections`, `revision_objection_ids`,
   `revision_targets`, and `critic_findings` as input, and re-verifies every
@@ -52,8 +58,13 @@ Makefile test targets pin `legacy`). In `typed` mode the workflow:
 - passes the rendered memo and its structured claims to the Critic, whose
   deterministic rules check the claims against risk numbers and decision labels;
 - exposes `AnalyzeResponse.memo` (thesis, cited reasons/risks/change conditions,
-  rendered risk block; `null` in legacy mode) and persists `synthesizer_effect`
-  plus the memo hash on `agent_runs` (migration `0013_synthesizer_effect`).
+  rendered risk block) and always persists `synthesizer_effect`
+  (`contract = "typed"`) plus the memo hash on `agent_runs` (migration
+  `0013_synthesizer_effect`) for live agentic runs reaching synthesis.
+  `app/schemas/memo.py` keeps `SYNTHESIZER_CONTRACT = Literal["legacy", "typed"]`
+  and `AnalysisTrace.synthesizer_effect` remains nullable so `GET /runs/{run_id}`
+  (`load_trace`) continues to deserialize historical `agent_runs` rows where
+  `synthesizer_effect` is `null` or `contract = "legacy"`.
 
 Invariants `synthesizer_step_zero_tokens_in_typed_mode` and
 `synthesizer_never_changes_risk_numbers` are evaluated with the other agentic
@@ -65,10 +76,12 @@ is asserted in `tests/test_synthesizer_api.py`.
 
 ### Rollout
 
-1. Run legacy and typed side by side on the golden fixtures (shadow comparison).
-2. When the comparison is clean, flip the default to `typed`.
-3. After one clean shadow cycle, delete the legacy path (`_GeminiDecisionRevisionModel`,
-   `_build_revision_prompt`, the legacy LLM synthesizer and `unparsable_synthesis`).
+Completed in `#243`: typed `DecisionSynthesizer` is the sole synthesizer
+contract. The legacy plain-text synthesizer, `_GeminiDecisionRevisionModel`,
+`_build_legacy_revision_prompt`, `_call_gemini_legacy_revision`,
+`parse_legacy_synthesis`, `unparsable_synthesis`, `TypedDecisionMemoAgent`, and
+the runtime `SYNTHESIZER_CONTRACT` flag have been retired, while `GET /runs/{run_id}`
+retains read compatibility for historical `agent_runs` rows.
 
 ## Evaluation
 
@@ -94,8 +107,3 @@ To inspect a single ticker's request and result, run:
 ```sh
 make synthesize-draft ticker=NVDA
 ```
-
-The golden-cassette parse baseline measured for this work is 0 unparsable
-synthesizer outputs out of 3 recorded decision-synthesizer outputs. This count
-reflects the current recorded fixtures; it does not measure uncaptured live
-plain-text generations.

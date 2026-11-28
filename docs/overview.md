@@ -516,22 +516,23 @@ Package the project as if it were for a real customer.
 
 The `agents/` package wires the deterministic services above into a traceable, multi-agent workflow built on [Google ADK](https://google.github.io/adk-docs/) (see `docs/adr/003-adk-vs-langgraph.md`). It is additive: the `PIPELINE_MODE` setting (`linear` | `agentic`, default `linear`) controls whether `POST /analyze` runs the existing linear pipeline or the ADK-orchestrated one; the response schema does not change between modes.
 
-Topology (Trade Analyst Supervisor root agent):
+Topology (unified typed ADK `BaseAgent` blackboard spine under `trade_analyst_supervisor`):
 
-1. Input Resolver — normalizes the ticker (deterministic).
-2. Structured Data Collector + Retriever — gather OHLCV/indicators/fundamentals and evidence chunks (deterministic).
-3. Fundamental Analyst + Technical Analyst — LLM specialists grounded in the deterministic data.
-4. Risk Manager — the only source of entry/stop/target/size/R-R numbers (deterministic).
-5. Decision Synthesizer — combines rules-engine output and analyst views into the recommendation memo (LLM).
-6. Critic/Guardrail — can only downgrade confidence or the decision label, never upgrade it (LLM + deterministic validators).
+1. Deterministic Baseline — Input Resolver, Structured Data Collector, Retriever, Rules Engine, and Risk Manager compute the authoritative baseline decision and risk parameters (`analyze_request`).
+2. Fundamental Analyst + Technical Analyst (`BlackboardFundamentalAgent`, `BlackboardTechnicalAgent`) — typed specialists grounded in deterministic data (run concurrently inside `specialist_fan_out` when both are non-`off`, or sequentially with `0` LLM calls and `0` tokens when `off`).
+3. Specialist Policy Fold (`BlackboardPolicyFoldAgent`) — sequentially folds `Rules -> Fundamental -> Technical` downgrade-only policies onto `session.state`.
+4. Cross-Domain Tension (`CrossDomainTensionAgent`) — detects conflicts between completed specialist views and runs at most one bounded `pgvector` lookup.
+5. Decision Synthesizer (`BlackboardSynthesizerAgent` -> `DecisionSynthesizer`) — produces the cited `DecisionMemoResponse` (or deterministic fallback) from `session.state` without altering risk numbers.
+6. Critic/Guardrail (`BlackboardCriticAgent`) — single-call Critic plus bounded (`<= 1`) revision and zero-token deterministic post-revision gate (`evaluate_deterministic_objections`).
 
 Related documentation:
 
 - `docs/golden-cases.md` — deterministic golden regression cases
 - `docs/fundamental-agent-evaluation.md` — frozen evaluation and shadow reporting for the Fundamental Analyst
+- `docs/decision-synthesizer.md` — typed `DecisionSynthesizer` contract, fallback behavior, and workflow integration
 - `docs/critic-guardrail.md` — Critic authority, precedence, modes, and reason codes
 - `docs/critic-evaluation.md` — Critic golden cases, harness commands, and rollout gates
-- `docs/agent-trace.md` — persisted trace and `critic_effect` semantics
+- `docs/agent-trace.md` — persisted trace, `synthesizer_effect`, and `critic_effect` semantics
 
 ## Backlog for later
 

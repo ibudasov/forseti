@@ -4,8 +4,11 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import inspect
 from sqlmodel import Session, select
+
+from app.main import app, get_analysis_engine
 
 from app.db.models import (
     AgentRun,
@@ -140,6 +143,111 @@ def test_load_trace_tolerates_legacy_null_critic_effect(db_engine):
     loaded = load_trace("legacy-null-critic", engine=db_engine)
     assert loaded is not None
     assert loaded.critic_effect is None
+
+
+def test_load_trace_and_get_run_tolerate_historical_null_synthesizer_and_legacy_steps(db_engine):
+    save_agent_run(
+        AgentRun(
+            run_id="legacy-null-synth",
+            ticker="NVDA",
+            final_decision="watchlist",
+            token_usage={"prompt_token_count": 10, "candidates_token_count": 5, "total_token_count": 15},
+            warnings=["agentic_synthesis_unparsable"],
+            observed_agents=["decision_synthesizer", "critic_guardrail"],
+            critic_effect=None,
+            synthesizer_effect=None,
+        ),
+        [
+            AgentRunStep(
+                run_id="legacy-null-synth",
+                sequence=1,
+                agent_name="decision_synthesizer",
+                status="degraded",
+                tool_calls=["calculate_risk"],
+                output={"reason": "unparsable_synthesis", "detail": "invalid_json", "text": "raw"},
+            ),
+            AgentRunStep(
+                run_id="legacy-null-synth",
+                sequence=2,
+                agent_name="critic_guardrail",
+                status="skipped",
+                skip_reason="critic_mode_off",
+                output=None,
+            ),
+        ],
+        engine=db_engine,
+    )
+
+    loaded = load_trace("legacy-null-synth", engine=db_engine)
+    assert loaded is not None
+    assert loaded.synthesizer_effect is None
+    assert loaded.steps[0].tool_calls == ["calculate_risk"]
+    assert loaded.steps[0].output == {"reason": "unparsable_synthesis", "detail": "invalid_json", "text": "raw"}
+    assert loaded.steps[1].skip_reason == "critic_mode_off"
+
+    app.dependency_overrides[get_analysis_engine] = lambda: db_engine
+    try:
+        response = TestClient(app).get("/runs/legacy-null-synth")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert "synthesizer_effect" not in body
+    assert body["steps"][0]["tool_calls"] == ["calculate_risk"]
+    assert body["steps"][0]["output"]["reason"] == "unparsable_synthesis"
+    assert body["steps"][1]["skip_reason"] == "critic_mode_off"
+
+
+def test_load_trace_and_get_run_tolerate_historical_legacy_contract_synthesizer_effect(db_engine):
+    legacy_effect = {
+        "contract": "legacy",
+        "prompt_version": "legacy-v1",
+        "fallback_used": False,
+        "proposed_decision": "watchlist",
+        "final_decision": "watchlist",
+        "validation_failures": [],
+        "memo_hash": "a" * 64,
+    }
+    save_agent_run(
+        AgentRun(
+            run_id="legacy-contract-synth",
+            ticker="NVDA",
+            final_decision="watchlist",
+            token_usage={},
+            warnings=[],
+            observed_agents=["decision_synthesizer"],
+            synthesizer_effect=legacy_effect,
+        ),
+        [
+            AgentRunStep(
+                run_id="legacy-contract-synth",
+                sequence=1,
+                agent_name="decision_synthesizer",
+                status="completed",
+                tool_calls=["calculate_risk"],
+                output={"source": "legacy", "text": "Historical legacy synthesis."},
+            ),
+        ],
+        engine=db_engine,
+    )
+
+    loaded = load_trace("legacy-contract-synth", engine=db_engine)
+    assert loaded is not None
+    assert loaded.synthesizer_effect is not None
+    assert loaded.synthesizer_effect.contract == "legacy"
+    assert loaded.synthesizer_effect.prompt_version == "legacy-v1"
+
+    app.dependency_overrides[get_analysis_engine] = lambda: db_engine
+    try:
+        response = TestClient(app).get("/runs/legacy-contract-synth")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["synthesizer_effect"] == legacy_effect
+    assert body["steps"][0]["tool_calls"] == ["calculate_risk"]
 
 
 def test_idempotent_price_bar_upsert(db_engine):

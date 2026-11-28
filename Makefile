@@ -97,7 +97,7 @@ test-runtime: check-compose
 		-e APP_ENV=local -e DEBUG_LLM_IO=false \
 		-e ALLOW_PIPELINE_OVERRIDE=false -e RAG_FAIL_LOUD=false \
 		-e FUNDAMENTAL_AGENT_MODE=off -e TECHNICAL_AGENT_MODE=off \
-		-e CRITIC_MODE=off -e PIPELINE_MODE=linear -e SYNTHESIZER_CONTRACT=legacy \
+		-e CRITIC_MODE=off -e PIPELINE_MODE=linear \
 		-v "$$PWD/tests:/app/tests" \
 		app python -m pytest tests/test_runtime.py tests/test_settings.py -q
 
@@ -108,11 +108,10 @@ test: check-compose
 		-e TEST_DATABASE_URL=$(TEST_DATABASE_URL) \
 		-e APP_ENV=local \
 		-e PIPELINE_MODE=linear \
-		-e CRITIC_MODE=off\
+		-e CRITIC_MODE=off \
 		-e ALLOW_PIPELINE_OVERRIDE=false \
 		-e FUNDAMENTAL_AGENT_MODE=off \
 		-e TECHNICAL_AGENT_MODE=off \
-		-e SYNTHESIZER_CONTRACT=legacy \
 		-e DEBUG_LLM_IO=false \
 		-v "$$PWD/tests:/app/tests" \
 		-v "$$PWD/scripts:/app/scripts" \
@@ -132,7 +131,6 @@ test-live-preflight: check-compose
 		-e ALLOW_PIPELINE_OVERRIDE=false \
 		-e FUNDAMENTAL_AGENT_MODE=off \
 		-e TECHNICAL_AGENT_MODE=off \
-		-e SYNTHESIZER_CONTRACT=legacy \
 		-e DEBUG_LLM_IO=false \
 		-v "$$PWD/tests:/app/tests" \
 		app python -m pytest tests/test_live_preflight.py -q
@@ -307,7 +305,6 @@ eval-critic: check-compose
 		-e TEST_DATABASE_URL=$(TEST_DATABASE_URL) \
 		-e FUNDAMENTAL_AGENT_MODE=off \
 		-e TECHNICAL_AGENT_MODE=off \
-		-e SYNTHESIZER_CONTRACT=legacy \
 		-v "$$PWD/tests:/app/tests" \
 		-v "$$PWD/scripts:/app/scripts" \
 		app python -m scripts.eval_critic --json
@@ -500,7 +497,6 @@ scorecard: check-compose
 		-e TEST_DATABASE_URL=$(TEST_DATABASE_URL) \
 		-e FUNDAMENTAL_AGENT_MODE=off \
 		-e TECHNICAL_AGENT_MODE=off \
-		-e SYNTHESIZER_CONTRACT=legacy \
 		-v "$$PWD/scripts:/app/scripts" \
 		-v "$$PWD/tests:/app/tests" \
 		-v "$$PWD/docs:/app/docs" \
@@ -515,7 +511,6 @@ scorecard-baseline: check-compose
 		-e TEST_DATABASE_URL=$(TEST_DATABASE_URL) \
 		-e FUNDAMENTAL_AGENT_MODE=off \
 		-e TECHNICAL_AGENT_MODE=off \
-		-e SYNTHESIZER_CONTRACT=legacy \
 		-v "$$PWD/scripts:/app/scripts" \
 		-v "$$PWD/tests:/app/tests" \
 		-v "$$PWD/docs:/app/docs" \

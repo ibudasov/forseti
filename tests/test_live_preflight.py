@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
 
 from app.schemas.analyze import AnalysisTrace, AnalyzeResponse, DecisionDiagnosis, TraceStep
+from app.schemas.memo import SynthesizerEffect
+from app.settings import Settings
 from scripts import live_preflight
 
 
@@ -281,3 +284,74 @@ def test_trace_cost_prefers_the_cost_model_estimate_recorded_on_the_trace():
 
     assert live_preflight._trace_cost_usd(priced, "any-model", {}) == 0.5
     assert live_preflight._trace_cost_usd(unpriced, "any-model", {}) is None
+
+
+def test_execute_preflight_writes_reports_without_synthesizer_contract(monkeypatch, tmp_path):
+    matrix_path = tmp_path / "tickers.json"
+    matrix_path.write_text('{"tickers": [{"ticker": "NVDA"}]}', encoding="utf-8")
+    report_dir = tmp_path / "reports"
+    settings = Settings(
+        _env_file=None,
+        PIPELINE_MODE="linear",
+        FUNDAMENTAL_AGENT_MODE="off",
+        TECHNICAL_AGENT_MODE="off",
+        CRITIC_MODE="off",
+    )
+    linear = StubPipeline(_response(decision="watchlist"))
+    agentic = StubPipeline(_response(decision="watchlist", trace=_trace()))
+    monkeypatch.setattr(live_preflight, "get_settings", lambda: settings)
+    monkeypatch.setattr(live_preflight, "get_engine", lambda: object())
+    monkeypatch.setattr(
+        live_preflight,
+        "_build_pipeline",
+        lambda mode, engine, cfg: linear if mode == live_preflight.LINEAR_PIPELINE_MODE else agentic,
+    )
+    monkeypatch.setattr(live_preflight, "estimate_usage_cost_usd", lambda model, usage: 0.001)
+
+    args = live_preflight.parse_args(
+        ["--confirm-cost", "yes", "--matrix", str(matrix_path), "--report-dir", str(report_dir)]
+    )
+    report, json_path = live_preflight.execute_preflight(args)
+
+    assert "synthesizer_contract" not in report["agent_modes"]
+    assert report["agent_modes"] == {
+        "pipeline": "linear",
+        "fundamental": "off",
+        "technical": "off",
+        "critic": "off",
+    }
+    assert json_path.is_file()
+    md_path = json_path.with_suffix(".md")
+    assert md_path.is_file()
+    assert json.loads(json_path.read_text(encoding="utf-8"))["agent_modes"] == report["agent_modes"]
+    assert "synthesizer_contract" not in md_path.read_text(encoding="utf-8")
+
+
+def test_degraded_flags_reports_typed_synthesis_fallback_without_unparsable_synthesis():
+    trace = _trace(
+        step_status="degraded",
+        synthesis_output={
+            "source": "typed_synthesis",
+            "reason": "synthesis_fallback",
+            "used_fallback": True,
+        },
+    ).model_copy(
+        update={
+            "synthesizer_effect": SynthesizerEffect(
+                contract="typed",
+                prompt_version="decision-synthesizer.v1",
+                fallback_used=True,
+                proposed_decision="watchlist",
+                final_decision="watchlist",
+                validation_failures=["model_failure"],
+                memo_hash="a" * 64,
+            )
+        }
+    )
+
+    assert live_preflight._degraded_flags(trace) == {
+        "unparsable_synthesis": False,
+        "guardrail_rejected": False,
+        "agent_fallbacks": ["decision_synthesizer"],
+        "degraded_agents": ["decision_synthesizer"],
+    }

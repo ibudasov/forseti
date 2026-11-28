@@ -1,34 +1,54 @@
 """Unit tests for the LE-5 typed synthesizer integration pieces."""
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime, timezone
 from importlib import import_module
+import json
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from google.adk.runners import Runner
+from google.adk.sessions import InMemorySessionService
+from google.genai.types import Content, Part
 from sqlalchemy import inspect, text
 
 from agents.config import load_agent_config
 from agents.orchestration.adk_events import event_author, event_text, event_token_usage
-from agents.orchestration.registry import (
+from agents.orchestration.blackboard import (
+    BlackboardRuntime,
+    BlackboardSynthesizerAgent,
+    write_state_model,
+)
+from agents.orchestration.constants import (
+    ANALYSIS_RESPONSE_KEY,
+    DECISION_MEMO_RESULT_KEY,
     DECISION_SYNTHESIZER_NAME,
     DRAFT_RECOMMENDATION_OUTPUT_KEY,
-    build_agent_registry,
+    EFFECTIVE_AS_OF_KEY,
+    RUN_ID_KEY,
+    SYNTHESIZER_EFFECT_KEY,
+    TICKER_KEY,
 )
-from agents.orchestration.typed_view_agent import TypedDecisionMemoAgent
+from agents.orchestration.registry import build_agent_registry
 from app.schemas.analyze import AnalysisTrace, AnalyzeResponse, TraceStep
 from app.schemas.critique import CritiqueRequest, DraftRecommendation
 from app.schemas.memo import DecisionMemo, DecisionMemoItem, SynthesizerEffect
 from app.schemas.synthesis import DecisionMemoResponse
 from app.services.critic_rules import evaluate_deterministic_objections
-from app.services.decision_synthesizer import build_decision_memo, memo_hash, render_risk_block
+from app.services.decision_synthesizer import (
+    DecisionSynthesizer,
+    ModelOutput,
+    build_decision_memo,
+    memo_hash,
+    render_risk_block,
+)
 from app.services.synthesis_context import build_synthesis_request
 from app.settings import Settings
 from app.trust.invariants import (
     check_synthesizer_never_changes_risk_numbers,
     check_synthesizer_step_zero_tokens_in_typed_mode,
 )
-from tests.agents.test_typed_view_agent import _run_agent
 
 AS_OF_DATE = date(2026, 9, 27)
 SNAPSHOT_AT = datetime(2026, 9, 27, 12, 0, tzinfo=timezone.utc)
@@ -74,8 +94,12 @@ def _memo_response(request) -> DecisionMemoResponse:
     )
 
 
-def test_synthesizer_contract_defaults_to_legacy():
-    assert Settings(_env_file=None).SYNTHESIZER_CONTRACT == "legacy"
+def test_agent_workflow_config_loads_without_synthesizer_contract_pin():
+    settings = Settings(_env_file=None)
+    config = load_agent_config(settings)
+
+    assert not hasattr(settings, "SYNTHESIZER_CONTRACT")
+    assert not hasattr(config, "synthesizer_contract")
 
 
 def test_synthesis_request_never_allows_promotion_above_baseline():
@@ -110,37 +134,72 @@ def test_memo_hash_is_stable_and_changes_with_content():
     assert memo_hash(memo) != memo_hash(memo.model_copy(update={"thesis": "Other."}))
 
 
-def test_typed_memo_agent_emits_zero_token_event_and_writes_state():
-    agent = TypedDecisionMemoAgent(
-        name=DECISION_SYNTHESIZER_NAME, state_key=DRAFT_RECOMMENDATION_OUTPUT_KEY, rendered_memo="memo text"
-    )
+def test_blackboard_synthesizer_agent_emits_zero_token_event_and_writes_state():
+    class _ScriptedSynthModel:
+        model_name = "offline-synth"
 
-    events, session = _run_agent(agent)
+        def generate(self, prompt: str) -> ModelOutput:
+            payload = json.loads(prompt.split("DecisionSynthesisRequest:\n", 1)[1])
+            memo = {
+                "schema_version": "1.0",
+                "run_id": payload["run_id"],
+                "context_hash": payload["context_hash"],
+                "proposed_decision": "watchlist",
+                "confidence": 0.5,
+                "thesis": "Stale price warning caps upside.",
+                "key_reasons": [{"claim": "Prices are stale.", "warning_codes": ["stale_price_data"]}],
+                "key_risks": [],
+                "what_would_change": [],
+            }
+            return ModelOutput(text=json.dumps(memo), token_usage={"total_token_count": 5})
+
+    runtime = BlackboardRuntime(
+        decision_synthesizer_provider=lambda: DecisionSynthesizer(_ScriptedSynthModel(), max_retries=0),
+    )
+    agent = BlackboardSynthesizerAgent(name=DECISION_SYNTHESIZER_NAME, runtime=runtime)
+    session_service = InMemorySessionService()
+    session = asyncio.run(
+        session_service.create_session(
+            app_name="forseti",
+            user_id="NVDA",
+            state={
+                RUN_ID_KEY: "run-1",
+                TICKER_KEY: "NVDA",
+                EFFECTIVE_AS_OF_KEY: AS_OF_DATE.isoformat(),
+                ANALYSIS_RESPONSE_KEY: write_state_model(_trade_response()),
+            },
+        )
+    )
+    runner = Runner(app_name="forseti", agent=agent, session_service=session_service)
+    events = list(
+        runner.run(
+            user_id="NVDA",
+            session_id=session.id,
+            new_message=Content(role="user", parts=[Part(text="Analyze NVDA")]),
+        )
+    )
+    final_session = asyncio.run(
+        session_service.get_session(app_name="forseti", user_id="NVDA", session_id=session.id)
+    )
 
     assert len(events) == 1
     assert event_author(events[0]) == DECISION_SYNTHESIZER_NAME
-    assert event_text(events[0]) == "memo text"
+    assert event_text(events[0])
     assert event_token_usage(events[0]) == {}
-    assert session.state[DRAFT_RECOMMENDATION_OUTPUT_KEY] == "memo text"
+    assert final_session is not None
+    assert DECISION_MEMO_RESULT_KEY in final_session.state
+    assert SYNTHESIZER_EFFECT_KEY in final_session.state
+    assert final_session.state[SYNTHESIZER_EFFECT_KEY]["contract"] == "typed"
+    assert final_session.state[DRAFT_RECOMMENDATION_OUTPUT_KEY] == event_text(events[0])
 
 
-def test_registry_uses_toolless_typed_memo_agent_when_memo_is_synthesized():
-    config = load_agent_config(Settings(_env_file=None))
-
-    registry = build_agent_registry(config, synthesized_memo="memo text")
-
-    synthesizer = registry.specialists[DECISION_SYNTHESIZER_NAME]
-    assert isinstance(synthesizer, TypedDecisionMemoAgent)
-    assert not getattr(synthesizer, "tools", [])
-
-
-def test_registry_keeps_legacy_synthesizer_with_risk_tool_by_default():
+def test_registry_always_uses_toolless_blackboard_synthesizer_by_default():
     config = load_agent_config(Settings(_env_file=None))
 
     synthesizer = build_agent_registry(config).specialists[DECISION_SYNTHESIZER_NAME]
 
-    assert not isinstance(synthesizer, TypedDecisionMemoAgent)
-    assert synthesizer.tools
+    assert isinstance(synthesizer, BlackboardSynthesizerAgent)
+    assert not getattr(synthesizer, "tools", [])
 
 
 def _critique_request(memo_claims: list[str]) -> CritiqueRequest:

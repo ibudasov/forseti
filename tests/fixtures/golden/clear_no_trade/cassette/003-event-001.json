@@ -1,9 +1,9 @@
 {
-  "author": "fundamental_analyst",
-  "text": "Growth and cash flow help, but the rest of the checklist remains weak.",
+  "author": "technical_analyst",
+  "text": "{\"findings\": [], \"momentum_state\": \"unknown\", \"overall_signal\": \"neutral\", \"proposed_score_adjustment\": 0, \"status\": \"absent\", \"summary\": \"\", \"trend_state\": \"unknown\"}",
   "function_calls": [],
   "function_responses": [],
-  "usage_metadata": {"prompt_token_count": 12, "candidates_token_count": 9, "total_token_count": 21},
+  "usage_metadata": {},
   "error_code": null,
   "error_message": null
 }

@@ -16,9 +16,9 @@ from google.adk.agents.invocation_context import InvocationContext
 from google.adk.events import Event
 from google.adk.events.event_actions import EventActions
 from google.genai import types
-from pydantic import BaseModel, ConfigDict, Field, SkipValidation, ValidationError
+from pydantic import BaseModel, ConfigDict, SkipValidation, ValidationError
 
-from agents.config import HARD_RULES_TEXT, AgentWorkflowConfig
+from agents.config import AgentWorkflowConfig
 from agents.orchestration.adk_events import event_text
 from agents.orchestration.constants import (
     ANALYSIS_RESPONSE_KEY,
@@ -83,7 +83,7 @@ from app.schemas.technicals import (
 )
 from app.schemas.tension import CrossDomainTension
 from app.services.analyzer import analyze_request
-from app.services.critic import Critic, RetryableModelError
+from app.services.critic import Critic
 from app.services.critic_policy import apply_critic_policy, evaluate_post_revision_policy
 from app.services.critic_rules import evaluate_deterministic_objections
 from app.services.critique_context import (
@@ -100,7 +100,6 @@ from app.services.synthesis_context import build_synthesis_request
 from app.services.technical_analyst import TechnicalAnalyst
 from app.services.technical_context import build_technical_analysis_request
 from app.services.technical_policy import apply_technical_policy
-from app.settings import get_settings
 
 MAX_CRITIC_REVISIONS = 1
 _RISK_FIELDS = (
@@ -114,22 +113,8 @@ _DECISION_RANK = {"no_trade": 0, "watchlist": 1, "trade": 2}
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 
 
-class DecisionSynthesis(BaseModel):
-    """Typed model boundary for a specialist's proposed recommendation."""
-
-    decision: Literal["trade", "watchlist", "no_trade"]
-    confidence: float = Field(ge=0, le=1)
-    reasons: list[str] = Field(default_factory=list)
-    entry_range: Optional[tuple[float, float]] = None
-    stop_loss: Optional[float] = None
-    take_profit: Optional[tuple[float, float]] = None
-    risk_reward: Optional[float] = None
-    position_size_eur: Optional[float] = None
-
-
 @dataclass(frozen=True)
 class _DecisionRevisionResult:
-    synthesis: DecisionSynthesis | None
     raw_output: str
     token_usage: dict[str, int]
     latency_ms: float
@@ -222,10 +207,10 @@ def read_state_models(state: Mapping[str, Any], key: str, model_type: type[_Mode
     ]
 
 
-def validate_risk_output(proposal: DecisionSynthesis, deterministic: AnalyzeResponse) -> None:
+def validate_risk_output(proposal: Any, deterministic: AnalyzeResponse) -> None:
     """Reject a specialist proposal that fabricates or changes trade numbers."""
     for field_name in _RISK_FIELDS:
-        proposed_value = getattr(proposal, field_name)
+        proposed_value = getattr(proposal, field_name, None)
         deterministic_value = getattr(deterministic, field_name)
         if proposed_value is not None and proposed_value != deterministic_value:
             raise ValueError(f"agent_output_changed_risk_value: {field_name}")
@@ -247,21 +232,6 @@ def _downgrade_only_outcome(
         decision = cast(Literal["trade", "watchlist", "no_trade"], baseline_decision)
     confidence = min(proposed_confidence, baseline_confidence)
     return decision, confidence
-
-
-def enforce_downgrade_only(proposal: DecisionSynthesis, deterministic: AnalyzeResponse) -> DecisionSynthesis:
-    """Return a guarded proposal whose decision and confidence never upgrade."""
-    validate_risk_output(proposal, deterministic)
-    proposal.decision, proposal.confidence = _downgrade_only_outcome(
-        baseline_decision=deterministic.decision,
-        baseline_confidence=deterministic.confidence,
-        proposed_decision=proposal.decision,
-        proposed_confidence=proposal.confidence,
-    )
-    for field_name in _RISK_FIELDS:
-        if getattr(proposal, field_name) is None:
-            setattr(proposal, field_name, getattr(deterministic, field_name))
-    return proposal
 
 
 def apply_downgrade_only_transition(
@@ -296,15 +266,6 @@ def apply_technical_effect_to_response(effect: TechnicalAgentEffect, response: A
     response.risk_reward = None
     response.position_size_eur = None
     response.time_stop_at = None
-
-
-def parse_legacy_synthesis(text: str) -> DecisionSynthesis | None:
-    if not text.strip():
-        return None
-    try:
-        return DecisionSynthesis.model_validate_json(text)
-    except ValidationError:
-        return None
 
 
 def _critic_findings(critique_result: CritiqueResult) -> list[str]:
@@ -422,7 +383,6 @@ class BlackboardRuntime:
     embedding_client_provider: Optional[Callable[[], Optional[EmbeddingClient]]] = None
     fundamental_mode: Literal["off", "shadow", "enforced"] = "off"
     technical_mode: Literal["off", "shadow", "enforced"] = "off"
-    synthesizer_contract: Literal["legacy", "typed"] = "legacy"
     critic_mode: Literal["off", "shadow", "enforced"] = "off"
     config: Optional[AgentWorkflowConfig] = None
     decision_synthesizer_provider: Optional[Callable[[], DecisionSynthesizer]] = None
@@ -436,10 +396,9 @@ class BlackboardRuntime:
     evaluate_deterministic_objections_fn: Callable[..., list[CritiqueObjection]] = evaluate_deterministic_objections
     review_critique_fn: Optional[Callable[[CritiqueRequest], CritiqueResult]] = None
     request_synthesis_revision_fn: Optional[Callable[..., _DecisionRevisionResult]] = None
-    validate_risk_output_fn: Callable[[DecisionSynthesis, AnalyzeResponse], None] = validate_risk_output
+    validate_risk_output_fn: Callable[[Any, AnalyzeResponse], None] = validate_risk_output
     fundamental_mode_fn: Optional[Callable[[], Literal["off", "shadow", "enforced"]]] = None
     technical_mode_fn: Optional[Callable[[], Literal["off", "shadow", "enforced"]]] = None
-    synthesizer_contract_fn: Optional[Callable[[], Literal["legacy", "typed"]]] = None
     critic_mode_fn: Optional[Callable[[], Literal["off", "shadow", "enforced"]]] = None
     _init_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _init_cache: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
@@ -451,9 +410,6 @@ class BlackboardRuntime:
 
     def current_technical_mode(self) -> Literal["off", "shadow", "enforced"]:
         return self.technical_mode_fn() if self.technical_mode_fn is not None else self.technical_mode
-
-    def current_synthesizer_contract(self) -> Literal["legacy", "typed"]:
-        return self.synthesizer_contract_fn() if self.synthesizer_contract_fn is not None else self.synthesizer_contract
 
     def current_critic_mode(self) -> Literal["off", "shadow", "enforced"]:
         return self.critic_mode_fn() if self.critic_mode_fn is not None else self.critic_mode
@@ -544,155 +500,30 @@ def _default_request_synthesis_revision(
     typed_request: DecisionSynthesisRequest | None = None,
     **_: Any,
 ) -> _DecisionRevisionResult:
-    del ticker
-    if typed_request is not None:
-        revision_request = build_synthesis_request(
-            run_id=typed_request.run_id,
-            response=response,
-            analyst_views=typed_request.analyst_views,
-            as_of_date=typed_request.as_of_date,
-            snapshot_at=typed_request.snapshot_at,
-            critic_findings=critic_findings or [revision_instructions],
-            critic_objections=critic_objections,
-            revision_objection_ids=revision_objection_ids,
-            revision_targets=revision_targets,
-            cross_domain_tension=typed_request.cross_domain_tension,
-            supplemental_evidence_chunks=typed_request.supplemental_evidence_chunks,
-        )
-        started_at = time.monotonic()
-        result = runtime.get_synthesizer().synthesize(revision_request)
-        return _DecisionRevisionResult(
-            synthesis=DecisionSynthesis(
-                decision=result.response.proposed_decision,
-                confidence=result.response.confidence,
-                reasons=[item.claim for item in result.response.key_reasons],
-            ),
-            raw_output=result.rendered_memo,
-            token_usage=result.token_usage,
-            latency_ms=(time.monotonic() - started_at) * 1000,
-            typed_request=revision_request,
-            typed_result=result,
-        )
-
-    prompt = _build_legacy_revision_prompt(
-        request=request,
+    del ticker, request, baseline
+    if typed_request is None:
+        raise ValueError("typed_request is required for synthesis revision.")
+    revision_request = build_synthesis_request(
+        run_id=typed_request.run_id,
         response=response,
-        baseline=baseline,
-        revision_instructions=revision_instructions,
+        analyst_views=typed_request.analyst_views,
+        as_of_date=typed_request.as_of_date,
+        snapshot_at=typed_request.snapshot_at,
+        critic_findings=critic_findings or [revision_instructions],
         critic_objections=critic_objections,
         revision_objection_ids=revision_objection_ids,
         revision_targets=revision_targets,
+        cross_domain_tension=typed_request.cross_domain_tension,
+        supplemental_evidence_chunks=typed_request.supplemental_evidence_chunks,
     )
-    settings = get_settings()
     started_at = time.monotonic()
-    try:
-        raw_output, token_usage = _call_gemini_legacy_revision(prompt, settings)
-        synthesis = parse_legacy_synthesis(raw_output)
-    except RetryableModelError as exc:
-        return _DecisionRevisionResult(
-            synthesis=None,
-            raw_output="",
-            token_usage={},
-            latency_ms=(time.monotonic() - started_at) * 1000,
-            error_reason="critic_revision_failed",
-            error_detail=str(exc),
-        )
-    if synthesis is None:
-        return _DecisionRevisionResult(
-            synthesis=None,
-            raw_output=raw_output,
-            token_usage=token_usage,
-            latency_ms=(time.monotonic() - started_at) * 1000,
-            error_reason="critic_revision_failed",
-            error_detail="unparsable_synthesis",
-        )
+    result = runtime.get_synthesizer().synthesize(revision_request)
     return _DecisionRevisionResult(
-        synthesis=synthesis,
-        raw_output=raw_output,
-        token_usage=token_usage,
+        raw_output=result.rendered_memo,
+        token_usage=result.token_usage,
         latency_ms=(time.monotonic() - started_at) * 1000,
-    )
-
-
-def _call_gemini_legacy_revision(prompt: str, settings: Any) -> tuple[str, dict[str, int]]:
-    if not settings.VERTEX_AI_PROJECT:
-        raise RetryableModelError("vertex_project_not_configured")
-    try:
-        import vertexai
-        from vertexai.generative_models import GenerativeModel
-
-        vertexai.init(project=settings.VERTEX_AI_PROJECT, location=settings.VERTEX_AI_LOCATION)
-        response = GenerativeModel(settings.GEMINI_MODEL).generate_content(
-            prompt,
-            generation_config={
-                "temperature": settings.AGENT_MODEL_TEMPERATURE,
-                "response_mime_type": "application/json",
-            },
-        )
-    except Exception as exc:
-        raise RetryableModelError(str(exc)) from exc
-    usage_metadata = getattr(response, "usage_metadata", None)
-    usage = (
-        {
-            key: int(value)
-            for key in (
-                "prompt_token_count",
-                "candidates_token_count",
-                "total_token_count",
-                "thoughts_token_count",
-                "cached_content_token_count",
-            )
-            if (value := getattr(usage_metadata, key, None)) is not None
-        }
-        if usage_metadata is not None
-        else {}
-    )
-    return response.text, usage
-
-
-def _build_legacy_revision_prompt(
-    *,
-    request: AnalyzeRequest,
-    response: AnalyzeResponse,
-    baseline: DraftRecommendation,
-    revision_instructions: str,
-    critic_objections: Sequence[CritiqueObjection] = (),
-    revision_objection_ids: Sequence[str] = (),
-    revision_targets: Sequence[CritiqueRevisionTarget] = (),
-) -> str:
-    payload: dict[str, Any] = {
-        "ticker": request.ticker,
-        "as_of_date": request.as_of_date.isoformat() if request.as_of_date is not None else None,
-        "baseline": baseline.model_dump(mode="json"),
-        "current_draft": build_draft_from_response(
-            response,
-            source="decision_synthesizer",
-        ).model_dump(mode="json"),
-        "revision_instructions": revision_instructions,
-    }
-    if critic_objections:
-        payload["critic_objections"] = [obj.model_dump(mode="json") for obj in critic_objections]
-    if revision_objection_ids:
-        payload["revision_objection_ids"] = list(revision_objection_ids)
-    if revision_targets:
-        payload["revision_targets"] = [target.model_dump(mode="json") for target in revision_targets]
-    return (
-        f"{HARD_RULES_TEXT}\n\n"
-        "You are revising the Decision Synthesizer output for Forseti.\n"
-        "Return JSON only for this schema:\n"
-        "{\n"
-        '  "decision": "trade|watchlist|no_trade",\n'
-        '  "confidence": 0.0,\n'
-        '  "reasons": [],\n'
-        '  "entry_range": null,\n'
-        '  "stop_loss": null,\n'
-        '  "take_profit": null,\n'
-        '  "risk_reward": null,\n'
-        '  "position_size_eur": null\n'
-        "}\n"
-        "Reuse every risk number verbatim from the current draft or leave the field null.\n"
-        "Never invent new money fields.\n"
-        f"Revision context:\n{json.dumps(payload, sort_keys=True, indent=2)}\n"
+        typed_request=revision_request,
+        typed_result=result,
     )
 
 
@@ -785,35 +616,33 @@ def _extract_state_draft_overrides(
 def _build_unclamped_candidate_draft(
     *,
     base_response: AnalyzeResponse,
-    synthesis: DecisionSynthesis,
-    typed_result: DecisionMemoResult | None,
+    typed_result: DecisionMemoResult,
     raw_output: str,
     state_draft: Any,
     snapshot_state_draft: Any,
 ) -> tuple[DraftRecommendation, AnalyzeResponse]:
     overrides = _extract_state_draft_overrides(state_draft, snapshot_state_draft, raw_output)
+    memo_resp = typed_result.response
+    reasons = [item.claim for item in memo_resp.key_reasons]
     candidate = base_response.model_copy(deep=True)
     candidate.decision = cast(
         Literal["trade", "watchlist", "no_trade"],
-        overrides.get("decision", synthesis.decision),
+        overrides.get("decision", memo_resp.proposed_decision),
     )
-    candidate.confidence = float(overrides.get("confidence", synthesis.confidence))
-    if synthesis.reasons:
-        candidate.reasons = list(synthesis.reasons)
+    candidate.confidence = float(overrides.get("confidence", memo_resp.confidence))
+    if reasons:
+        candidate.reasons = reasons
     for field_name in _RISK_FIELDS:
         if field_name in overrides:
             value = overrides[field_name]
             if field_name in {"entry_range", "take_profit"} and isinstance(value, list):
                 value = tuple(value)
             setattr(candidate, field_name, value)
-        elif (proposed := getattr(synthesis, field_name)) is not None:
+        elif (proposed := getattr(memo_resp, field_name, None)) is not None:
             setattr(candidate, field_name, proposed)
 
-    memo_claims: list[str] = []
-    if typed_result is not None:
-        memo_resp = typed_result.response
-        items = [*memo_resp.key_reasons, *memo_resp.key_risks, *memo_resp.what_would_change]
-        memo_claims = [memo_resp.thesis, *(item.claim for item in items)]
+    items = [*memo_resp.key_reasons, *memo_resp.key_risks, *memo_resp.what_would_change]
+    memo_claims = [memo_resp.thesis, *(item.claim for item in items)]
     if "memo_claims" in overrides and isinstance(overrides["memo_claims"], list):
         memo_claims = [str(claim) for claim in overrides["memo_claims"]]
     memo_text = str(overrides.get("memo") or raw_output or "")
@@ -1038,7 +867,7 @@ def run_bounded_critic_revision(
         typed_synthesis=typed_synthesis_obj,
         typed_request=typed_synthesis_request,
     )
-    if revision_result.synthesis is None:
+    if revision_result.typed_result is None or revision_result.error_reason is not None:
         warnings.append("critic_revision_failed")
         return BoundedRevisionOutcome(
             revisions_performed=0,
@@ -1054,13 +883,12 @@ def run_bounded_critic_revision(
 
     risk_validation_error: str | None = None
     try:
-        runtime.validate_risk_output_fn(revision_result.synthesis, response)
+        runtime.validate_risk_output_fn(revision_result.typed_result.response, response)
     except ValueError as exc:
         risk_validation_error = str(exc)
 
     candidate_draft, candidate_response = _build_unclamped_candidate_draft(
         base_response=response,
-        synthesis=revision_result.synthesis,
         typed_result=revision_result.typed_result,
         raw_output=revision_result.raw_output,
         state_draft=session_state.get(DRAFT_RECOMMENDATION_OUTPUT_KEY),
@@ -1372,7 +1200,11 @@ class CrossDomainTensionAgent(BaseAgent):
         technical_res = read_state_model(state, TECHNICAL_ASSESSMENT_KEY, TechnicalAssessmentResult)
 
         started_at = time.monotonic()
-        embedder = self.runtime.resolve_embedding_client()
+        embedder = (
+            self.runtime.resolve_embedding_client()
+            if fundamental_res is not None and technical_res is not None
+            else None
+        )
         resolution = self.runtime.resolve_tension_fn(
             ticker=ticker,
             snapshot_at=snapshot_at,
@@ -1494,8 +1326,6 @@ class BlackboardCriticAgent(BaseAgent):
         warnings = list(state.get(WORKFLOW_WARNINGS_KEY, []))
         draft_text = str(state.get(DRAFT_RECOMMENDATION_OUTPUT_KEY) or "")
         memo_result = read_state_model(state, DECISION_MEMO_RESULT_KEY, DecisionMemoResult)
-        if memo_result is None and draft_text:
-            _fold_legacy_draft_into_response(self.runtime, response, draft_text, warnings)
 
         critique_request = self._build_critique_request(state, response, memo_result, draft_text)
         deterministic_objections = self.runtime.evaluate_deterministic_objections_fn(
@@ -1757,31 +1587,6 @@ def _updated_synthesizer_effect(
         validation_failures=list(dict.fromkeys(all_failures)),
         memo_hash=memo_hash(response.memo),
     )
-
-
-def _fold_legacy_draft_into_response(
-    runtime: BlackboardRuntime,
-    response: AnalyzeResponse,
-    draft_text: str,
-    warnings: list[str],
-) -> None:
-    synthesis = parse_legacy_synthesis(draft_text)
-    if synthesis is None:
-        return
-    try:
-        runtime.validate_risk_output_fn(synthesis, response)
-    except ValueError as exc:
-        warnings.append(f"guardrail_rejected: {exc}")
-        return
-    apply_downgrade_only_transition(
-        response=response,
-        proposed_decision=synthesis.decision,
-        proposed_confidence=synthesis.confidence,
-    )
-    for field_name in _RISK_FIELDS:
-        proposed = getattr(synthesis, field_name)
-        if proposed is not None:
-            setattr(response, field_name, proposed)
 
 
 def _build_critic_step_meta(

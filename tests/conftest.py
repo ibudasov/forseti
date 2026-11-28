@@ -73,6 +73,8 @@ def _create_database_if_missing(database_url: str) -> None:
 
 
 def _prepare_engine(database_url: str):
+    import app.db.models  # noqa: F401
+
     engine = create_engine(database_url, echo=False, future=True)
     with engine.connect() as connection:
         connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
