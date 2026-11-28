@@ -4,7 +4,7 @@ import json
 import logging
 from types import SimpleNamespace
 
-from agents.config import HARD_RULES_TEXT, load_agent_config
+from agents.config import load_agent_config
 from agents.observability.llm_io_recorder import (
     MAX_DEBUG_FILE_BYTES,
     FileLlmIoRecorder,
@@ -101,10 +101,24 @@ def test_enabled_capture_writes_expected_files_in_order(tmp_path):
 
     prompts_payload = json.loads((run_directory / "001-agent-prompts.json").read_text())
     prompts_by_name = {agent["name"]: agent for agent in prompts_payload["agents"]}
-    assert HARD_RULES_TEXT in prompts_by_name["fundamental_analyst"]["instruction"]
-    assert HARD_RULES_TEXT in prompts_by_name["technical_analyst"]["instruction"]
-    assert HARD_RULES_TEXT in prompts_by_name["decision_synthesizer"]["instruction"]
-    assert HARD_RULES_TEXT in prompts_by_name["critic_guardrail"]["instruction"]
+    assert prompts_by_name["trade_analyst_supervisor"]["sub_agent_names"] == [
+        "fundamental_analyst",
+        "technical_analyst",
+        "specialist_policy_fold",
+        "cross_domain_tension",
+        "decision_synthesizer",
+        "critic_guardrail",
+    ]
+    for name in (
+        "fundamental_analyst",
+        "technical_analyst",
+        "specialist_policy_fold",
+        "cross_domain_tension",
+        "decision_synthesizer",
+        "critic_guardrail",
+    ):
+        assert prompts_by_name[name]["tool_names"] == []
+        assert prompts_by_name[name]["model"] is None
 
 
 def test_event_serialization_handles_object_dict_broken_and_empty_events(tmp_path):

@@ -8,12 +8,11 @@ reported as `unpriced`.
 
 | Call | Where usage is captured | Priced? |
 | --- | --- | --- |
-| ADK `LlmAgent` steps (fundamental/technical/critic/synthesizer narration) | ADK event `usage_metadata` → `TraceStep.token_usage` (`adk_events.event_token_usage`) | Yes, per step |
-| Typed Fundamental analyst | `FundamentalAnalyst` → `gemini_token_usage` (`app/services/llm_schema.py`), merged into the run total | Yes (as `unattributed_model_calls`) |
-| Typed Technical analyst | `TechnicalAnalyst` → `gemini_token_usage`, merged into the run total | Yes (as `unattributed_model_calls`) |
-| Critic and its revision loop | `Critic` → `gemini_token_usage`, `additional_token_usage` merged into the run total | Yes (as `unattributed_model_calls`) |
-| Decision Synthesizer incl. revision loop | `DecisionSynthesizer` → `gemini_token_usage`, merged into the run total | Yes (as `unattributed_model_calls`) |
-| Typed analyst views | No model call; zero-token steps | Cost 0 |
+| Fundamental Analyst (`shadow`/`enforced`) | `FundamentalAnalyst` → `gemini_token_usage` (`app/services/llm_schema.py`), recorded on the `fundamental_analyst` assessment `TraceStep.token_usage` | Yes, per step |
+| Technical Analyst (`shadow`/`enforced`) | `TechnicalAnalyst` → `gemini_token_usage`, recorded on the `technical_analyst` assessment `TraceStep.token_usage` | Yes, per step |
+| Critic initial pass & revision loop (`shadow`/`enforced`) | Initial `Critic` usage recorded on `critic_guardrail` `TraceStep.token_usage`; bounded revision usage merged into the run total | Yes (`critic_guardrail` per step; revision as `unattributed_model_calls`) |
+| Decision Synthesizer incl. revision loop | `DecisionSynthesizer` → `gemini_token_usage`, merged into the run total (`decision_synthesizer` `TraceStep.token_usage` stays `{}`) | Yes (as `unattributed_model_calls`) |
+| Blackboard ADK view events & `*_MODE=off` steps | `typed_assessment`, `typed_synthesis`, `specialist_policy_fold`, `cross_domain_tension`, and `*_MODE=off` steps (`token_usage = {}`) | Cost 0 |
 | RAG evidence synthesis (`app/rag/synthesis.py`) | `SynthesisOutput.token_usage` / `model_name` | Usage recorded; not part of an analysis run (`GET /ticker/{symbol}/evidence` only) |
 | Query embeddings at analysis time | `VertexAIEmbeddingClient.usage` (`EmbeddingUsage.characters`), delta per run | Yes (`query_embeddings` line) |
 | Ingestion embeddings | Same counter; `ingest_ticker_with_cost()` returns `IngestionSummary.embedding_cost` | Yes, per ingestion |

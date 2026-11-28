@@ -1,0 +1,9 @@
+{
+  "author": "critic_guardrail",
+  "text": "{\"reason\": \"critic_mode_off\", \"status\": \"skipped\"}",
+  "function_calls": [],
+  "function_responses": [],
+  "usage_metadata": {},
+  "error_code": null,
+  "error_message": null
+}

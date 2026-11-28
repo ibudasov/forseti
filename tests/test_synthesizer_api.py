@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -35,23 +34,18 @@ class _ScriptedModel:
         return ModelOutput(text=json.dumps(memo), token_usage={})
 
 
-def _event(author: str, text: str = ""):
-    return SimpleNamespace(
-        author=author,
-        content=SimpleNamespace(parts=[SimpleNamespace(text=text)] if text else []),
-        usage_metadata=SimpleNamespace(),
-        error_code=None,
-        error_message=None,
-    )
-
-
 @pytest.fixture
 def agentic_api(db_engine, monkeypatch):
     app.dependency_overrides[get_analysis_engine] = lambda: db_engine
     app.dependency_overrides[get_pipeline_override_allowed] = lambda: True
-    monkeypatch.setattr(workflow_module, "_critic_mode", lambda: "off")
-    monkeypatch.setattr(workflow_module, "_fundamental_agent_mode", lambda: "off")
-    monkeypatch.setattr(workflow_module, "_technical_agent_mode", lambda: "off")
+    settings = Settings(
+        _env_file=None,
+        PIPELINE_MODE="agentic",
+        FUNDAMENTAL_AGENT_MODE="off",
+        TECHNICAL_AGENT_MODE="off",
+        CRITIC_MODE="off",
+    )
+    monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
     monkeypatch.setattr(
         workflow_module,
         "analyze_request",
@@ -68,11 +62,8 @@ def agentic_api(db_engine, monkeypatch):
 
     def _run_workflow(_pipeline, request):
         workflow = AgenticAnalysisWorkflow(
-            load_agent_config(Settings(_env_file=None)),
+            load_agent_config(settings),
             engine=db_engine,
-            runner_factory=lambda registry, ticker: iter(
-                [_event("decision_synthesizer", "typed"), _event("critic_guardrail", "clear")]
-            ),
             decision_synthesizer=DecisionSynthesizer(_ScriptedModel(), max_retries=0),
         )
         return workflow.analyze(request.ticker, request=request)
@@ -84,9 +75,7 @@ def agentic_api(db_engine, monkeypatch):
         app.dependency_overrides.clear()
 
 
-def test_analyze_returns_cited_memo_in_typed_mode(agentic_api, monkeypatch):
-    monkeypatch.setattr(workflow_module, "_synthesizer_contract", lambda: "typed")
-
+def test_analyze_returns_cited_memo_in_typed_mode(agentic_api):
     body = agentic_api.post("/analyze?pipeline=agentic", json={"ticker": "NVDA"}).json()
 
     assert body["memo"]["thesis"] == "Price data is stale."
@@ -96,17 +85,7 @@ def test_analyze_returns_cited_memo_in_typed_mode(agentic_api, monkeypatch):
     assert body["memo"]["risk_block"] == "Deterministic risk: no trade levels available."
 
 
-def test_analyze_memo_is_null_in_legacy_mode(agentic_api, monkeypatch):
-    monkeypatch.setattr(workflow_module, "_synthesizer_contract", lambda: "legacy")
-
-    body = agentic_api.post("/analyze?pipeline=agentic", json={"ticker": "NVDA"}).json()
-
-    assert "memo" in body
-    assert body["memo"] is None
-
-
-def test_persisted_synthesizer_effect_is_queryable_by_run_id(agentic_api, monkeypatch):
-    monkeypatch.setattr(workflow_module, "_synthesizer_contract", lambda: "typed")
+def test_persisted_synthesizer_effect_is_queryable_by_run_id(agentic_api):
     run_id = agentic_api.post("/analyze?pipeline=agentic&include_trace=true", json={"ticker": "NVDA"}).json()["trace"][
         "run_id"
     ]

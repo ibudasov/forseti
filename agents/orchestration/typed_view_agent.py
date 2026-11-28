@@ -1,20 +1,10 @@
-"""Deterministic ADK agents that render validated analyst assessments."""
+"""Deterministic helpers that render validated analyst assessments for session state."""
 from __future__ import annotations
 
-import json
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Literal, Optional, Union
-
-from google.adk.agents import BaseAgent
-from google.adk.events import Event
-from google.adk.events.event_actions import EventActions
-from google.genai import types
-from pydantic import ConfigDict
+from typing import Any, Optional
 
 from app.schemas.fundamentals import CitedFinding, FundamentalAssessmentResult
 from app.schemas.technicals import TechnicalAssessmentResult, TechnicalFinding
-
-if TYPE_CHECKING:
-    from google.adk.agents.invocation_context import InvocationContext
 
 NEUTRAL_TECHNICAL_VIEW = {
     "status": "absent",
@@ -34,102 +24,6 @@ NEUTRAL_FUNDAMENTAL_VIEW = {
     "missing_information": [],
     "summary": "",
 }
-
-
-class TypedAnalystViewAgent(BaseAgent):
-    """Writes a validated analyst assessment to session state without a model call."""
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    state_key: str
-    assessment: Optional[Union[FundamentalAssessmentResult, TechnicalAssessmentResult]] = None
-
-    async def _run_async_impl(self, ctx: "InvocationContext") -> AsyncGenerator[Event, None]:
-        payload = render_analyst_view(self.state_key, self.assessment)
-        payload_text = json.dumps(payload, sort_keys=True)
-        yield Event(
-            author=self.name,
-            content=types.Content(role="model", parts=[types.Part(text=payload_text)]),
-            actions=EventActions(state_delta={self.state_key: payload}),
-        )
-
-
-class TypedDecisionMemoAgent(BaseAgent):
-    """Writes the already-validated synthesizer memo to session state without a model call."""
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    state_key: str
-    rendered_memo: str
-
-    async def _run_async_impl(self, ctx: "InvocationContext") -> AsyncGenerator[Event, None]:
-        yield Event(
-            author=self.name,
-            content=types.Content(role="model", parts=[types.Part(text=self.rendered_memo)]),
-            actions=EventActions(state_delta={self.state_key: self.rendered_memo}),
-        )
-
-
-class TypedTechnicalViewAgent(TypedAnalystViewAgent):
-    """Compatibility wrapper for the original typed technical-view agent."""
-
-    def __init__(
-        self,
-        *,
-        name: str,
-        assessment: Optional[TechnicalAssessmentResult] = None,
-        output_key: str = "technical_view",
-        **kwargs: Any,
-    ) -> None:
-        super().__init__(name=name, state_key=output_key, assessment=assessment, **kwargs)
-
-    @property
-    def output_key(self) -> str:
-        return self.state_key
-
-
-class TypedCriticViewAgent(BaseAgent):
-    """Writes the typed critic view to session state without an ADK model call."""
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    state_key: str = "critique"
-    critic_mode: Literal["off", "shadow", "enforced"] = "off"
-    critique_payload: Optional[dict[str, Any]] = None
-
-    @property
-    def output_key(self) -> str:
-        return self.state_key
-
-    async def _run_async_impl(self, ctx: "InvocationContext") -> AsyncGenerator[Event, None]:
-        payload = render_critic_view(self.critic_mode, self.critique_payload)
-        payload_text = json.dumps(payload, sort_keys=True)
-        yield Event(
-            author=self.name,
-            content=types.Content(role="model", parts=[types.Part(text=payload_text)]),
-            actions=EventActions(state_delta={self.state_key: payload}),
-        )
-
-
-def render_critic_view(
-    critic_mode: Literal["off", "shadow", "enforced"],
-    critique_payload: Optional[dict[str, Any]] = None,
-) -> dict[str, Any]:
-    """Render the deterministic typed critic view payload for session state."""
-    if critique_payload is not None:
-        return dict(critique_payload)
-    if critic_mode == "off":
-        return {"status": "skipped", "reason": "critic_mode_off"}
-    return {"status": "pending", "mode": critic_mode, "source": "typed_critic_view"}
-
-
-def render_analyst_view(
-    state_key: str,
-    assessment: Optional[Union[FundamentalAssessmentResult, TechnicalAssessmentResult]],
-) -> dict[str, Any]:
-    if state_key == "fundamental_view":
-        return render_fundamental_view(assessment if isinstance(assessment, FundamentalAssessmentResult) else None)
-    return render_technical_view(assessment if isinstance(assessment, TechnicalAssessmentResult) else None)
 
 
 def render_fundamental_view(

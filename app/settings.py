@@ -13,7 +13,8 @@ except Exception:  # pydantic v2 moved BaseSettings into pydantic-settings
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
-        env_file_encoding="utf-8"
+        env_file_encoding="utf-8",
+        extra="ignore",
     )
 
     APP_ENV: Literal["local", "cloud"] = "local"
@@ -123,10 +124,6 @@ class Settings(BaseSettings):
         default="off",
         validation_alias="CRITIC_MODE",
     )
-    SYNTHESIZER_CONTRACT: str = Field(
-        default="legacy",
-        validation_alias="SYNTHESIZER_CONTRACT",
-    )
     ALLOW_PIPELINE_OVERRIDE: bool = Field(
         default=False,
         validation_alias="ALLOW_PIPELINE_OVERRIDE",
@@ -171,7 +168,6 @@ def _invalid_agent_settings(settings: Settings) -> list[str]:
         "FUNDAMENTAL_AGENT_MODE": ("off", "shadow", "enforced"),
         "TECHNICAL_AGENT_MODE": ("off", "shadow", "enforced"),
         "CRITIC_MODE": ("off", "shadow", "enforced"),
-        "SYNTHESIZER_CONTRACT": ("legacy", "typed"),
     }
     return [
         f"{name} must be one of {allowed}"

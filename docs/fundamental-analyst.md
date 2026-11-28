@@ -26,12 +26,20 @@ incoming decision. No Fundamental path recomputes risk numbers or time stops.
 
 ## Agentic typed view
 
-In `shadow` and `enforced` modes, the workflow runs this analyst once before
-ADK and passes its validated result into the Fundamental Analyst specialist
-slot. That slot serializes the typed fields and their metric/chunk citations to
-`fundamental_view` without making a second model call. The Synthesizer and
-Critic consume this same validated view. In `off` mode the legacy narrative
-`LlmAgent` remains unchanged.
+In `shadow` and `enforced` modes, `BlackboardFundamentalAgent` executes
+`FundamentalAnalyst().assess(...)` once inside the unified ADK blackboard spine
+(concurrently inside `specialist_fan_out` when `TECHNICAL_AGENT_MODE != "off"`,
+or sequentially otherwise) and writes `fundamental_request`,
+`fundamental_assessment`, and rendered `fundamental_view`
+(`render_fundamental_view` in `agents/orchestration/typed_view_agent.py`) to
+`session.state` without making a second model call. `BlackboardPolicyFoldAgent`
+(`specialist_policy_fold`) then folds policies sequentially
+(`Rules -> Fundamental -> Technical`). The Decision Synthesizer and Critic
+consume this same validated view.
+
+In `off` mode, `BlackboardFundamentalAgent` executes with `0` LLM calls and
+`0` tokens, emitting `NEUTRAL_FUNDAMENTAL_VIEW` (`status = "absent"`) to
+`session.state["fundamental_view"]` (there is no legacy narrative `LlmAgent`).
 
 ## Input contract
 

@@ -13,13 +13,7 @@ from sqlmodel import Session, select
 import agents.orchestration.workflow as workflow_module
 import app.services.fundamental_context as fundamental_context_module
 from agents.config import load_agent_config
-from agents.orchestration.registry import (
-    CRITIC_NAME,
-    DECISION_SYNTHESIZER_NAME,
-    FUNDAMENTAL_ANALYST_NAME,
-    SPECIALIST_ORDER,
-    TECHNICAL_ANALYST_NAME,
-)
+from agents.orchestration.registry import SPECIALIST_ORDER
 from agents.orchestration.workflow import AgenticAnalysisWorkflow
 from app.db.models import DocumentChunk, SourceQualityTier, SourceType
 from app.db.repository import upsert_document_chunks
@@ -82,7 +76,6 @@ def _configure_modes(
     fundamental_mode: str = "enforced",
     technical_mode: str = "enforced",
     critic_mode: str = "enforced",
-    synthesizer_contract: str = "typed",
 ) -> Settings:
     settings = Settings(
         _env_file=None,
@@ -90,7 +83,6 @@ def _configure_modes(
         FUNDAMENTAL_AGENT_MODE=fundamental_mode,
         TECHNICAL_AGENT_MODE=technical_mode,
         CRITIC_MODE=critic_mode,
-        SYNTHESIZER_CONTRACT=synthesizer_contract,
         AGENT_MAX_RETRIES=0,
     )
     monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
@@ -215,15 +207,6 @@ def _aligned_technical_assessment(request) -> TechnicalAssessmentResult:
         model_name="offline-tech",
         prompt_version="1.0",
     )
-
-
-def _adk_events():
-    return [
-        SimpleNamespace(author=FUNDAMENTAL_ANALYST_NAME, content=SimpleNamespace(parts=[]), usage_metadata=None),
-        SimpleNamespace(author=TECHNICAL_ANALYST_NAME, content=SimpleNamespace(parts=[]), usage_metadata=None),
-        SimpleNamespace(author=DECISION_SYNTHESIZER_NAME, content=SimpleNamespace(parts=[]), usage_metadata=None),
-        SimpleNamespace(author=CRITIC_NAME, content=SimpleNamespace(parts=[]), usage_metadata=None),
-    ]
 
 
 def test_workflow_pgvector_tension_lookup_dedup_pit_and_revision_propagation(
@@ -394,7 +377,6 @@ def test_workflow_pgvector_tension_lookup_dedup_pit_and_revision_propagation(
         engine=pgvector_engine,
         embedding_client=embedder,
         decision_synthesizer=DecisionSynthesizer(model_port=_CapturingSynthesizerModel(), max_retries=0),
-        runner_factory=lambda registry, sym: iter(_adk_events()),
     )
 
     response = workflow.analyze(ticker, request=AnalyzeRequest(ticker=ticker, as_of_date=AS_OF_DATE))
@@ -460,7 +442,7 @@ def test_workflow_degrades_gracefully_without_embedder_on_conflict(
 ):
     ticker = "NOEMB"
     _seed_full_security(db_engine, ticker=ticker, as_of_date=AS_OF_DATE)
-    settings = _configure_modes(monkeypatch, critic_mode="off", synthesizer_contract="typed")
+    settings = _configure_modes(monkeypatch, critic_mode="off")
     monkeypatch.setattr(
         fundamental_context_module,
         "_build_embedding_client",
@@ -514,7 +496,6 @@ def test_workflow_degrades_gracefully_without_embedder_on_conflict(
         engine=db_engine,
         embedding_client=cast(Any, embedding_client),
         decision_synthesizer=DecisionSynthesizer(model_port=_CheckingSynth(), max_retries=0),
-        runner_factory=lambda registry, sym: iter(_adk_events()),
     )
 
     response = workflow.analyze(ticker, request=AnalyzeRequest(ticker=ticker, as_of_date=AS_OF_DATE))
@@ -533,7 +514,7 @@ def test_workflow_skips_tension_step_and_lookup_when_assessments_align(
 ):
     ticker = "ALIGN"
     _seed_full_security(db_engine, ticker=ticker, as_of_date=AS_OF_DATE)
-    settings = _configure_modes(monkeypatch, critic_mode="off", synthesizer_contract="typed")
+    settings = _configure_modes(monkeypatch, critic_mode="off")
     baseline = _trade_baseline(ticker)
     monkeypatch.setattr(
         workflow_module,
@@ -557,7 +538,6 @@ def test_workflow_skips_tension_step_and_lookup_when_assessments_align(
         load_agent_config(settings),
         engine=db_engine,
         embedding_client=embedder,
-        runner_factory=lambda registry, sym: iter(_adk_events()),
     )
 
     response = workflow.analyze(ticker, request=AnalyzeRequest(ticker=ticker, as_of_date=AS_OF_DATE))
@@ -574,7 +554,7 @@ def test_workflow_real_adk_default_runner_executes_cross_domain_tension_blackboa
 ):
     ticker = "TNADK"
     _seed_full_security(db_engine, ticker=ticker, as_of_date=AS_OF_DATE)
-    settings = _configure_modes(monkeypatch, critic_mode="off", synthesizer_contract="typed")
+    settings = _configure_modes(monkeypatch, critic_mode="off")
     monkeypatch.setattr(
         fundamental_context_module,
         "_build_embedding_client",

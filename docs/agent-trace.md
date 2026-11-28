@@ -14,20 +14,29 @@ for runs created without an active tracing provider.
 - `failed` — step failed and run crashed or could not continue
 - `skipped` — step did not happen
 
-For `failed` and `skipped`, `TraceStep.output.reason` is always present.
+For `degraded`, `failed`, and `skipped`, `TraceStep.output.reason` is always present.
 
 ## Reason codes
 
+Live post-`#243` runs emit:
+
 - `retriever_tool_unavailable`
 - `agent_narration_degraded`
-- `unparsable_synthesis`
-- `guardrail_rejected`
+- `assessment_invalid`
+- `synthesis_fallback`
+- `missing_typed_synthesis`
+- `critic_revision_failed`
 - `adk_runner_exception`
 - `fundamental_analyst_never_reached`
 - `technical_analyst_never_reached`
 - `decision_synthesizer_never_reached`
 - `critic_never_reached`
 - `critic_mode_off`
+
+Historical `agent_runs` / `agent_run_steps` rows read via `GET /runs/{run_id}`
+(`load_trace`) may also contain retired legacy reason codes such as
+`unparsable_synthesis` or `guardrail_rejected`, which are no longer emitted by
+live runs.
 
 ## Trace-level observability fields
 
@@ -39,9 +48,15 @@ For `failed` and `skipped`, `TraceStep.output.reason` is always present.
   downgrade-only relative to the post-fundamental decision it was computed against (see
   [`docs/critic-guardrail.md`](critic-guardrail.md) for the full composition order)
 - `critic_effect` — persisted summary of the critic guardrail outcome, including objections, decisions, and revisions
-- `synthesizer_effect` — typed Decision Synthesizer outcome (contract, prompt version, fallback used, proposed vs
-  final decision, validation failures, memo hash); omitted in legacy mode. In typed mode the
-  `decision_synthesizer` step has `output.source = "typed_synthesis"` and zero tokens
+- `synthesizer_effect` — persisted summary of the typed Decision Synthesizer outcome (`contract="typed"`,
+  `prompt_version`, `fallback_used`, `proposed_decision`, `final_decision`,
+  `validation_failures`, `memo_hash`); always emitted on live agentic runs that
+  reach synthesis, and nullable/omitted only for linear runs, pre-synthesis
+  failures, or historical legacy rows deserialized via `GET /runs/{run_id}`
+  (`app/schemas/memo.py` keeps `SYNTHESIZER_CONTRACT = Literal["legacy", "typed"]`).
+  The `decision_synthesizer` step always records `output.source = "typed_synthesis"`
+  and `token_usage = {}`, while `DecisionSynthesizer` token usage is merged into
+  `AnalysisTrace.token_usage`
 
 ## Output truncation
 
@@ -49,50 +64,63 @@ Any string nested in `TraceStep.output` is truncated to 20,000 chars and suffixe
 
 ## `fundamental_analyst` step
 
-When `FUNDAMENTAL_AGENT_MODE` is `off`, the `fundamental_analyst` ADK slot is
-the legacy narrative `LlmAgent` (or a no-op blackboard node when the unified
-typed blackboard spine is active).
+When `FUNDAMENTAL_AGENT_MODE` is `off`, `BlackboardFundamentalAgent` executes
+with `0` LLM calls and `0` tokens, writes `NEUTRAL_FUNDAMENTAL_VIEW`
+(`status = "absent"`) to `session.state["fundamental_view"]`, and records one
+`TraceStep` (`agent_name = "fundamental_analyst"`, `status = "completed"`,
+`output = {"text": "<json of NEUTRAL_FUNDAMENTAL_VIEW>"}`, `token_usage = {}`)
+with no `fundamental_context_builder` step.
 
 When the mode is `shadow` or `enforced`, the Fundamental Analyst executes as a
-typed ADK `BaseAgent` blackboard node (`BlackboardFundamentalAgent`, or
-`TypedAnalystViewAgent` in legacy view mode) that runs one validated assessment
-and writes typed artifacts (`fundamental_request`, `fundamental_assessment`,
-`fundamental_view`) to `session.state`:
+typed ADK `BaseAgent` blackboard node (`BlackboardFundamentalAgent`) that runs
+one validated `FundamentalAnalyst().assess(...)` call and writes typed
+artifacts (`fundamental_request`, `fundamental_assessment`, `fundamental_view`)
+to `session.state`:
 
-- When both `FUNDAMENTAL_AGENT_MODE` and `TECHNICAL_AGENT_MODE` are enabled,
+- When both `FUNDAMENTAL_AGENT_MODE` and `TECHNICAL_AGENT_MODE` are non-`off`,
   the ADK spine fans out `fundamental_analyst` and `technical_analyst`
   concurrently inside `specialist_fan_out` (`ParallelAgent`), then folds
   policies sequentially in `specialist_policy_fold`
   (`Rules -> Fundamental -> Technical`) so `fundamental_agent_effect`,
   `technical_agent_effect`, `context_hash`, and `SPECIALIST_ORDER` trace steps
   remain deterministic regardless of completion order.
-- `output.source == "typed_assessment"` and the remaining fields mirror the
-  validated result, including cited `metric_ids` and `chunk_ids`.
-- The typed-view event has `token_usage == {}`. The assessment trace records
-  the single Fundamental model call and its usage.
+- The workflow records `fundamental_context_builder` (`completed`), the typed
+  assessment step (`fundamental_analyst`, `completed` or `degraded` with
+  `reason = "assessment_invalid"`, carrying `fund_res.token_usage`), and the
+  ADK blackboard view step (`fundamental_analyst`,
+  `output.source == "typed_assessment"`, `token_usage == {}`).
+- The view step fields mirror `render_fundamental_view` (`status`,
+  `overall_signal`, `proposed_score_adjustment`, `evidence_coverage`,
+  `findings` with `metric_ids` and `chunk_ids`, `missing_information`, `summary`).
 - Downstream nodes (`cross_domain_tension`, `decision_synthesizer`, and
   `critic_guardrail`) read this validated view from `session.state`.
 
 ## `technical_analyst` step
 
-When `TECHNICAL_AGENT_MODE` is `off`, the `technical_analyst` step is a
-narrative ADK `LlmAgent` turn in legacy mode (or a no-op blackboard node in
-blackboard mode).
+When `TECHNICAL_AGENT_MODE` is `off`, `BlackboardTechnicalAgent` executes with
+`0` LLM calls and `0` tokens, writes `NEUTRAL_TECHNICAL_VIEW`
+(`status = "absent"`) to `session.state["technical_view"]`, and records one
+`TraceStep` (`agent_name = "technical_analyst"`, `status = "completed"`,
+`output = {"text": "<json of NEUTRAL_TECHNICAL_VIEW>"}`, `token_usage = {}`)
+with no `technical_context_builder` step.
 
 When `TECHNICAL_AGENT_MODE` is `shadow` or `enforced`, the step is produced by
-the typed ADK `BaseAgent` node (`BlackboardTechnicalAgent` or
-`TypedAnalystViewAgent`) instead of a duplicate model call:
+the typed ADK `BaseAgent` node (`BlackboardTechnicalAgent`), which runs one
+validated `TechnicalAnalyst().assess(...)` call and writes `technical_request`,
+`technical_assessment`, and `technical_view` to `session.state`:
 
-- When both specialists are enabled, `technical_analyst` builds its context and
+- When both specialists are non-`off`, `technical_analyst` builds its context and
   runs its assessment concurrently with `fundamental_analyst` under
   `specialist_fan_out`, while policy folding remains strictly sequential after
   the join.
-- `output.source == "typed_assessment"`, and the remaining `output` fields
-  (`status`, `overall_signal`, `trend_state`, `momentum_state`,
-  `proposed_score_adjustment`, `findings`, `summary`) mirror the validated
-  `TechnicalAssessmentResult` from TA-4.
-- `token_usage` on the typed-view event is always `{}` — no duplicate model call
-  is made.
+- The workflow records `technical_context_builder` (`completed`), the typed
+  assessment step (`technical_analyst`, `completed` or `degraded` with
+  `reason = "assessment_invalid"`, carrying `tech_res.token_usage`), and the
+  ADK blackboard view step (`technical_analyst`,
+  `output.source == "typed_assessment"`, `token_usage == {}`).
+- The view step fields (`status`, `overall_signal`, `trend_state`,
+  `momentum_state`, `proposed_score_adjustment`, `findings`, `summary`) mirror
+  the rendered `TechnicalAssessmentResult`.
 - `SPECIALIST_ORDER` and `observed_agents` remain deterministic; the agent
   emits its structured view to `technical_view` on `session.state`.
 
@@ -110,17 +138,22 @@ most one point-in-time-safe (`published_at <= snapshot_at`) `pgvector` evidence
 lookup, deduplicated against `FundamentalAnalysisRequest.evidence_chunks`. Both
 the tension object and supplemental chunks flow into `decision_synthesizer` and
 `critic_guardrail` without altering ADR 002 risk math or ADR 008 ceilings.
+When no tension is detected (`tension is None`), no `cross_domain_tension`
+`TraceStep` is recorded; `CrossDomainTensionAgent` also skips resolving an
+embedding client unless both specialists produced assessments.
 
 ## `critic_guardrail` step
 
 Agentic runs always include a `critic_guardrail` step after `decision_synthesizer`.
-The ADK slot is backed by a typed `BaseAgent` (`BlackboardCriticAgent` /
-`TypedCriticViewAgent`) rather than a duplicate narrative `LlmAgent`:
+The ADK slot is backed by the typed `BaseAgent` node (`BlackboardCriticAgent`):
 
 - `status=completed` — critique ran and passed validation
-- `status=degraded` — critique ran but the validation or fallback path degraded
+- `status=degraded` — critique ran but the validation or revision path degraded
 - `status=skipped` — critique was intentionally bypassed (`CRITIC_MODE=off`
-  records `reason="critic_mode_off"` with zero LLM calls and `token_usage={}`)
+  sets `session.state["critique"] = {"status": "skipped", "reason": "critic_mode_off"}`
+  and `critic_revision_count = 0`, recording
+  `TraceStep(status="skipped", output={"reason": "critic_mode_off"}, token_usage={})`
+  with zero LLM calls)
 
 In `shadow` or `enforced` mode, at most one `Critic().review()` LLM call
 executes per run, and the ADK view step carries zero redundant ADK tokens
@@ -138,12 +171,20 @@ Known skip reasons:
 
 The step `output` is a compact summary of the critic result:
 
+- `source` (`"typed_critic_view"`)
+- `adk_token_usage` (`{}`)
+- `status`
 - `verdict`
 - `objection_counts_by_severity`
+- `objections`
 - `baseline_decision`
 - `final_decision`
 - `accepted`
 - `reason_codes`
+- `revision_objection_ids` and `revision_targets` (included when a bounded
+  revision ran or was rejected)
+
+When `status="skipped"` (`CRITIC_MODE=off`), `output` is `{"reason": "critic_mode_off"}`.
 
 If the critic requests and receives one bounded revision (`MAX_CRITIC_REVISIONS = 1`),
 structured `revision_objection_ids` / `revision_targets` are routed to the

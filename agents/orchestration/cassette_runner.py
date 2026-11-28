@@ -39,6 +39,7 @@ class RecordedEvent:
     usage_metadata: Any | None = None
     error_code: str | None = None
     error_message: str | None = None
+    actions: Any | None = None
 
 
 def _function_call_part(name: str) -> RecordedPart:
@@ -55,6 +56,21 @@ def _usage_metadata(payload: dict[str, Any]) -> Any | None:
     return SimpleNamespace(**payload)
 
 
+def _extract_state_delta(payload: dict[str, Any]) -> dict[str, Any] | None:
+    top_level = payload.get("state_delta")
+    if isinstance(top_level, dict):
+        return dict(top_level)
+    actions = payload.get("actions")
+    if isinstance(actions, dict) and isinstance(actions.get("state_delta"), dict):
+        return dict(actions["state_delta"])
+    raw = payload.get("raw")
+    if isinstance(raw, dict):
+        raw_actions = raw.get("actions")
+        if isinstance(raw_actions, dict) and isinstance(raw_actions.get("state_delta"), dict):
+            return dict(raw_actions["state_delta"])
+    return None
+
+
 def _recorded_event_from_payload(path: Path, payload: dict[str, Any]) -> RecordedEvent:
     try:
         function_calls = payload.get("function_calls") or []
@@ -65,12 +81,14 @@ def _recorded_event_from_payload(path: Path, payload: dict[str, Any]) -> Recorde
             parts.append(RecordedPart(text=text))
         parts.extend(_function_call_part(str(name)) for name in function_calls)
         parts.extend(_function_response_part(response) for response in function_responses)
+        state_delta = _extract_state_delta(payload)
         return RecordedEvent(
             author=str(payload["author"]),
             content=RecordedContent(parts=parts),
             usage_metadata=_usage_metadata(dict(payload.get("usage_metadata") or {})),
             error_code=payload.get("error_code"),
             error_message=payload.get("error_message"),
+            actions=SimpleNamespace(state_delta=state_delta) if state_delta is not None else None,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"Malformed cassette event {path}: {exc}") from exc

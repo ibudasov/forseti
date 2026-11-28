@@ -46,10 +46,11 @@ authority is fixed now, before that agent exists:
   analyzer's existing veto identifiers (`rsi_overbought`, `vix_panic_regime`,
   `earnings_too_close`, `deep_below_sma200`); the Technical Analyst can read
   these but never re-triggers or suppresses a veto
-- the agent ships behind a three-way `TECHNICAL_MODE` setting: `off` (default),
-  `shadow` (structured, persisted counterfactuals only, no effect on the
-  response), and `enforced` (bounded downgrade applied), following the same
-  rollout discipline as `CRITIC_MODE`
+- the agent ships behind a three-way `TECHNICAL_MODE` _(implemented as
+  `TECHNICAL_AGENT_MODE`)_ setting: `off` (default), `shadow` (structured,
+  persisted counterfactuals only, no effect on the response), and `enforced`
+  (bounded downgrade applied), following the same rollout discipline as
+  `CRITIC_MODE`
 - the workflow position is unchanged by this decision: Deterministic Pipeline
   -> Fundamental Analyst -> Technical Analyst -> Decision Synthesizer ->
   Critic/Guardrail, each specialist bounded in the same direction
@@ -106,6 +107,10 @@ the model stable `metric_id`s to cite instead of free-floating numbers.
 
 ## Addendum (TA-5): the narrative ADK step is removed in typed mode
 
+> **Superseded in `#243`:** `TypedTechnicalViewAgent` and the legacy narrative
+> `LlmAgent` path for `TECHNICAL_AGENT_MODE=off` described below have been
+> deleted; see the `#243` addendum immediately below.
+
 When `TECHNICAL_AGENT_MODE != off`, the ADK spine's `technical_analyst` slot
 is no longer a narrative `LlmAgent` making its own, second interpretation of
 the indicators. It is filled by the deterministic
@@ -124,3 +129,23 @@ source of technical interpretation downstream, consistent with the authority
 limits this ADR already establishes. The narrative `LlmAgent` path is kept,
 unchanged, for `TECHNICAL_AGENT_MODE=off` (the default) until a future issue
 promotes typed mode to the only mode.
+
+## Addendum (#243): Unified Blackboard Execution & Retirement of TypedTechnicalViewAgent / Legacy LlmAgent
+
+- **`BlackboardTechnicalAgent` is the sole `technical_analyst` node**:
+  `TypedTechnicalViewAgent` and legacy `LlmAgent` builders are deleted;
+  `agents/orchestration/typed_view_agent.py` retains `render_technical_view`
+  and `NEUTRAL_TECHNICAL_VIEW`.
+- **`TECHNICAL_AGENT_MODE=off` semantics**: When `TECHNICAL_AGENT_MODE=off`,
+  `BlackboardTechnicalAgent` executes with `0` LLM calls and `0` tokens, writes
+  `NEUTRAL_TECHNICAL_VIEW` (`status="absent"`) to `session.state["technical_view"]`,
+  and records a `completed` trace step with `token_usage={}`.
+- **Conditional fan-out & sequential policy fold**: When both
+  `FUNDAMENTAL_AGENT_MODE != "off"` and `TECHNICAL_AGENT_MODE != "off"`,
+  `fundamental_analyst` and `technical_analyst` execute concurrently inside
+  `specialist_fan_out` (`ParallelAgent`); otherwise they run sequentially under
+  `trade_analyst_supervisor`. In all modes, `BlackboardPolicyFoldAgent`
+  (`specialist_policy_fold`) folds `Rules -> Fundamental -> Technical`
+  (`apply_technical_policy` and `apply_technical_effect_to_response`)
+  sequentially before `CrossDomainTensionAgent` ->
+  `BlackboardSynthesizerAgent` -> `BlackboardCriticAgent`.
