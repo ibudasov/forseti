@@ -116,6 +116,62 @@ def test_synthesis_request_carries_known_warning_codes_and_critic_findings():
     assert request.critic_findings == ["Fix the stop."]
 
 
+def test_synthesis_request_includes_blocking_diagnosis_rule_id_in_known_warning_codes():
+    from app.schemas.analyze import DecisionDiagnosis
+    from app.services.decision_synthesizer import validate_decision_memo
+
+    risk_response = _trade_response(
+        decision="watchlist",
+        warnings=[],
+        entry_range=None,
+        stop_loss=None,
+        take_profit=None,
+        risk_reward=None,
+        position_size_eur=None,
+        reasons=["risk_reward_below_min: risk_reward: 1.3640 < 1.50 min"],
+        diagnosis=DecisionDiagnosis(
+            stage="risk_math",
+            rule_id="risk_reward_below_min",
+            detail="risk_reward: 1.3640 < 1.50 min",
+            debug_reason="risk_math/risk_reward_below_min: risk_reward: 1.3640 < 1.50 min",
+        ),
+    )
+    checklist_response = _trade_response(
+        decision="watchlist",
+        warnings=[],
+        diagnosis=DecisionDiagnosis(
+            stage="checklist",
+            rule_id="score_below_trade",
+            detail="score 7/11, missing: none",
+            debug_reason="checklist/score_below_trade: score 7/11, missing: none",
+            checklist_score=7,
+        ),
+    )
+
+    risk_request = _synthesis_request(risk_response)
+    checklist_request = _synthesis_request(checklist_response)
+
+    assert risk_request.known_warning_codes == ["risk_reward_below_min"]
+    assert checklist_request.known_warning_codes == []
+
+    memo = DecisionMemoResponse(
+        run_id=risk_request.run_id,
+        context_hash=risk_request.context_hash,
+        proposed_decision="watchlist",
+        confidence=risk_request.baseline_confidence,
+        thesis="Held on watchlist because risk/reward is below the minimum threshold.",
+        key_risks=[
+            DecisionMemoItem(
+                claim="Risk/reward ratio is below the minimum threshold.",
+                warning_codes=["risk_reward_below_min"],
+            )
+        ],
+    )
+    validation = validate_decision_memo(memo, risk_request)
+    assert validation.accepted is True
+    assert validation.reason_codes == []
+
+
 def test_decision_memo_renders_risk_block_from_the_request_numbers():
     request = _synthesis_request()
 
