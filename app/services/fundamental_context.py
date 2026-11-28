@@ -8,7 +8,12 @@ from enum import Enum
 from typing import Callable, Optional, Sequence
 
 from app.db.models import DocumentChunk, FundamentalObservation, SourceType
-from app.db.repository import get_security, list_fundamental_observations, list_fundamentals
+from app.db.repository import (
+    get_security,
+    list_fundamental_observations,
+    list_fundamentals,
+    summarize_document_coverage,
+)
 from app.domain.fundamentals import (
     FUNDAMENTAL_METRIC_DEFINITIONS,
     DeterministicFundamentalAnalysis,
@@ -16,7 +21,7 @@ from app.domain.fundamentals import (
     analyze_fundamentals,
 )
 from app.rag.embedding import EmbeddingClient, build_configured_embedding_client
-from app.rag.retrieval import retrieve
+from app.rag.retrieval import retrieve_diverse
 from app.settings import get_settings
 from app.schemas.fundamentals import (
     EvidenceChunkInput,
@@ -159,6 +164,11 @@ def build_fundamental_analysis_request(
             snapshot_at=context_snapshot_at,
         ),
     )
+    stored_source_types = _stored_source_types(
+        normalized_ticker,
+        snapshot_at=context_snapshot_at,
+        engine=engine,
+    )
     coverage = _build_coverage(
         deterministic_result=deterministic_result,
         metric_series=metric_series,
@@ -167,6 +177,7 @@ def build_fundamental_analysis_request(
         metric_series_truncated=metric_series_truncated,
         evidence_truncated=evidence_truncated,
         snapshot_at=context_snapshot_at,
+        stored_source_types=stored_source_types,
     )
     request = FundamentalAnalysisRequest(
         run_id=run_id,
@@ -458,6 +469,7 @@ def _build_coverage(
     metric_series_truncated: bool,
     evidence_truncated: bool,
     snapshot_at: datetime,
+    stored_source_types: Sequence[str] = (),
 ) -> FundamentalContextCoverage:
     metrics_in_request = {series.metric_name for series in metric_series}
     required_metrics = list(FUNDAMENTAL_METRIC_DEFINITIONS)
@@ -471,6 +483,7 @@ def _build_coverage(
         default=None,
     )
     source_types_present = sorted({chunk.source_type for chunk in evidence_chunks})
+    available_source_types = set(source_types_present) | set(stored_source_types)
     selected_character_count = sum(len(chunk.text) for chunk in evidence_chunks)
 
     return FundamentalContextCoverage(
@@ -492,7 +505,7 @@ def _build_coverage(
         source_types_missing=[
             source_type
             for source_type in sorted(_expected_evidence_source_types())
-            if source_type not in source_types_present
+            if source_type not in available_source_types
         ],
         newest_evidence_published_at=newest_published_at,
         evidence_stale=_is_stale(newest_published_at, snapshot_at=snapshot_at),
@@ -549,7 +562,7 @@ def _default_retriever(
         source_types: Sequence[SourceType],
         top_k: int,
     ) -> list[DocumentChunk]:
-        return retrieve(
+        return retrieve_diverse(
             ticker=ticker,
             question=question,
             embedding_client=client,
@@ -560,6 +573,26 @@ def _default_retriever(
         )
 
     return run
+
+
+def _stored_source_types(
+    ticker: str,
+    *,
+    snapshot_at: datetime,
+    engine,
+) -> list[str]:
+    rows = summarize_document_coverage(
+        ticker,
+        engine=engine,
+        published_before=snapshot_at,
+    )
+    return sorted(
+        {
+            _enum_value(row["source_type"])
+            for row in rows
+            if row.get("source_type") is not None
+        }
+    )
 
 
 def _build_embedding_client() -> EmbeddingClient:

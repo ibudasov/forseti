@@ -208,6 +208,57 @@ def test_source_types_missing_includes_transcript_when_configured(db_engine, mon
     assert "sector_news" not in request.coverage.source_types_missing
 
 
+def test_source_types_missing_respects_stored_db_coverage_as_of_snapshot(db_engine):
+    with Session(db_engine) as session:
+        session.add(Security(ticker="COV1", name="Coverage One", exchange="NYSE", sector_tag="ai"))
+        session.add(
+            DocumentChunk(
+                ticker="COV1",
+                source_type=SourceType.company_news,
+                document_id="news-1",
+                source_url="https://example.com/news-1",
+                source_hash="cov1-news-1",
+                source_quality_tier=SourceQualityTier.secondary_reputable,
+                published_at=datetime(2026, 8, 15, tzinfo=timezone.utc),
+                chunk_index=0,
+                text="Stored company news before snapshot.",
+                embedding=[0.0] * 768,
+            )
+        )
+        session.add(
+            DocumentChunk(
+                ticker="COV1",
+                source_type=SourceType.earnings_release,
+                document_id="er-future",
+                source_url="https://example.com/er-future",
+                source_hash="cov1-er-future",
+                source_quality_tier=SourceQualityTier.primary_regulatory,
+                published_at=datetime(2026, 9, 20, tzinfo=timezone.utc),
+                chunk_index=0,
+                text="Future earnings release after snapshot.",
+                embedding=[0.0] * 768,
+            )
+        )
+        session.commit()
+
+    request = build_fundamental_analysis_request(
+        "COV1",
+        "run-stored-coverage",
+        as_of=date(2026, 9, 8),
+        engine=db_engine,
+        retriever=_fake_retriever([]),
+        snapshot_at=datetime(2026, 9, 8, 23, 59, 59, tzinfo=timezone.utc),
+    )
+
+    assert "company_news" not in request.coverage.source_types_missing
+    assert "earnings_release" in request.coverage.source_types_missing
+    assert request.coverage.source_types_missing == [
+        "earnings_release",
+        "filing_mda",
+        "filing_risk",
+    ]
+
+
 def _seed_security_with_fundamentals(db_engine) -> None:
     with Session(db_engine) as session:
         security = Security(ticker="CTX1", name="Context One", exchange="NASDAQ", sector_tag="ai")
