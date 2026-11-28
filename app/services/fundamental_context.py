@@ -588,9 +588,9 @@ def _stored_source_types(
     )
     return sorted(
         {
-            _enum_value(row["source_type"])
+            _enum_value(source_type)
             for row in rows
-            if row.get("source_type") is not None
+            if isinstance((source_type := row.get("source_type")), (Enum, str))
         }
     )
 
