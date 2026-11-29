@@ -19,11 +19,11 @@ run "workload_plan" {
   assert {
     condition = (
       length(google_secret_manager_secret_iam_member.grants) == 6 &&
-      length(google_cloud_run_v2_service_iam_member.grants) == 3 &&
+      length(google_cloud_run_v2_service_iam_member.grants) == 4 &&
       length(google_cloud_run_v2_job_iam_member.grants) == 3 &&
-      length(google_storage_bucket_iam_member.grants) == 3
+      length(google_storage_bucket_iam_member.grants) == 7
     )
-    error_message = "Secret accessors, private API invokers, job invokers/executors and artifacts bucket grants must match identities.json."
+    error_message = "Secret accessors, private API invokers, job invokers/executors and bucket grants must match identities.json."
   }
   assert {
     condition = toset([
@@ -48,8 +48,8 @@ run "workload_plan" {
       for grant in local.resource_grants :
       grant.member
       if grant.kind == "service" && grant.resource == "forseti-api" && grant.role == "run.invoker"
-    ]) == toset(["owner", "forseti-deployer", "forseti-verifier"])
-    error_message = "Only the owner, deployer and verifier may invoke the private API."
+    ]) == toset(["owner", "forseti-deployer", "forseti-verifier", "forseti-conversational-agent"])
+    error_message = "Only the owner, deployer, verifier and conversational agent may invoke the private API."
   }
   assert {
     condition = toset([
@@ -159,6 +159,60 @@ run "workload_plan" {
       length(google_sql_database_instance.forseti_pg.settings[0].ip_configuration[0].authorized_networks) == 0
     )
     error_message = "Cloud SQL must be the cheapest zonal tier, encrypted-only, with no authorized networks."
+  }
+  assert {
+    condition = (
+      google_storage_bucket.agent_engine_staging.name == "${var.project_id}-agent-engine-staging" &&
+      google_storage_bucket.agent_engine_staging.location == var.region &&
+      google_storage_bucket.agent_engine_staging.uniform_bucket_level_access &&
+      google_storage_bucket.agent_engine_staging.public_access_prevention == "enforced" &&
+      !google_storage_bucket.agent_engine_staging.force_destroy &&
+      google_storage_bucket.agent_engine_staging.versioning[0].enabled &&
+      google_storage_bucket.agent_engine_staging.soft_delete_policy[0].retention_duration_seconds == 604800 &&
+      length(google_storage_bucket.agent_engine_staging.lifecycle_rule) == 1 &&
+      one([for rule in google_storage_bucket.agent_engine_staging.lifecycle_rule : one(rule.condition).with_state]) == "ARCHIVED" &&
+      one([for rule in google_storage_bucket.agent_engine_staging.lifecycle_rule : one(rule.action).type]) == "Delete"
+    )
+    error_message = "The Agent Engine staging bucket must be private, regional, versioned and prune archived versions."
+  }
+  assert {
+    condition = (
+      toset([
+        for grant in local.resource_grants :
+        "${grant.member}/${grant.role}"
+        if grant.kind == "bucket" && grant.resource == "${var.project_id}-agent-engine-staging"
+        ]) == toset([
+        "forseti-deployer/storage.legacyBucketReader",
+        "forseti-deployer/storage.objectUser",
+        "forseti-conversational-agent/storage.objectViewer",
+        "forseti-verifier/storage.legacyBucketReader"
+      ]) &&
+      length([
+        for grant in local.resource_grants : grant
+        if grant.member == "forseti-conversational-agent" && (
+          grant.kind == "secret" ||
+          grant.kind == "job" ||
+          grant.resource == "${var.project_id}-artifacts"
+        )
+      ]) == 0 &&
+      local.identities.service_accounts["forseti-conversational-agent"].workflow == null &&
+      length([
+        for role in local.identities.service_accounts["forseti-conversational-agent"].project_roles : role
+        if startswith(role, "cloudsql.") || startswith(role, "secretmanager.") || startswith(role, "storage.")
+      ]) == 0
+    )
+    error_message = "Staging bucket grants must follow least privilege and forseti-conversational-agent must have zero secret, job, Cloud SQL or raw artifacts grants."
+  }
+  assert {
+    condition = (
+      google_logging_metric.agent_engine_error_count.metric_descriptor[0].metric_kind == "DELTA" &&
+      google_logging_metric.agent_engine_error_count.metric_descriptor[0].value_type == "INT64" &&
+      google_monitoring_alert_policy.agent_engine_errors.enabled &&
+      length(google_monitoring_alert_policy.agent_engine_errors.notification_channels) == 1 &&
+      google_monitoring_alert_policy.agent_engine_5xx.enabled &&
+      length(google_monitoring_alert_policy.agent_engine_5xx.notification_channels) == 1
+    )
+    error_message = "Agent Engine error and 5xx alerts must be enabled and routed to the owner notification channel."
   }
 }
 
