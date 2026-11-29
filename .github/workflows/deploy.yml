@@ -159,6 +159,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      service_url: ${{ steps.source.outputs.service_url }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -344,3 +346,87 @@ jobs:
         run: |
           set -euo pipefail
           echo "Deployed revision: \`$REVISION\`" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-conversational-agent:
+    name: Deploy conversational agent
+    needs: [deployment-gate, deploy]
+    if: needs.deployment-gate.outputs.should_deploy == 'true'
+    runs-on: ubuntu-latest
+    environment: gcp-dev
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.deployment-gate.outputs.source_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v3
+
+      - name: Verify staging bucket and deployment inputs
+        id: agent_inputs
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_REGION }}
+          FORSETI_API_BASE_URL: ${{ needs.deploy.outputs.service_url }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GCP_PROJECT_ID" ] || [ -z "$GCP_REGION" ] || [ -z "$FORSETI_API_BASE_URL" ]; then
+            echo "::error::Missing GCP_PROJECT_ID, GCP_REGION, or forseti-api service URL."
+            exit 1
+          fi
+          staging_bucket="gs://${GCP_PROJECT_ID}-agent-engine-staging"
+          if ! gcloud storage buckets describe "$staging_bucket" --project "$GCP_PROJECT_ID" >/dev/null; then
+            echo "::error::Agent Engine staging bucket $staging_bucket does not exist; apply the approved gcp-infra plan before deploying."
+            exit 1
+          fi
+          service_account="forseti-conversational-agent@${GCP_PROJECT_ID}.iam.gserviceaccount.com"
+          {
+            echo "staging_bucket=$staging_bucket"
+            echo "service_account=$service_account"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install conversational agent deployment dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install -r conversational_agent/requirements.txt "google-cloud-aiplatform[agent_engines]==2.10.0"
+
+      - name: Deploy conversational agent to Agent Engine
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_REGION }}
+          STAGING_BUCKET: ${{ steps.agent_inputs.outputs.staging_bucket }}
+          FORSETI_API_BASE_URL: ${{ needs.deploy.outputs.service_url }}
+          CONVERSATIONAL_AGENT_SA: ${{ steps.agent_inputs.outputs.service_account }}
+        run: |
+          set -euo pipefail
+          python -m scripts.deploy_conversational_agent \
+            --project "$GCP_PROJECT_ID" \
+            --location "$GCP_REGION" \
+            --staging-bucket "$STAGING_BUCKET" \
+            --forseti-api-base-url "$FORSETI_API_BASE_URL" \
+            --service-account "$CONVERSATIONAL_AGENT_SA" \
+            --auth-mode gcp_id_token \
+            --model gemini-2.5-flash \
+            --json > "$RUNNER_TEMP/agent-engine-deploy.json"
+
+      - name: Record deployed conversational agent
+        if: success()
+        run: |
+          set -euo pipefail
+          resource_name="$(jq -r '.resource_name // empty' "$RUNNER_TEMP/agent-engine-deploy.json")"
+          display_name="$(jq -r '.display_name // empty' "$RUNNER_TEMP/agent-engine-deploy.json")"
+          action="$(jq -r '.action // empty' "$RUNNER_TEMP/agent-engine-deploy.json")"
+          echo "Conversational agent ($action): \`${resource_name:-$display_name}\`" >> "$GITHUB_STEP_SUMMARY"
