@@ -8,11 +8,13 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
 from agents.orchestration.workflow import GoogleWorkflowError
+from app.db.repository import list_active_securities
 from app.db.session import dispose_engines, get_engine
-from app.schemas.analyze import AnalyzeRequest, AnalyzeResponse, EvidenceBlock
+from app.schemas.analyze import AnalysisTrace, AnalyzeRequest, AnalyzeResponse, EvidenceBlock
 from app.schemas.screening import ScreeningResponse
 from app.schemas.diagnostics import UniverseDiagnosticsResponse
 from app.schemas.ticker import TickerProfileResponse
+from app.schemas.universe import UniverseItem, UniverseResponse
 from app.services.analyzer import validate_and_normalize_ticker
 from app.services.pipeline import (
     PipelineOverrideNotAllowedError,
@@ -28,6 +30,7 @@ from app.settings import get_settings, validate_runtime_settings
 from app.observability.events import log_analysis_completed
 from app.observability.logging import configure_logging
 from app.observability.tracing import (
+    SessionContextMiddleware,
     analysis_span,
     configure_tracing,
     shutdown_tracing,
@@ -50,6 +53,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Forseti API", lifespan=lifespan)
+# Register SessionContextMiddleware BEFORE configure_tracing(app) so OpenTelemetryMiddleware wraps outside it.
+app.add_middleware(SessionContextMiddleware)
 configure_tracing(app)
 
 
@@ -119,7 +124,15 @@ def validated_symbol(symbol: str = Path(...)) -> str:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@app.post("/analyze", response_model=AnalyzeResponse)
+@app.post(
+    "/analyze",
+    response_model=AnalyzeResponse,
+    operation_id="analyze_ticker",
+    description=(
+        "Analyze a ticker symbol using Forseti's rules and optional agentic pipeline, "
+        "returning decision, risk levels, confidence, reasons, and warnings."
+    ),
+)
 def analyze(
     request: AnalyzeRequest,
     include_trace: bool = Query(default=False),
@@ -175,9 +188,34 @@ def analyze(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@app.get("/screening", response_model=ScreeningResponse)
+@app.get(
+    "/screening",
+    response_model=ScreeningResponse,
+    operation_id="run_screening",
+    description="Screen all active universe securities and return ranked trade, watchlist, and no_trade summaries.",
+)
 def read_screening(verbose: bool = Query(default=False), engine=Depends(get_analysis_engine)):
     return run_screening(engine=engine, verbose=verbose)
+
+
+@app.get(
+    "/universe",
+    response_model=UniverseResponse,
+    operation_id="list_universe",
+    description="List active supported universe tickers with names, exchanges, and sector tags ordered by ticker.",
+)
+def list_universe(engine=Depends(get_analysis_engine)) -> UniverseResponse:
+    securities = list_active_securities(engine=engine)
+    items = [
+        UniverseItem(
+            ticker=security.ticker,
+            name=security.name,
+            exchange=security.exchange,
+            sector_tag=security.sector_tag,
+        )
+        for security in securities
+    ]
+    return UniverseResponse(universe_size=len(items), items=items)
 
 
 @app.get("/diagnostics/universe", response_model=UniverseDiagnosticsResponse)
@@ -185,7 +223,12 @@ def read_universe_diagnostics(engine=Depends(get_analysis_engine)):
     return build_universe_diagnostics(engine=engine)
 
 
-@app.get("/runs/{run_id}")
+@app.get(
+    "/runs/{run_id}",
+    response_model=AnalysisTrace,
+    operation_id="get_run",
+    description="Retrieve the persisted execution trace, agent step outputs, token usage, and cost breakdown for a run ID.",
+)
 def read_run(run_id: str, engine=Depends(get_analysis_engine)):
     from agents.orchestration.workflow import load_trace
 
@@ -195,7 +238,15 @@ def read_run(run_id: str, engine=Depends(get_analysis_engine)):
     return trace
 
 
-@app.get("/ticker/{symbol}/evidence", response_model=EvidenceBlock)
+@app.get(
+    "/ticker/{symbol}/evidence",
+    response_model=EvidenceBlock,
+    operation_id="get_ticker_evidence",
+    description=(
+        "Retrieve RAG-synthesized bullish drivers, bearish risks, catalysts, "
+        "news alignment, and red flags for a ticker."
+    ),
+)
 def ticker_evidence(symbol: str = Depends(validated_symbol), engine=Depends(get_analysis_engine)):
     """Return evidence-backed analysis for *symbol* from the RAG layer."""
     from app.rag.evidence import build_evidence
@@ -213,7 +264,15 @@ def ticker_evidence(symbol: str = Depends(validated_symbol), engine=Depends(get_
     )
 
 
-@app.get("/ticker/{symbol}", response_model=TickerProfileResponse)
+@app.get(
+    "/ticker/{symbol}",
+    response_model=TickerProfileResponse,
+    operation_id="get_ticker",
+    description=(
+        "Fetch stored market profile, latest price bar, data freshness, "
+        "technicals, fundamentals, and next earnings date for a ticker."
+    ),
+)
 def read_ticker_profile(symbol: str = Depends(validated_symbol), engine=Depends(get_analysis_engine)):
     profile = build_ticker_profile(symbol, engine=engine)
     if profile is None:
