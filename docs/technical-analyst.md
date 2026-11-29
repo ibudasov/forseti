@@ -116,22 +116,27 @@ for the rest of the workflow once `TECHNICAL_AGENT_MODE != off` (TA-5):
   [`docs/critic-guardrail.md`](critic-guardrail.md)). The Critic's citation
   checks and `app/trust/memo_checks.py::resolve_technical_citations` treat
   the response's `metric_id`s as known references.
-- **Decision Synthesizer and the ADK trace.** The narrative `technical_analyst`
-  `LlmAgent` is replaced by the deterministic
-  `agents/orchestration/typed_view_agent.py::TypedTechnicalViewAgent`, which
-  makes **no model or tool call**. It writes a compact JSON rendering of the
-  assessment (status, signals, states, findings with `metric_ids`,
-  `proposed_score_adjustment`, and `summary`) to the `technical_view` session
-  state key the Decision Synthesizer and Critic prompts already interpolate,
-  and emits exactly one event so the trace and `observed_agents` still record
-  a `technical_analyst` step with zero tokens (`output.source ==
-  "typed_assessment"`; see [`docs/agent-trace.md`](agent-trace.md)).
-  `SPECIALIST_ORDER` is unchanged.
-- **`off` mode.** When `TECHNICAL_AGENT_MODE` is `off`, none of the above
-  applies: `build_specialist_agents` keeps the original narrative `LlmAgent`
-  for `technical_analyst`, and the Critic's technical view stays the absent
-  placeholder (`status="absent"`), exactly as before TA-5.
+- **Decision Synthesizer and the ADK trace.** `BlackboardTechnicalAgent`
+  (`agents/orchestration/blackboard.py`) runs `TechnicalAnalyst().assess(...)`
+  once inside the unified ADK blackboard spine (concurrently inside
+  `specialist_fan_out` when `FUNDAMENTAL_AGENT_MODE != "off"`, or sequentially
+  otherwise) without making a duplicate model call. It writes
+  `technical_request`, `technical_assessment`, and the compact JSON rendering
+  from `agents/orchestration/typed_view_agent.py::render_technical_view`
+  (status, signals, states, findings with `metric_ids`,
+  `proposed_score_adjustment`, and `summary`) to the `technical_view`
+  `session.state` key consumed by the Decision Synthesizer and Critic, emitting
+  one ADK event with zero redundant tokens (`output.source == "typed_assessment"`;
+  see [`docs/agent-trace.md`](agent-trace.md)). `BlackboardPolicyFoldAgent`
+  (`specialist_policy_fold`) folds `apply_technical_policy` sequentially
+  (`Rules -> Fundamental -> Technical`). `SPECIALIST_ORDER` is unchanged.
+- **`off` mode.** When `TECHNICAL_AGENT_MODE` is `off`, `BlackboardTechnicalAgent`
+  executes with `0` LLM calls and `0` tokens, writes `NEUTRAL_TECHNICAL_VIEW`
+  (`status = "absent"`) to `session.state["technical_view"]`, and records a
+  `completed` trace step with `token_usage = {}` (there is no legacy narrative
+  `LlmAgent`); the Critic's technical view stays the absent placeholder
+  (`status = "absent"`).
 
-This removes the "two technical LLM calls per run" risk that existed between
-TA-4 (the typed service) and the pre-TA-5 narrative ADK step — see the ADR
-007 addendum.
+This guarantees at most one technical LLM call per run (`shadow`/`enforced`) and
+zero LLM calls in `off` mode — see
+[ADR 007](adr/007-technical-analyst-authority-is-downgrade-only.md).

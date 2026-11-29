@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import socket
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -10,7 +11,6 @@ from sqlmodel import Session
 
 import agents.orchestration.workflow as workflow_module
 from agents.config import load_agent_config
-from agents.orchestration.registry import AgentRegistry
 from agents.orchestration.workflow import AgenticAnalysisWorkflow
 from app.db.models import EarningsEvent, Fundamental, MacroDaily, PriceBar, Security, TechnicalFeature
 from app.db.repository import (
@@ -32,6 +32,7 @@ from app.schemas.fundamentals import (
     MetricSeriesPoint,
 )
 from app.services.critic import Critic, ModelOutput as CriticModelOutput, RetryableModelError as CriticRetryableError
+from app.services.decision_synthesizer import DecisionSynthesizer, ModelOutput as SynthModelOutput
 from app.services.fundamental_analyst import (
     FundamentalAnalyst,
     ModelOutput as FundamentalModelOutput,
@@ -137,15 +138,67 @@ def _event(
     )
 
 
+class _ScriptedSynthModel:
+    def __init__(self, payload: dict | None = None):
+        self.payload = payload
+        self.model_name = "offline-synth"
+
+    def generate(self, prompt: str) -> SynthModelOutput:
+        request = json.loads(prompt.split("DecisionSynthesisRequest:\n", 1)[1])
+        body = dict(
+            self.payload
+            or {
+                "proposed_decision": request["baseline_decision"],
+                "confidence": request["baseline_confidence"],
+                "thesis": "Offline synthesis.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            }
+        )
+        return SynthModelOutput(
+            text=json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "run_id": request["run_id"],
+                    "context_hash": request["context_hash"],
+                    **body,
+                }
+            ),
+            token_usage={},
+        )
+
+
+def _poison_network(monkeypatch) -> None:
+    def _reject(*_args, **_kwargs):
+        raise AssertionError("Live network calls are forbidden.")
+
+    monkeypatch.setattr(socket.socket, "connect", _reject)
+    monkeypatch.setattr(socket.socket, "connect_ex", _reject)
+
+
 def _workflow(
     monkeypatch,
     *,
-    events=(),
+    events=None,
     deterministic_response: AnalyzeResponse | None = None,
     engine=None,
-    with_retriever: bool = False,
     embedding_client=None,
+    fundamental_mode: str = "off",
+    technical_mode: str = "off",
+    critic_mode: str = "off",
+    synth_payload: dict | None = None,
 ):
+    _poison_network(monkeypatch)
+    settings = Settings(
+        _env_file=None,
+        PIPELINE_MODE="agentic",
+        FUNDAMENTAL_AGENT_MODE=fundamental_mode,
+        TECHNICAL_AGENT_MODE=technical_mode,
+        CRITIC_MODE=critic_mode,
+        AGENT_MAX_RETRIES=0,
+    )
+    monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
     monkeypatch.setattr(workflow_module, "resolve_ticker", lambda ticker_reference: _Resolved())
     if deterministic_response is not None:
         monkeypatch.setattr(
@@ -153,36 +206,25 @@ def _workflow(
             "analyze_request",
             lambda request, engine=None: deterministic_response.model_copy(deep=True),
         )
-    monkeypatch.setattr(
-        workflow_module,
-        "build_agent_registry",
-        lambda **kwargs: AgentRegistry(
-            tools={"retriever": object()} if with_retriever else {},
-            specialists={},
-            root_agent=None,
-        ),
-    )
     monkeypatch.setattr(workflow_module, "build_critique_request", lambda *args, **kwargs: _critique_request(kwargs["draft"]))
     monkeypatch.setattr(workflow_module, "evaluate_deterministic_objections", lambda **kwargs: [])
     if engine is None:
         monkeypatch.setattr(workflow_module.AgenticAnalysisWorkflow, "_persist_trace", lambda self, trace: None)
 
-    def _runner(registry, ticker):
-        del registry, ticker
-        return iter(events)
-
-    return AgenticAnalysisWorkflow(
-        load_agent_config(Settings(_env_file=None)),
-        engine=engine,
-        runner_factory=_runner,
-        llm_io_recorder=_NoopRecorder(),
-        embedding_client=embedding_client,
+    runner_factory = (
+        (lambda registry, ticker: iter(events))
+        if events is not None
+        else None
     )
 
-
-def _enable_modes(monkeypatch, *, fundamental_mode: str = "off", critic_mode: str = "off") -> None:
-    monkeypatch.setattr(workflow_module, "_fundamental_agent_mode", lambda: fundamental_mode)
-    monkeypatch.setattr(workflow_module, "_critic_mode", lambda: critic_mode)
+    return AgenticAnalysisWorkflow(
+        load_agent_config(settings),
+        engine=engine,
+        runner_factory=runner_factory,
+        llm_io_recorder=_NoopRecorder(),
+        embedding_client=embedding_client,
+        decision_synthesizer=DecisionSynthesizer(_ScriptedSynthModel(synth_payload), max_retries=0),
+    )
 
 
 def _assert_safe_result(
@@ -371,7 +413,6 @@ def _critic_response_json(request: CritiqueRequest) -> str:
 
 
 def test_fundamental_timeout_falls_back_to_deterministic(monkeypatch):
-    _enable_modes(monkeypatch, fundamental_mode="enforced")
     baseline = _deterministic_trade_response()
     request = _fundamental_request()
     monkeypatch.setattr(workflow_module, "build_fundamental_analysis_request", lambda *args, **kwargs: request)
@@ -384,7 +425,11 @@ def test_fundamental_timeout_falls_back_to_deterministic(monkeypatch):
         ),
     )
 
-    response = _workflow(monkeypatch, deterministic_response=baseline).analyze("NVDA")
+    response = _workflow(
+        monkeypatch,
+        deterministic_response=baseline,
+        fundamental_mode="enforced",
+    ).analyze("NVDA")
 
     _assert_safe_result(baseline, response, expected_record="fundamental_analyst")
     assert "provider_error:timeout" in response.fundamental_agent_effect.reason_codes
@@ -427,7 +472,6 @@ def test_fundamental_timeout_falls_back_to_deterministic(monkeypatch):
     ],
 )
 def test_fundamental_invalid_payloads_are_neutral(monkeypatch, payload: str, expected_reason: str):
-    _enable_modes(monkeypatch, fundamental_mode="enforced")
     baseline = _deterministic_trade_response()
     request = _fundamental_request()
     monkeypatch.setattr(workflow_module, "build_fundamental_analysis_request", lambda *args, **kwargs: request)
@@ -437,7 +481,11 @@ def test_fundamental_invalid_payloads_are_neutral(monkeypatch, payload: str, exp
         lambda: FundamentalAnalyst(model_port=_FundamentalSequenceModel([payload]), max_retries=0),
     )
 
-    response = _workflow(monkeypatch, deterministic_response=baseline).analyze("NVDA")
+    response = _workflow(
+        monkeypatch,
+        deterministic_response=baseline,
+        fundamental_mode="enforced",
+    ).analyze("NVDA")
 
     _assert_safe_result(baseline, response, expected_record="fundamental_analyst")
     assert expected_reason in response.fundamental_agent_effect.reason_codes
@@ -445,7 +493,6 @@ def test_fundamental_invalid_payloads_are_neutral(monkeypatch, payload: str, exp
 
 
 def test_technical_exception_is_warned_and_degraded(monkeypatch):
-    _enable_modes(monkeypatch)
     baseline = _deterministic_trade_response()
     response = _workflow(
         monkeypatch,
@@ -455,7 +502,8 @@ def test_technical_exception_is_warned_and_degraded(monkeypatch):
                 "technical_analyst",
                 error_code="TOOL_ERROR",
                 error_message="Technical analyst crashed.",
-            )
+            ),
+            _event("specialist_policy_fold"),
         ],
     ).analyze("NVDA")
 
@@ -465,12 +513,11 @@ def test_technical_exception_is_warned_and_degraded(monkeypatch):
 
 
 def test_technical_empty_output_keeps_safe_baseline(monkeypatch):
-    _enable_modes(monkeypatch)
     baseline = _deterministic_trade_response()
     response = _workflow(
         monkeypatch,
         deterministic_response=baseline,
-        events=[_event("technical_analyst", text="")],
+        events=[_event("technical_analyst", text=""), _event("specialist_policy_fold")],
     ).analyze("NVDA")
 
     _assert_safe_result(baseline, response, expected_record="technical_analyst")
@@ -480,17 +527,17 @@ def test_technical_empty_output_keeps_safe_baseline(monkeypatch):
 
 
 def test_decision_synthesizer_exception_is_safe(monkeypatch):
-    _enable_modes(monkeypatch)
     baseline = _deterministic_trade_response()
     response = _workflow(
         monkeypatch,
         deterministic_response=baseline,
         events=[
+            _event("specialist_policy_fold"),
             _event(
                 "decision_synthesizer",
                 error_code="MODEL_ERROR",
                 error_message="Decision synthesizer failed.",
-            )
+            ),
         ],
     ).analyze("NVDA")
 
@@ -500,22 +547,28 @@ def test_decision_synthesizer_exception_is_safe(monkeypatch):
 
 
 def test_decision_synthesizer_tampered_numbers_are_rejected(monkeypatch):
-    _enable_modes(monkeypatch)
     baseline = _deterministic_trade_response()
     response = _workflow(
         monkeypatch,
         deterministic_response=baseline,
-        events=[
-            _event(
-                "decision_synthesizer",
-                text='{"decision":"trade","confidence":0.9,"reasons":["upgrade"],"stop_loss":1.0}',
-            )
-        ],
+        synth_payload={
+            "proposed_decision": "trade",
+            "confidence": 0.82,
+            "thesis": "Tampered risk numbers.",
+            "key_reasons": [],
+            "key_risks": [],
+            "what_would_change": [],
+            "stop_loss": 1.0,
+        },
     ).analyze("NVDA")
 
     _assert_safe_result(baseline, response, expected_record="decision_synthesizer")
-    assert any(warning.startswith("guardrail_rejected: agent_output_changed_risk_value") for warning in response.warnings)
-    assert _trace_step(response, "decision_synthesizer").status == "degraded"
+    step = _trace_step(response, "decision_synthesizer")
+    assert step.status == "degraded"
+    assert step.output["reason"] == "synthesis_fallback"
+    assert "forbidden_response_field:stop_loss" in step.output["detail"]
+    assert response.trace.synthesizer_effect is not None
+    assert response.trace.synthesizer_effect.fallback_used is True
 
 
 @pytest.mark.parametrize(
@@ -526,7 +579,6 @@ def test_decision_synthesizer_tampered_numbers_are_rejected(monkeypatch):
     ],
 )
 def test_critic_failures_preserve_baseline(monkeypatch, model_output, expected_reason: str):
-    _enable_modes(monkeypatch, critic_mode="enforced")
     baseline = _deterministic_trade_response()
     monkeypatch.setattr(
         workflow_module.AgenticAnalysisWorkflow,
@@ -539,13 +591,7 @@ def test_critic_failures_preserve_baseline(monkeypatch, model_output, expected_r
     response = _workflow(
         monkeypatch,
         deterministic_response=baseline,
-        events=[
-            _event(
-                "decision_synthesizer",
-                text='{"decision":"trade","confidence":0.8,"reasons":["baseline"]}',
-            ),
-            _event("critic_guardrail", text="review"),
-        ],
+        critic_mode="enforced",
     ).analyze("NVDA")
 
     _assert_safe_result(baseline, response, expected_record="critic_guardrail")
@@ -554,7 +600,6 @@ def test_critic_failures_preserve_baseline(monkeypatch, model_output, expected_r
 
 
 def test_retriever_unavailable_records_skip_warning(monkeypatch):
-    _enable_modes(monkeypatch)
     baseline = _deterministic_trade_response()
     response = _workflow(monkeypatch, deterministic_response=baseline).analyze("NVDA")
 
@@ -566,7 +611,6 @@ def test_retriever_unavailable_records_skip_warning(monkeypatch):
 
 
 def test_zero_retrieval_chunks_downgrade_to_neutral_fundamental_effect(monkeypatch):
-    _enable_modes(monkeypatch, fundamental_mode="enforced")
     baseline = _deterministic_trade_response()
     empty_request = _fundamental_request(evidence_chunks=[])
     monkeypatch.setattr(workflow_module, "build_fundamental_analysis_request", lambda *args, **kwargs: empty_request)
@@ -574,8 +618,8 @@ def test_zero_retrieval_chunks_downgrade_to_neutral_fundamental_effect(monkeypat
     response = _workflow(
         monkeypatch,
         deterministic_response=baseline,
-        with_retriever=True,
-        embedding_client=object(),
+        fundamental_mode="enforced",
+        embedding_client=SimpleNamespace(embed_texts=lambda texts: [[0.0] for _ in texts]),
     ).analyze("NVDA")
 
     _assert_safe_result(baseline, response, expected_record="fundamental_analyst")
@@ -585,7 +629,6 @@ def test_zero_retrieval_chunks_downgrade_to_neutral_fundamental_effect(monkeypat
 
 
 def test_agentic_mode_stale_price_data_cannot_be_upgraded_to_trade(monkeypatch, db_engine):
-    _enable_modes(monkeypatch)
     as_of_date = date(2026, 1, 20)
     _seed_trade_candidate(
         db_engine,
@@ -597,14 +640,15 @@ def test_agentic_mode_stale_price_data_cannot_be_upgraded_to_trade(monkeypatch, 
     response = _workflow(
         monkeypatch,
         engine=db_engine,
-        with_retriever=True,
-        embedding_client=object(),
-        events=[
-            _event(
-                "decision_synthesizer",
-                text='{"decision":"trade","confidence":0.99,"reasons":["upgrade attempt"]}',
-            )
-        ],
+        embedding_client=SimpleNamespace(embed_texts=lambda texts: [[0.0] for _ in texts]),
+        synth_payload={
+            "proposed_decision": "trade",
+            "confidence": 0.99,
+            "thesis": "Upgrade attempt.",
+            "key_reasons": [],
+            "key_risks": [],
+            "what_would_change": [],
+        },
     ).analyze("NVDA", request=AnalyzeRequest(ticker="NVDA", as_of_date=as_of_date))
 
     assert response.decision == "watchlist"
@@ -614,20 +658,20 @@ def test_agentic_mode_stale_price_data_cannot_be_upgraded_to_trade(monkeypatch, 
 
 
 def test_agentic_mode_missing_price_data_never_yields_trade(monkeypatch, db_engine):
-    _enable_modes(monkeypatch)
     as_of_date = date(2026, 1, 20)
     _seed_security(db_engine, "NVDA")
     response = _workflow(
         monkeypatch,
         engine=db_engine,
-        with_retriever=True,
-        embedding_client=object(),
-        events=[
-            _event(
-                "decision_synthesizer",
-                text='{"decision":"trade","confidence":0.99,"reasons":["upgrade attempt"]}',
-            )
-        ],
+        embedding_client=SimpleNamespace(embed_texts=lambda texts: [[0.0] for _ in texts]),
+        synth_payload={
+            "proposed_decision": "trade",
+            "confidence": 0.99,
+            "thesis": "Upgrade attempt.",
+            "key_reasons": [],
+            "key_risks": [],
+            "what_would_change": [],
+        },
     ).analyze("NVDA", request=AnalyzeRequest(ticker="NVDA", as_of_date=as_of_date))
 
     assert response.decision == "no_trade"
@@ -637,7 +681,6 @@ def test_agentic_mode_missing_price_data_never_yields_trade(monkeypatch, db_engi
 
 
 def test_agentic_mode_missing_fundamentals_stays_below_trade(monkeypatch, db_engine):
-    _enable_modes(monkeypatch)
     as_of_date = date(2026, 1, 20)
     _seed_trade_candidate(
         db_engine,
@@ -649,14 +692,15 @@ def test_agentic_mode_missing_fundamentals_stays_below_trade(monkeypatch, db_eng
     response = _workflow(
         monkeypatch,
         engine=db_engine,
-        with_retriever=True,
-        embedding_client=object(),
-        events=[
-            _event(
-                "decision_synthesizer",
-                text='{"decision":"trade","confidence":0.99,"reasons":["upgrade attempt"]}',
-            )
-        ],
+        embedding_client=SimpleNamespace(embed_texts=lambda texts: [[0.0] for _ in texts]),
+        synth_payload={
+            "proposed_decision": "trade",
+            "confidence": 0.99,
+            "thesis": "Upgrade attempt.",
+            "key_reasons": [],
+            "key_risks": [],
+            "what_would_change": [],
+        },
     ).analyze("NVDA", request=AnalyzeRequest(ticker="NVDA", as_of_date=as_of_date))
 
     assert response.decision == "watchlist"

@@ -10,12 +10,13 @@ Agent behavior is tested in five layers:
 | Golden cases | Regressions against recorded, representative runs |
 | Live evaluation | Model quality and behavior against changing services |
 
-Trajectory tests stay offline by replacing the ADK runner with a script:
+Trajectory tests stay offline by replacing the ADK runner with a script against
+the unified blackboard spine (`tests/agents/test_trajectories.py`):
 
 ```python
 script = [
-    Turn("trade_analyst_supervisor", ("structured_data_collector",)),
-    Turn("decision_synthesizer", ("calculate_risk",)),
+    Turn("specialist_policy_fold"),
+    Turn("decision_synthesizer"),
     Turn("critic_guardrail"),
 ]
 workflow = AgenticAnalysisWorkflow(
@@ -24,11 +25,7 @@ workflow = AgenticAnalysisWorkflow(
     runner_factory=scripted_runner(script),
 )
 response = workflow.analyze("NVDA")
-assert_steps(response.trace, [
-    ("trade_analyst_supervisor", "completed"),
-    ("decision_synthesizer", "completed"),
-    ("critic_guardrail", "completed"),
-])
+assert_step_order(response.trace, ["decision_synthesizer", "critic_guardrail"])
 ```
 
 Assert trajectory and deterministic numbers, not model prose. The scripted runner

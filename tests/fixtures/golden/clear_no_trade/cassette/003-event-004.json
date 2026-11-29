@@ -1,9 +1,130 @@
 {
-  "author": "critic_guardrail",
-  "text": "The deterministic no_trade outcome is supported by the weak checklist score.",
+  "author": "decision_synthesizer",
+  "text": "Decision: no_trade (confidence 0.36)\n\nGolden fixture synthesis for NOTRD.\n\nDeterministic risk: no trade levels available.",
   "function_calls": [],
   "function_responses": [],
-  "usage_metadata": {"prompt_token_count": 7, "candidates_token_count": 7, "total_token_count": 14},
+  "usage_metadata": {},
   "error_code": null,
-  "error_message": null
+  "error_message": null,
+  "actions": {
+    "state_delta": {
+      "analysis_response": {
+        "confidence": 0.36,
+        "created_at": "2026-03-01T12:00:00",
+        "decision": "no_trade",
+        "diagnosis": {
+          "checklist_max": 11,
+          "checklist_score": 4,
+          "debug_reason": "checklist/score_below_watchlist: score 4/11, missing: none",
+          "detail": "score 4/11, missing: none",
+          "missing_data": [],
+          "rule_id": "score_below_watchlist",
+          "stage": "checklist"
+        },
+        "engine_version": "v1.rules.0",
+        "entry_range": null,
+        "evidence": null,
+        "fundamental_agent_effect": null,
+        "memo": {
+          "key_reasons": [],
+          "key_risks": [],
+          "risk_block": "Deterministic risk: no trade levels available.",
+          "thesis": "Golden fixture synthesis for NOTRD.",
+          "what_would_change": []
+        },
+        "position_size_eur": null,
+        "reasons": [
+          "revenue_growth: revenue_growth: 0.20 > 0.15 min",
+          "fcf: fcf: 5000000.00 > 0"
+        ],
+        "risk_reward": null,
+        "stop_loss": null,
+        "take_profit": null,
+        "technical_agent_effect": null,
+        "ticker": "NOTRD",
+        "time_stop_at": null,
+        "trace": null,
+        "trace_id": "golden-clear_no_trade",
+        "warnings": []
+      },
+      "decision_memo_result": {
+        "latency_ms": 0.0,
+        "model_name": "golden-cassette",
+        "prompt_version": "decision-synthesizer.v1",
+        "raw_output": "{\"schema_version\":\"1.0\",\"run_id\":\"golden-clear_no_trade\",\"context_hash\":\"1c2d0ca39bb4f4df36841c002bc47384558440c98b1b723be43309d6132c63cf\",\"proposed_decision\":\"no_trade\",\"confidence\":0.36,\"thesis\":\"Golden fixture synthesis for NOTRD.\",\"key_reasons\":[],\"key_risks\":[],\"what_would_change\":[]}",
+        "rendered_memo": "Decision: no_trade (confidence 0.36)\n\nGolden fixture synthesis for NOTRD.\n\nDeterministic risk: no trade levels available.",
+        "response": {
+          "confidence": 0.36,
+          "context_hash": "1c2d0ca39bb4f4df36841c002bc47384558440c98b1b723be43309d6132c63cf",
+          "key_reasons": [],
+          "key_risks": [],
+          "proposed_decision": "no_trade",
+          "run_id": "golden-clear_no_trade",
+          "schema_version": "1.0",
+          "thesis": "Golden fixture synthesis for NOTRD.",
+          "what_would_change": []
+        },
+        "token_usage": {},
+        "used_fallback": false,
+        "validation": {
+          "accepted": true,
+          "reason_codes": []
+        }
+      },
+      "decision_synthesis_request": {
+        "allowed_decisions": [
+          "no_trade"
+        ],
+        "analyst_views": [],
+        "as_of_date": "2026-03-01",
+        "baseline_confidence": 0.36,
+        "baseline_decision": "no_trade",
+        "context_hash": "1c2d0ca39bb4f4df36841c002bc47384558440c98b1b723be43309d6132c63cf",
+        "critic_findings": [],
+        "critic_objections": [],
+        "cross_domain_tension": null,
+        "diagnosis": {
+          "checklist_max": 11,
+          "checklist_score": 4,
+          "debug_reason": "checklist/score_below_watchlist: score 4/11, missing: none",
+          "detail": "score 4/11, missing: none",
+          "missing_data": [],
+          "rule_id": "score_below_watchlist",
+          "stage": "checklist"
+        },
+        "entry_range": null,
+        "known_chunk_ids": [],
+        "known_metric_ids": [],
+        "known_warning_codes": [],
+        "max_confidence": 0.36,
+        "position_size_eur": null,
+        "reasons": [
+          "revenue_growth: revenue_growth: 0.20 > 0.15 min",
+          "fcf: fcf: 5000000.00 > 0"
+        ],
+        "revision_objection_ids": [],
+        "revision_targets": [],
+        "risk_reward": null,
+        "run_id": "golden-clear_no_trade",
+        "schema_version": "1.0",
+        "snapshot_at": "2026-03-01T23:59:59.999999Z",
+        "stop_loss": null,
+        "supplemental_evidence_chunks": [],
+        "take_profit": null,
+        "ticker": "NOTRD",
+        "time_stop_at": null,
+        "warnings": []
+      },
+      "draft_recommendation": "Decision: no_trade (confidence 0.36)\n\nGolden fixture synthesis for NOTRD.\n\nDeterministic risk: no trade levels available.",
+      "synthesizer_effect": {
+        "contract": "typed",
+        "fallback_used": false,
+        "final_decision": "no_trade",
+        "memo_hash": "a935a653a977fcc906c956a89b2e3781728cc01dfebe834247a361c4f084eeec",
+        "prompt_version": "decision-synthesizer.v1",
+        "proposed_decision": "no_trade",
+        "validation_failures": []
+      }
+    }
+  }
 }

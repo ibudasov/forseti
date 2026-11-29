@@ -9,8 +9,9 @@
   model layer.
 - Bad memo: enable `DEBUG_LLM_IO` and read the resolved prompts and raw ADK
   events for that `run_id`.
-- Tool-not-found errors: check the registry tool list and the
-  `transfer_to_agent` instructions before changing prompts.
+- Tool-not-found errors: check the deterministic tool registry
+  (`build_deterministic_tools`) and blackboard node wiring before changing
+  prompts.
 
 ## Per-request pipeline override
 
@@ -61,8 +62,12 @@ Each directory contains:
 
 - `000-run-config.json`: ticker, model, temperature, timeout, retries,
   pipeline mode, optional git SHA, and start time.
-- `001-agent-prompts.json`: the resolved instruction text for each agent,
-  including `HARD_RULES_TEXT`, tool names, and sub-agent names.
+- `001-agent-prompts.json`: the agent metadata captured by
+  `FileLlmIoRecorder.record_agent_prompts` for the `BaseAgent` blackboard
+  topology (`trade_analyst_supervisor`, `specialist_fan_out` when both
+  specialists are enabled, and each specialist slot; `instruction` and
+  `tool_names` are `null`/`[]` on blackboard `BaseAgent` nodes, while
+  `sub_agent_names` reflects the active graph).
 - `002-user-message.json`: the exact `Runner.run(... new_message=...)` text.
 - `003-event-NNN.json`: one raw ADK event per file, with normalized author,
   text, function calls, function responses, token usage, and the raw ADK event
@@ -108,14 +113,14 @@ python -m google.adk.cli web agents --host 0.0.0.0 --port 8010
 ```
 
 This is a local-development-only UI. It requires the Vertex credentials from
-`.env`, shows the real `trade_analyst_supervisor` topology plus live transfers
-and tool calls, and does **not** show the structured API trace or intercept raw
-Gemini HTTP traffic.
+`.env`, shows the real `trade_analyst_supervisor` unified typed `BaseAgent`
+blackboard topology (zero `LlmAgent` transfers), and does **not** show the
+structured API trace or intercept raw Gemini HTTP traffic.
 
 ## Known sharp edges
 
 The `retriever` tool uses the embedding client selected by the application
 settings. With `VERTEX_AI_PROJECT` configured it uses Vertex AI; otherwise it
-uses the deterministic mock client. Specialists are instructed with
-`NO_TOOLS_TEXT`; if a model emits a function call anyway, the run records
-`agent_narration_degraded`.
+uses the deterministic mock client. Specialist LLM calls run inside typed
+services (`FundamentalAnalyst`, `TechnicalAnalyst`, `DecisionSynthesizer`,
+`Critic`) with strict JSON schemas and no ADK tool calls.

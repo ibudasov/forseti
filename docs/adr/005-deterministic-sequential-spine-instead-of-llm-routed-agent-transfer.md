@@ -4,6 +4,10 @@
 
 Accepted.
 
+In `#243`, Forseti retired the legacy `LlmAgent` builders, instruction-templated
+`output_key` slots, and `Typed*ViewAgent` wrappers, making the typed `BaseAgent`
+blackboard spine the sole orchestration path.
+
 ## Context
 
 The first version of the ADK orchestration used an `LlmAgent` root supervisor
@@ -80,3 +84,45 @@ read and write validated Pydantic artifacts on `session.state`:
    redundant ADK tokens) with bounded `revise` routing (`MAX_CRITIC_REVISIONS = 1`)
    and a mandatory zero-token post-revision `evaluate_deterministic_objections`
    gate.
+
+## Addendum (#243): Unified Typed Blackboard Spine, `*_MODE=off` Semantics & `adk-web`
+
+- **Single `BaseAgent` spine with zero `LlmAgent` slots**:
+  `build_specialist_agents`, `build_root_agent`, and `build_agent_registry`
+  (`agents/orchestration/registry.py`) unconditionally construct the six
+  `Blackboard*Agent` nodes (`BlackboardFundamentalAgent`,
+  `BlackboardTechnicalAgent`, `BlackboardPolicyFoldAgent`,
+  `CrossDomainTensionAgent`, `BlackboardSynthesizerAgent`,
+  `BlackboardCriticAgent` in `agents/orchestration/blackboard.py`) across all 27
+  combinations of `(FUNDAMENTAL_AGENT_MODE, TECHNICAL_AGENT_MODE, CRITIC_MODE)`
+  with zero `LlmAgent` slots.
+- **Conditional `specialist_fan_out`**: `build_root_agent` wraps
+  `fundamental_analyst` and `technical_analyst` in `specialist_fan_out`
+  (`ParallelAgent`) if and only if both effective specialist modes are
+  non-`"off"`; otherwise `fundamental_analyst` and `technical_analyst` run
+  sequentially directly under `trade_analyst_supervisor` (`SequentialAgent`).
+- **Consistent `*_MODE=off` `0`-LLM / `0`-token semantics**:
+  - `FUNDAMENTAL_AGENT_MODE=off`: `BlackboardFundamentalAgent` writes
+    `NEUTRAL_FUNDAMENTAL_VIEW` (`status="absent"`) to `fundamental_view` with
+    `0` LLM calls and `0` tokens.
+  - `TECHNICAL_AGENT_MODE=off`: `BlackboardTechnicalAgent` writes
+    `NEUTRAL_TECHNICAL_VIEW` (`status="absent"`) to `technical_view` with `0`
+    LLM calls and `0` tokens.
+  - `CrossDomainTensionAgent` calls `resolve_embedding_client()` only when both
+    specialists produced assessments (`fundamental_res is not None and
+    technical_res is not None`).
+  - `CRITIC_MODE=off`: `BlackboardCriticAgent` writes
+    `{"status": "skipped", "reason": "critic_mode_off"}` (`critic_revision_count=0`)
+    with `0` LLM calls and `0` tokens.
+- **Legacy wrapper & builder retirement**: Deleted legacy `LlmAgent` builders,
+  `NO_TOOLS_TEXT`, `_is_blackboard_active`, instruction-templated `output_key`
+  slots, and `TypedAnalystViewAgent`, `TypedTechnicalViewAgent`,
+  `TypedDecisionMemoAgent`, and `TypedCriticViewAgent` from
+  `agents/orchestration/typed_view_agent.py` (which retains only
+  `render_fundamental_view`, `render_technical_view`, `NEUTRAL_FUNDAMENTAL_VIEW`,
+  and `NEUTRAL_TECHNICAL_VIEW`).
+- **`make adk-web` & post-revision gate**: `agents/adk_app/agent.py::build_adk_root_agent`
+  serves `trade_analyst_supervisor` directly with lazy embedding initialization
+  and zero `LlmAgent` slots, while bounded revisions (`MAX_CRITIC_REVISIONS = 1`)
+  remain gated by `evaluate_deterministic_objections` and
+  `evaluate_post_revision_policy`.

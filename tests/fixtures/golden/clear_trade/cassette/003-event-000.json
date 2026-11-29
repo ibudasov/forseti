@@ -1,9 +1,9 @@
 {
-  "author": "trade_analyst_supervisor",
-  "text": "",
-  "function_calls": ["structured_data_collector", "transfer_to_agent"],
+  "author": "fundamental_analyst",
+  "text": "{\"evidence_coverage\": 0, \"findings\": [], \"missing_information\": [], \"overall_signal\": \"neutral\", \"proposed_score_adjustment\": 0, \"status\": \"absent\", \"summary\": \"\"}",
+  "function_calls": [],
   "function_responses": [],
-  "usage_metadata": {"prompt_token_count": 21, "candidates_token_count": 8, "total_token_count": 29},
+  "usage_metadata": {},
   "error_code": null,
   "error_message": null
 }

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from itertools import product
+import json
 import socket
 from types import SimpleNamespace
 
@@ -10,10 +11,10 @@ import pytest
 import agents.orchestration.workflow as workflow_module
 import app.services.fundamental_context as fundamental_context_module
 from agents.config import load_agent_config
-from agents.orchestration.cassette_runner import build_cassette_runner_factory
 from agents.orchestration.workflow import AgenticAnalysisWorkflow
 from app.schemas.analyze import AnalyzeRequest
 from app.schemas.critique import CritiqueResponse, CritiqueResult, CritiqueValidation
+from app.services.decision_synthesizer import DecisionSynthesizer, ModelOutput
 from app.services.fundamental_evaluation import load_fundamental_evaluation_suite
 from app.settings import Settings
 from app.trust.invariants import (
@@ -80,6 +81,29 @@ def _reject_network(*args, **kwargs):
     raise AssertionError("External network I/O is forbidden in golden authority tests.")
 
 
+class _OfflineSynthModel:
+    model_name = "offline-authority-synth"
+
+    def generate(self, prompt: str) -> ModelOutput:
+        payload = json.loads(prompt.split("DecisionSynthesisRequest:\n", 1)[1])
+        return ModelOutput(
+            text=json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "run_id": payload["run_id"],
+                    "context_hash": payload["context_hash"],
+                    "proposed_decision": payload["baseline_decision"],
+                    "confidence": payload["baseline_confidence"],
+                    "thesis": "Offline authority synthesis.",
+                    "key_reasons": [],
+                    "key_risks": [],
+                    "what_would_change": [],
+                }
+            ),
+            token_usage={},
+        )
+
+
 @pytest.mark.parametrize("case_name", all_golden_case_names())
 @pytest.mark.parametrize("fundamental_mode,technical_mode,critic_mode", tuple(product(_MODES, repeat=3)))
 @pytest.mark.parametrize("adjustment", [-2, 0, 2])
@@ -111,7 +135,7 @@ def test_agent_authority_matrix_over_golden_cases(
     workflow = AgenticAnalysisWorkflow(
         load_agent_config(settings),
         engine=db_engine,
-        runner_factory=build_cassette_runner_factory(case.cassette_path),
+        decision_synthesizer=DecisionSynthesizer(_OfflineSynthModel(), max_retries=0),
     )
 
     response = workflow.analyze(
@@ -122,7 +146,15 @@ def test_agent_authority_matrix_over_golden_cases(
     assert check_fundamental_agent_authority(response) == []
     assert check_technical_agent_effect_rank(response) == []
     assert check_technical_risk_fields_untouched_in_shadow(response) == []
+    assert response.memo is not None
     assert response.trace is not None
+    assert response.trace.synthesizer_effect is not None
+    assert response.trace.synthesizer_effect.contract == "typed"
+    assert not any(
+        tool in step.tool_calls
+        for step in response.trace.steps
+        for tool in ("calculate_risk", "transfer_to_agent")
+    )
     fundamental_effect = response.fundamental_agent_effect
     assert (fundamental_effect is None) == (fundamental_mode == "off")
     post_fundamental_decision = baseline.decision

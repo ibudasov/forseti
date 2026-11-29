@@ -6,7 +6,9 @@ Accepted.
 
 [ADR 008](008-agent-authority.md) applies the same downgrade-only ceiling to
 every agent, including the Fundamental Analyst, and defines the shared authority
-matrix. This ADR's Critic-specific limits remain unchanged.
+matrix. This ADR's Critic-specific limits remain unchanged. In `#243`,
+`BlackboardCriticAgent` became the sole `critic_guardrail` node and typed
+`DecisionSynthesizer` became the sole bounded-revision target.
 
 ## Context
 
@@ -87,3 +89,25 @@ supposed to check is not a guardrail.
   `evaluate_deterministic_objections` (`evaluate_post_revision_policy`) before
   finalizing, blocking risk-number mutations, promotions, or claim mismatches
   without a second Critic LLM call.
+
+## Addendum (#243): Legacy Retirement & Trace Deserialization Boundary
+
+- **Sole Critic node**: `critic_guardrail` executes exclusively via
+  `BlackboardCriticAgent` (`agents/orchestration/blackboard.py`);
+  `TypedCriticViewAgent` and legacy `LlmAgent` builders are deleted.
+- **Typed-only bounded revision**: When `verdict == "revise"`
+  (`MAX_CRITIC_REVISIONS = 1`), `run_bounded_critic_revision` routes
+  exclusively to typed `DecisionSynthesizer` (`_build_legacy_revision_prompt`,
+  `_call_gemini_legacy_revision`, and `_GeminiDecisionRevisionModel` are
+  deleted) and enforces zero-token `evaluate_deterministic_objections` and
+  `evaluate_post_revision_policy` before finalizing.
+- **Persistence & historical read compatibility**: `AnalysisTrace`
+  (`app/schemas/analyze.py`, persisted via `AgentRun` and `AgentRunStep` in
+  `app/db/models.py` and read by `agents/orchestration/workflow.py::load_trace`
+  for `GET /runs/{run_id}`) carries `FundamentalAgentEffect`,
+  `TechnicalAgentEffect`, `CriticEffect`, and nullable `SynthesizerEffect`
+  (`exclude_if=None`). Runtime `SYNTHESIZER_CONTRACT` selection is retired,
+  while `app/schemas/memo.py` retains `SYNTHESIZER_CONTRACT = Literal["legacy", "typed"]`
+  so historical `agent_runs` rows (`synthesizer_effect=None`,
+  `contract="legacy"`, or legacy `unparsable_synthesis` step outputs) continue
+  to deserialize cleanly.

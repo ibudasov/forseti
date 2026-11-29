@@ -26,3 +26,4 @@ Reasons:
 - The `agents/` package only orchestrates; it wraps existing deterministic services (`app.services.*`, `app.rag.*`) as ADK `FunctionTool`s and never reimplements business or risk logic (see ADR 002).
 - The `PIPELINE_MODE` feature flag (`linear` | `agentic`, default `linear`) lets the existing linear pipeline keep serving `POST /analyze` unchanged while the agentic workflow is built out incrementally.
 - A follow-up ADR will record the evaluation of Managed Agents in the Gemini API as an alternative to coded ADK agents; that evaluation is out of scope for this decision.
+- Per [ADR 005](005-deterministic-sequential-spine-instead-of-llm-routed-agent-transfer.md) (`#243`), the `trade_analyst_supervisor` runtime spine now executes purely via `SequentialAgent`/`ParallelAgent` and typed `BaseAgent` blackboard nodes with zero `LlmAgent`s.

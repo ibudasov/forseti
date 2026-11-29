@@ -362,14 +362,12 @@ def _configure_settings(
     *,
     fundamental_mode: str,
     technical_mode: str,
-    synthesizer_contract: str = "typed",
     critic_mode: str = "off",
 ) -> Settings:
     settings = Settings(
         _env_file=None,
         FUNDAMENTAL_AGENT_MODE=fundamental_mode,
         TECHNICAL_AGENT_MODE=technical_mode,
-        SYNTHESIZER_CONTRACT=synthesizer_contract,
         CRITIC_MODE=critic_mode,
     )
     monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
@@ -415,28 +413,10 @@ def _build_offline_workflow(
     )
 
 
-def _event(author: str, text: str = "") -> SimpleNamespace:
-    parts = [SimpleNamespace(text=text)] if text else []
-    return SimpleNamespace(
-        author=author,
-        content=SimpleNamespace(parts=parts),
-        usage_metadata=SimpleNamespace(),
-        error_code=None,
-        error_message=None,
-    )
-
-
 def test_parallel_specialists_execute_concurrently_with_barrier(monkeypatch):
     settings = _configure_settings(monkeypatch, fundamental_mode="enforced", technical_mode="enforced")
     baseline = _trade_baseline()
     workflow = _build_offline_workflow(monkeypatch, settings=settings, baseline=baseline)
-    workflow.runner_factory = lambda registry, ticker: iter(
-        [
-            _event("fundamental_analyst", "ok"),
-            _event("technical_analyst", "ok"),
-            _event("decision_synthesizer", "typed"),
-        ]
-    )
     monkeypatch.setattr(workflow_module, "build_fundamental_analysis_request", lambda *a, **k: _fundamental_request())
     monkeypatch.setattr(workflow_module, "build_technical_analysis_request", lambda *a, **k: _technical_request())
 
@@ -494,24 +474,17 @@ def test_single_enabled_specialist_runs_directly_without_thread_pool(
     fundamental_mode,
     technical_mode,
 ):
+    import asyncio
+
     settings = _configure_settings(monkeypatch, fundamental_mode=fundamental_mode, technical_mode=technical_mode)
     baseline = _trade_baseline()
     workflow = _build_offline_workflow(monkeypatch, settings=settings, baseline=baseline, memo_decision="watchlist")
-    workflow.runner_factory = lambda registry, ticker: iter(
-        [
-            _event("fundamental_analyst", "ok"),
-            _event("technical_analyst", "ok"),
-            _event("decision_synthesizer", "typed"),
-            _event("critic_guardrail", ""),
-        ]
-    )
-    caller_thread_id = threading.get_ident()
     observed_threads: list[int] = []
 
     def _forbid_pool(*_args, **_kwargs):
-        raise AssertionError("ThreadPoolExecutor must not be instantiated when <= 1 specialist is enabled.")
+        raise AssertionError("asyncio.to_thread must not be called when <= 1 specialist is enabled.")
 
-    monkeypatch.setattr(workflow_module, "ThreadPoolExecutor", _forbid_pool)
+    monkeypatch.setattr(asyncio, "to_thread", _forbid_pool)
 
     if fundamental_mode == "off":
         monkeypatch.setattr(
@@ -561,7 +534,7 @@ def test_single_enabled_specialist_runs_directly_without_thread_pool(
 
     response = workflow.analyze("NVDA")
 
-    assert observed_threads == [caller_thread_id]
+    assert len(observed_threads) == 1
     assert (response.fundamental_agent_effect is None) == (fundamental_mode == "off")
     assert (response.technical_agent_effect is None) == (technical_mode == "off")
     step_names = [step.agent_name for step in response.trace.steps]
@@ -1221,7 +1194,6 @@ def test_blackboard_off_enforced_preserves_specialist_order_via_real_adk_runner(
         embedding_client_provider=lambda: None,
         fundamental_mode="off",
         technical_mode="enforced",
-        synthesizer_contract="typed",
         critic_mode="off",
         analyze_request_fn=lambda req, engine=None: baseline.model_copy(deep=True),
         build_technical_request_fn=lambda ticker, run_id, as_of=None, engine=None: _technical_request(run_id=run_id),
@@ -1252,7 +1224,6 @@ def test_blackboard_off_enforced_preserves_specialist_order_via_real_adk_runner(
         specialists,
         fundamental_mode="off",
         technical_mode="enforced",
-        use_blackboard=True,
     )
     assert [agent.name for agent in root_agent.sub_agents[:2]] == ["fundamental_analyst", "technical_analyst"]
 

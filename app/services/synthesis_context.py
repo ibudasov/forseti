@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Sequence
 
-from app.schemas.analyze import AnalyzeResponse
+from app.schemas.analyze import AnalyzeResponse, DecisionDiagnosis
 from app.schemas.critique import AnalystView, CritiqueObjection, CritiqueRevisionTarget
 from app.schemas.fundamentals import EvidenceChunkInput
 from app.schemas.synthesis import DecisionSynthesisRequest
@@ -11,6 +11,7 @@ from app.schemas.tension import CrossDomainTension
 from app.services.decision_synthesizer import build_decision_synthesis_request
 
 _DECISION_RANK = {"no_trade": 0, "watchlist": 1, "trade": 2}
+_BLOCKING_DIAGNOSIS_STAGES = frozenset({"risk_math", "hard_veto", "data_gate"})
 
 
 def build_synthesis_request(
@@ -50,7 +51,7 @@ def build_synthesis_request(
         analyst_views=list(analyst_views),
         known_metric_ids=_known_metric_ids(analyst_views),
         known_chunk_ids=_known_chunk_ids(analyst_views, supplemental_evidence_chunks),
-        known_warning_codes=_known_warning_codes(response.warnings),
+        known_warning_codes=_known_warning_codes(response.warnings, response.diagnosis),
         critic_findings=list(critic_findings),
         critic_objections=list(critic_objections),
         revision_objection_ids=list(revision_objection_ids),
@@ -85,5 +86,15 @@ def _known_chunk_ids(
     return sorted(chunk_ids)
 
 
-def _known_warning_codes(warnings: Sequence[str]) -> list[str]:
-    return sorted({warning.split(":", maxsplit=1)[0] for warning in warnings if warning.strip()})
+def _known_warning_codes(
+    warnings: Sequence[str],
+    diagnosis: DecisionDiagnosis | None = None,
+) -> list[str]:
+    codes = {warning.split(":", maxsplit=1)[0] for warning in warnings if warning.strip()}
+    if (
+        diagnosis is not None
+        and diagnosis.stage in _BLOCKING_DIAGNOSIS_STAGES
+        and diagnosis.rule_id.strip()
+    ):
+        codes.add(diagnosis.rule_id.strip())
+    return sorted(codes)

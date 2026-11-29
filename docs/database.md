@@ -24,7 +24,9 @@ Entities:
   - One row per agentic workflow run, including persisted `fundamental_agent_effect`,
     `technical_agent_effect`, and `critic_effect` guardrail outcomes as nullable `JSONB` columns. `synthesizer_effect` (contract,
     prompt version, fallback used, proposed vs final decision, validation failures, memo hash) is
-    written only when `SYNTHESIZER_CONTRACT=typed` and is `NULL` for legacy runs.
+    always populated (`contract = "typed"`) on live agentic runs that reach synthesis; the column is
+    nullable for linear runs, pre-synthesis failures, and historical pre-typed/legacy rows deserialized
+    on `GET /runs/{run_id}` (`app/schemas/memo.py` keeps `SYNTHESIZER_CONTRACT = Literal["legacy", "typed"]`).
     `as_of_date` is the analysis date supplied by the request; its `as_of_date_source` is
     `request` or `created_at_backfill` for migrated legacy rows. Both columns are nullable
     when no analysis date was supplied. The `(ticker, as_of_date)` index supports date-scoped

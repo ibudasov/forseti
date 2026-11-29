@@ -171,11 +171,9 @@ def test_build_request_reports_missing_data_without_leaking_payloads(db_engine):
     ]
     assert request.coverage.source_types_missing == [
         "company_news",
-        "earnings_call_transcript",
         "earnings_release",
         "filing_mda",
         "filing_risk",
-        "sector_news",
     ]
     assert request.coverage.selected_chunk_count == 0
     assert request.coverage.evidence_stale is True
@@ -183,6 +181,86 @@ def test_build_request_reports_missing_data_without_leaking_payloads(db_engine):
     payload = json.dumps(request.model_dump(mode="json"))
     assert "raw_payload" not in payload
     assert "embedding" not in payload
+
+
+def test_source_types_missing_includes_transcript_when_configured(db_engine, monkeypatch):
+    with Session(db_engine) as session:
+        session.add(Security(ticker="MISS2", name="Missing Two", exchange="NYSE", sector_tag="ai"))
+        session.commit()
+
+    monkeypatch.setenv("EARNINGS_TRANSCRIPT_URL_TEMPLATE", "https://example.com/transcripts/{ticker}")
+    from app.settings import get_settings
+
+    get_settings.cache_clear()
+    try:
+        request = build_fundamental_analysis_request(
+            "MISS2",
+            "run-missing-transcript",
+            as_of=date(2026, 9, 8),
+            engine=db_engine,
+            retriever=_fake_retriever([]),
+            snapshot_at=datetime(2026, 9, 8, 23, 59, 59, tzinfo=timezone.utc),
+        )
+    finally:
+        get_settings.cache_clear()
+
+    assert "earnings_call_transcript" in request.coverage.source_types_missing
+    assert "sector_news" not in request.coverage.source_types_missing
+
+
+def test_source_types_missing_respects_stored_db_coverage_as_of_snapshot(db_engine):
+    with Session(db_engine) as session:
+        session.add(Security(ticker="COV1", name="Coverage One", exchange="NYSE", sector_tag="ai"))
+        session.add(
+            DocumentChunk(
+                ticker="COV1",
+                source_type=SourceType.company_news,
+                document_id="news-1",
+                source_url="https://example.com/news-1",
+                publisher="Yahoo Finance",
+                title="COV1 company news",
+                source_hash="cov1-news-1",
+                source_quality_tier=SourceQualityTier.secondary_reputable,
+                published_at=datetime(2026, 8, 15, tzinfo=timezone.utc),
+                chunk_index=0,
+                text="Stored company news before snapshot.",
+                embedding=[0.0] * 768,
+            )
+        )
+        session.add(
+            DocumentChunk(
+                ticker="COV1",
+                source_type=SourceType.earnings_release,
+                document_id="er-future",
+                source_url="https://example.com/er-future",
+                publisher="Coverage One",
+                title="COV1 8-K Earnings Release",
+                source_hash="cov1-er-future",
+                source_quality_tier=SourceQualityTier.primary_regulatory,
+                published_at=datetime(2026, 9, 20, tzinfo=timezone.utc),
+                chunk_index=0,
+                text="Future earnings release after snapshot.",
+                embedding=[0.0] * 768,
+            )
+        )
+        session.commit()
+
+    request = build_fundamental_analysis_request(
+        "COV1",
+        "run-stored-coverage",
+        as_of=date(2026, 9, 8),
+        engine=db_engine,
+        retriever=_fake_retriever([]),
+        snapshot_at=datetime(2026, 9, 8, 23, 59, 59, tzinfo=timezone.utc),
+    )
+
+    assert "company_news" not in request.coverage.source_types_missing
+    assert "earnings_release" in request.coverage.source_types_missing
+    assert request.coverage.source_types_missing == [
+        "earnings_release",
+        "filing_mda",
+        "filing_risk",
+    ]
 
 
 def _seed_security_with_fundamentals(db_engine) -> None:

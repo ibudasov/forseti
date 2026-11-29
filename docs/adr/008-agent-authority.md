@@ -64,12 +64,17 @@ and rejected model outputs preserve the incoming baseline.
 
 ### Typed Fundamental view addendum
 
+> **Superseded in `#243` (off-mode sentence below):** `FUNDAMENTAL_AGENT_MODE=off`
+> no longer retains a legacy narrative specialist; see the `#243` addendum below.
+
 In `shadow` and `enforced` modes, the validated assessment already produced
 for policy is the single Fundamental interpretation for the run. The ADK
 `fundamental_analyst` slot serializes that assessment, including its citations,
-to `fundamental_view` without making another model call. `off` retains the
-legacy narrative specialist. The typed-view trace event must report zero
-tokens; the upstream assessment trace retains usage for the single model call.
+to `fundamental_view` without making another model call. `off` ~~retains the
+legacy narrative specialist~~ _(superseded in `#243`: `BlackboardFundamentalAgent`
+emits `NEUTRAL_FUNDAMENTAL_VIEW` with `0` LLM calls and `0` tokens)_. The
+typed-view trace event must report zero tokens; the upstream assessment trace
+retains usage for the single model call.
 
 ### Unified Blackboard, Parallel Fan-Out & Cross-Domain Tension addendum (#217)
 
@@ -87,6 +92,35 @@ tokens; the upstream assessment trace retains usage for the single model call.
   executes at most one Critic LLM call (zero when `off`) and every bounded
   revision (`MAX_CRITIC_REVISIONS = 1`) passes through zero-token
   `evaluate_deterministic_objections` before finalizing.
+
+### Legacy narrative & synthesizer fallback retirement (#243)
+
+- **Zero-LLM `*_MODE=off` execution & wrapper deletion**:
+  `FUNDAMENTAL_AGENT_MODE=off`, `TECHNICAL_AGENT_MODE=off`, and `CRITIC_MODE=off`
+  all execute `Blackboard*Agent` nodes with `0` LLM calls and `0` tokens
+  (`NEUTRAL_FUNDAMENTAL_VIEW`, `NEUTRAL_TECHNICAL_VIEW`, or
+  `{"status": "skipped", "reason": "critic_mode_off"}`). `TypedAnalystViewAgent`,
+  `TypedTechnicalViewAgent`, `TypedDecisionMemoAgent`, `TypedCriticViewAgent`,
+  and legacy `LlmAgent` builders are deleted.
+- **Sole synthesizer contract & retired legacy fallbacks**: Legacy narrative
+  specialist and plain-text synthesizer fallback paths
+  (`parse_legacy_synthesis`, `unparsable_synthesis`,
+  `_build_legacy_revision_prompt`, `_call_gemini_legacy_revision`) are retired;
+  `DecisionSynthesizer` is the sole synthesizer contract.
+- **Verified downgrade-only transition & policy chain**: Across `Rules ->
+  Fundamental -> Technical -> Synthesizer -> Critic`, authority remains strictly
+  downgrade-only via:
+  - `app/services/fundamental_policy.py::apply_fundamental_policy` +
+    `agents/orchestration/blackboard.py::apply_downgrade_only_transition`;
+  - `app/services/technical_policy.py::apply_technical_policy` +
+    `agents/orchestration/blackboard.py::apply_technical_effect_to_response`;
+  - `BlackboardSynthesizerAgent` (`DecisionSynthesizer.synthesize` +
+    `apply_downgrade_only_transition`);
+  - `app/services/critic_policy.py::apply_critic_policy` +
+    `apply_downgrade_only_transition`, with bounded revisions
+    (`MAX_CRITIC_REVISIONS = 1`) verified through
+    `app/services/critic_rules.py::evaluate_deterministic_objections` and
+    `app/services/critic_policy.py::evaluate_post_revision_policy`.
 
 ## Validation
 
