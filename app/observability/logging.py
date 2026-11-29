@@ -7,12 +7,15 @@ import sys
 from datetime import datetime, timezone
 from typing import Any
 
+from app.observability.tracing import get_session_id, validate_session_id
+
 
 class JsonFormatter(logging.Formatter):
     """Format application records for Cloud Logging's structured payload."""
 
     EVENT_FIELDS = (
         "event",
+        "session_id",
         "decision",
         "pipeline",
         "cost_status",
@@ -52,8 +55,21 @@ class JsonFormatter(logging.Formatter):
                 if hasattr(record, field)
             }
         )
+        session_id = _resolve_record_session_id(record)
+        if session_id is not None:
+            payload["session_id"] = session_id
+        else:
+            payload.pop("session_id", None)
         payload.update(_current_trace_fields())
         return json.dumps(payload, default=str, separators=(",", ":"))
+
+
+def _resolve_record_session_id(record: logging.LogRecord) -> str | None:
+    if hasattr(record, "session_id"):
+        explicit = getattr(record, "session_id")
+        if explicit is not None:
+            return validate_session_id(explicit)
+    return get_session_id()
 
 
 def _current_trace_fields() -> dict[str, str]:

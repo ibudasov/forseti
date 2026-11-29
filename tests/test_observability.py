@@ -1,12 +1,34 @@
+import asyncio
 import json
 import logging
+from types import SimpleNamespace
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from opentelemetry import trace
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags, TraceState
+import pytest
 
+from app import main as app_main
 from app.observability import tracing
 from app.observability.events import log_analysis_completed
 from app.observability.logging import JsonFormatter
+from app.observability.tracing import (
+    SESSION_ID_HEADER,
+    SESSION_ID_SPAN_ATTRIBUTE,
+    SessionContextMiddleware,
+    analysis_span,
+    extract_session_id_from_headers,
+    get_session_id,
+    reset_session_id,
+    set_analysis_span_attributes,
+    set_session_id,
+    validate_session_id,
+)
 from app.schemas.analyze import AnalysisTrace, AnalyzeResponse, TraceStep
 
 
@@ -106,3 +128,389 @@ def test_analysis_completed_uses_persisted_trace_cost_and_agent_latency(caplog):
     assert completed.total_latency_ms == 150
     assert completed.agent_latency_ms == {"technical_analyst": 75}
     assert completed.token_usage == {"total_token_count": 8}
+
+
+@pytest.mark.parametrize(
+    "valid_id",
+    [
+        "sess-alpha_01",
+        "sess-42",
+        "state_sess:99",
+        "user:sess_1.2-3-bad-x-1",
+        "550e8400-e29b-41d4-a716-446655440000",
+        "1234567890123456789",
+        "0123456789abcdef" * 4,
+        "a" * 128,
+    ],
+)
+def test_validate_session_id_accepts_safe_opaque_ids(valid_id):
+    assert validate_session_id(valid_id) == valid_id
+
+
+@pytest.mark.parametrize(
+    "invalid_id",
+    [
+        None,
+        123,
+        "",
+        "   ",
+        " sess-1",
+        "sess-1 ",
+        "sess 1",
+        "sess\t1",
+        "sess-1\n",
+        "sess-1\r\nX-Evil: 1",
+        "sess\x001",
+        "a" * 129,
+        "https://evil.example/sess",
+        "../etc/passwd",
+        "..",
+        "---",
+        ":::",
+        "alice@example.com",
+        "eyJ.secret-id-token-do-not-log.sig",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln",
+        "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0",
+        "eyJfoo.bar",
+        "eyJfoo.",
+        "eyjhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig",
+        "eyjhbGciOiJub25lIn0.eyJzdWIiOiIxIn0",
+        "EYJHBgciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig",
+        "Bearer secret",
+        "bearer:abc",
+        "token:xyz",
+        "secret_123",
+        "api_key:xyz",
+        "id_token:abc",
+        "AIzaSy12345678",
+        "ya29.token123",
+        "sk-proj-secret123",
+        "sk-1234567890abcdef1234",
+        "ghp_1234567890abcdef",
+        "AKIAIOSFODNN7EXAMPLE",
+        "sess-é",
+    ],
+)
+def test_validate_session_id_rejects_malformed_and_secret_values(invalid_id):
+    assert validate_session_id(invalid_id) is None
+
+
+def test_extract_session_id_from_headers_handles_case_duplicates_and_non_ascii():
+    assert extract_session_id_from_headers([(b"x-forseti-session-id", b"sess-alpha_01")]) == "sess-alpha_01"
+    assert extract_session_id_from_headers([(b"X-FORSETI-SESSION-ID", b"sess-42")]) == "sess-42"
+    assert extract_session_id_from_headers([(b"authorization", b"Bearer secret")]) is None
+    assert (
+        extract_session_id_from_headers(
+            [
+                (b"x-forseti-session-id", b"sess-1"),
+                (b"X-Forseti-Session-Id", b"sess-2"),
+            ]
+        )
+        is None
+    )
+    assert extract_session_id_from_headers([(b"x-forseti-session-id", b"sess-\xe9")]) is None
+
+
+def test_json_formatter_emits_and_resets_session_id():
+    record = logging.makeLogRecord(
+        {
+            "name": "app.api",
+            "level": logging.INFO,
+            "levelno": logging.INFO,
+            "levelname": "INFO",
+            "msg": "analysis_completed",
+            "args": (),
+            "run_id": "run-123",
+            "ticker": "NVDA",
+        }
+    )
+
+    token = set_session_id("sess-alpha_01")
+    try:
+        payload = json.loads(JsonFormatter().format(record))
+        assert payload["session_id"] == "sess-alpha_01"
+    finally:
+        reset_session_id(token)
+
+    after_reset = json.loads(JsonFormatter().format(record))
+    assert "session_id" not in after_reset
+
+
+def test_json_formatter_rejects_unsafe_explicit_session_id():
+    unsafe_record = logging.makeLogRecord(
+        {
+            "name": "app.api",
+            "level": logging.INFO,
+            "levelno": logging.INFO,
+            "levelname": "INFO",
+            "msg": "event",
+            "args": (),
+            "session_id": "Bearer super-secret-token",
+        }
+    )
+    token = set_session_id("sess-alpha_01")
+    try:
+        payload = json.loads(JsonFormatter().format(unsafe_record))
+    finally:
+        reset_session_id(token)
+
+    assert "session_id" not in payload
+    assert "super-secret-token" not in json.dumps(payload)
+
+
+def test_analysis_span_and_attributes_propagate_session_id(monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(tracing, "_configured", True)
+    monkeypatch.setattr(trace, "get_tracer", lambda name: provider.get_tracer(name))
+
+    response = AnalyzeResponse(
+        ticker="NVDA",
+        decision="watchlist",
+        confidence=0.7,
+        reasons=[],
+        warnings=[],
+        engine_version="test",
+        trace_id="run-span-1",
+    )
+
+    token = set_session_id("sess-span_99")
+    try:
+        with analysis_span() as span:
+            assert span is not None
+            set_analysis_span_attributes(
+                response=response,
+                pipeline="linear",
+                fundamental_mode="off",
+                technical_mode="off",
+                critic_mode="off",
+            )
+    finally:
+        reset_session_id(token)
+
+    spans = exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].name == "forseti.analysis"
+    assert spans[0].attributes[SESSION_ID_SPAN_ATTRIBUTE] == "sess-span_99"
+    assert spans[0].attributes["forseti.run_id"] == "run-span-1"
+
+
+def test_fastapi_app_propagates_session_id_to_server_span_and_logs(monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+
+    observed_logs: list[str] = []
+    endpoint_logger = logging.getLogger("tests.test_observability.endpoint")
+    original_livez = app_main.livez
+
+    def _logged_livez():
+        rec = endpoint_logger.makeRecord(
+            endpoint_logger.name,
+            logging.INFO,
+            __file__,
+            0,
+            "livez_checked",
+            (),
+            None,
+        )
+        observed_logs.append(JsonFormatter().format(rec))
+        return original_livez()
+
+    monkeypatch.setattr(app_main, "livez", _logged_livez)
+    for route in app_main.app.routes:
+        if getattr(route, "path", None) in {"/livez", "/live"}:
+            monkeypatch.setattr(route, "endpoint", _logged_livez)
+            if getattr(route, "dependant", None) is not None:
+                monkeypatch.setattr(route.dependant, "call", _logged_livez)
+
+    FastAPIInstrumentor.instrument_app(
+        app_main.app,
+        tracer_provider=provider,
+        exclude_spans=["receive", "send"],
+    )
+    app_main.app.middleware_stack = None
+    try:
+        client = TestClient(app_main.app)
+        resp = client.get(
+            "/livez",
+            headers={
+                SESSION_ID_HEADER: "sess-alpha_01",
+                "Authorization": "Bearer top-secret-jwt-value",
+            },
+        )
+        assert resp.status_code == 200
+
+        bad_resp = client.get(
+            "/livez",
+            headers={SESSION_ID_HEADER: "eyJ.secret-id-token-do-not-log.sig"},
+        )
+        assert bad_resp.status_code == 200
+    finally:
+        FastAPIInstrumentor.uninstrument_app(app_main.app)
+        app_main.app.middleware_stack = None
+
+    assert get_session_id() is None
+    spans = exporter.get_finished_spans()
+    assert len(spans) == 2
+    assert spans[0].attributes[SESSION_ID_SPAN_ATTRIBUTE] == "sess-alpha_01"
+    assert SESSION_ID_SPAN_ATTRIBUTE not in spans[1].attributes
+
+    first_log = json.loads(observed_logs[0])
+    second_log = json.loads(observed_logs[1])
+    assert first_log["session_id"] == "sess-alpha_01"
+    assert "session_id" not in second_log
+    serialized = json.dumps(observed_logs) + json.dumps([dict(s.attributes) for s in spans])
+    assert "top-secret-jwt-value" not in serialized
+    assert "secret-id-token-do-not-log" not in serialized
+
+
+def test_analyze_endpoint_propagates_session_id_to_analysis_span_and_event_log(monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(tracing, "_configured", True)
+    monkeypatch.setattr(trace, "get_tracer", lambda name: provider.get_tracer(name))
+
+    fake_response = AnalyzeResponse(
+        ticker="NVDA",
+        decision="watchlist",
+        confidence=0.65,
+        reasons=["Steady trend"],
+        warnings=[],
+        engine_version="test",
+        trace_id="run-analyze-1",
+    )
+    fake_pipeline = SimpleNamespace(analyze=lambda request: fake_response.model_copy(deep=True))
+    monkeypatch.setattr(app_main, "select_pipeline", lambda *args, **kwargs: fake_pipeline)
+    app_main.app.dependency_overrides[app_main.get_analysis_engine] = lambda: object()
+
+    formatted_events: list[str] = []
+
+    class _CaptureHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            formatted_events.append(JsonFormatter().format(record))
+
+    events_logger = logging.getLogger("app.observability.events")
+    capture_handler = _CaptureHandler()
+    events_logger.addHandler(capture_handler)
+    original_level = events_logger.level
+    events_logger.setLevel(logging.INFO)
+
+    FastAPIInstrumentor.instrument_app(
+        app_main.app,
+        tracer_provider=provider,
+        exclude_spans=["receive", "send"],
+    )
+    app_main.app.middleware_stack = None
+    try:
+        client = TestClient(app_main.app)
+        resp = client.post(
+            "/analyze",
+            json={"ticker": "NVDA"},
+            headers={SESSION_ID_HEADER: "sess-analyze_7"},
+        )
+        assert resp.status_code == 200
+    finally:
+        FastAPIInstrumentor.uninstrument_app(app_main.app)
+        app_main.app.middleware_stack = None
+        events_logger.removeHandler(capture_handler)
+        events_logger.setLevel(original_level)
+        app_main.app.dependency_overrides.clear()
+
+    spans = exporter.get_finished_spans()
+    analysis_spans = [span for span in spans if span.name == "forseti.analysis"]
+    server_spans = [span for span in spans if span.name != "forseti.analysis"]
+    assert len(analysis_spans) == 1
+    assert len(server_spans) == 1
+    assert analysis_spans[0].attributes[SESSION_ID_SPAN_ATTRIBUTE] == "sess-analyze_7"
+    assert server_spans[0].attributes[SESSION_ID_SPAN_ATTRIBUTE] == "sess-analyze_7"
+
+    completed_logs = [
+        json.loads(entry)
+        for entry in formatted_events
+        if json.loads(entry).get("event") == "analysis_completed"
+    ]
+    assert len(completed_logs) == 1
+    assert completed_logs[0]["session_id"] == "sess-analyze_7"
+    assert get_session_id() is None
+
+
+def test_session_context_middleware_resets_on_exception_and_drops_raw_asgi_bad_headers():
+    mini_app = FastAPI()
+    mini_app.add_middleware(SessionContextMiddleware)
+
+    @mini_app.get("/boom")
+    def _boom():
+        assert get_session_id() == "sess-boom-1"
+        raise RuntimeError("boom")
+
+    client = TestClient(mini_app, raise_server_exceptions=False)
+    res = client.get("/boom", headers={SESSION_ID_HEADER: "sess-boom-1"})
+    assert res.status_code == 500
+    assert get_session_id() is None
+
+    seen_in_inner: list[tuple[str, str | None]] = []
+
+    async def _inner(scope, receive, send):
+        seen_in_inner.append((scope["type"], get_session_id()))
+
+    middleware = SessionContextMiddleware(_inner)
+
+    async def _noop_receive():
+        return {"type": "http.request"}
+
+    async def _noop_send(_message):
+        return None
+
+    async def _exercise():
+        await middleware({"type": "lifespan"}, _noop_receive, _noop_send)
+        await middleware(
+            {"type": "http", "headers": [(b"x-forseti-session-id", b"sess\r\nX-Injected: 1")]},
+            _noop_receive,
+            _noop_send,
+        )
+        await middleware(
+            {"type": "http", "headers": [(b"x-forseti-session-id", b"sess\x001")]},
+            _noop_receive,
+            _noop_send,
+        )
+        await middleware(
+            {
+                "type": "http",
+                "headers": [
+                    (b"x-forseti-session-id", b"sess-1"),
+                    (b"x-forseti-session-id", b"sess-2"),
+                ],
+            },
+            _noop_receive,
+            _noop_send,
+        )
+        await middleware(
+            {
+                "type": "http",
+                "headers": [(b"x-forseti-session-id", b"eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0")],
+            },
+            _noop_receive,
+            _noop_send,
+        )
+        await middleware(
+            {
+                "type": "http",
+                "headers": [(b"x-forseti-session-id", b"eyjhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig")],
+            },
+            _noop_receive,
+            _noop_send,
+        )
+
+    asyncio.run(_exercise())
+    assert seen_in_inner == [
+        ("lifespan", None),
+        ("http", None),
+        ("http", None),
+        ("http", None),
+        ("http", None),
+        ("http", None),
+    ]
+    assert get_session_id() is None
