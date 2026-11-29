@@ -50,13 +50,14 @@ test = ["forseti[dev]"]
 
 [tool.deptry]
 optional_dependencies_dev_groups = ["dev", "test"]
+extend_exclude = ["e2e_tests"]
 
 [tool.deptry.per_rule_ignores]
 # loaded by name at runtime (server, DB URL driver, .env loading), not imported
 DEP002 = ["uvicorn", "psycopg2-binary", "python-dotenv"]
 
 [tool.coverage.run]
-source = ["app", "agents"]
+source = ["app", "agents", "conversational_agent"]
 
 [tool.coverage.report]
 exclude_lines = [
@@ -99,5 +100,5 @@ requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["app*", "agents*"]
+include = ["app*", "agents*", "conversational_agent*"]
 exclude = ["migrations*"]
