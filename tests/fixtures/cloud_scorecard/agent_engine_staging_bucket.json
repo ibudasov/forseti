@@ -1,0 +1,20 @@
+{
+  "location": "EUROPE-WEST4",
+  "iamConfiguration": {
+    "uniformBucketLevelAccess": {"enabled": true},
+    "publicAccessPrevention": "enforced"
+  },
+  "versioning": {"enabled": true},
+  "lifecycle": {
+    "rule": [
+      {
+        "action": {"type": "Delete"},
+        "condition": {
+          "numNewerVersions": 3,
+          "withState": "ARCHIVED",
+          "daysSinceNoncurrentTime": 30
+        }
+      }
+    ]
+  }
+}

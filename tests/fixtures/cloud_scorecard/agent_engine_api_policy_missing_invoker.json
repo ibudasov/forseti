@@ -1,0 +1,11 @@
+{
+  "bindings": [
+    {
+      "role": "roles/run.invoker",
+      "members": [
+        "serviceAccount:forseti-deployer@forseti-test.iam.gserviceaccount.com",
+        "user:owner@example.com"
+      ]
+    }
+  ]
+}

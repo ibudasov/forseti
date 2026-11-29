@@ -16,6 +16,7 @@ EXPECTED_METRICS = {
     "forseti/agent_degraded_count",
     "forseti/agent_downgrade_count",
     "forseti/daily_refresh_status",
+    "forseti/agent_engine_error_count",
 }
 EXPECTED_ALERTS = {
     "Forseti daily refresh failed",
@@ -25,6 +26,8 @@ EXPECTED_ALERTS = {
     "Forseti Cloud SQL connections above 20",
     "Forseti daily LLM cost exceeds threshold",
     "Forseti analysis has unpriced model usage",
+    "Forseti Agent Engine logged an error",
+    "Forseti Agent Engine returned a 5xx",
 }
 # Exclude 2026-11-18 502s caused by retired gemini-2.0-flash-001 before PR #223
 # deployed forseti-api-00035-wd2; --freshness=7d still enforces the 7-day rolling window.

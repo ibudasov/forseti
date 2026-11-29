@@ -1,0 +1,8 @@
+{
+  "bindings": [
+    {
+      "role": "roles/storage.objectViewer",
+      "members": ["serviceAccount:forseti-conversational-agent@forseti-test.iam.gserviceaccount.com"]
+    }
+  ]
+}

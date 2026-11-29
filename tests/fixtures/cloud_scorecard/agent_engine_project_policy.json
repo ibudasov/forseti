@@ -1,0 +1,16 @@
+{
+  "bindings": [
+    {
+      "role": "roles/aiplatform.user",
+      "members": ["serviceAccount:forseti-conversational-agent@forseti-test.iam.gserviceaccount.com"]
+    },
+    {
+      "role": "roles/cloudtrace.agent",
+      "members": ["serviceAccount:forseti-conversational-agent@forseti-test.iam.gserviceaccount.com"]
+    },
+    {
+      "role": "roles/logging.logWriter",
+      "members": ["serviceAccount:forseti-conversational-agent@forseti-test.iam.gserviceaccount.com"]
+    }
+  ]
+}
