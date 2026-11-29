@@ -12,6 +12,14 @@ on:
         description: Also run the paid checks
         type: boolean
         default: false
+      eval_conversational_agent:
+        description: Run the opt-in live conversational agent evaluation
+        type: boolean
+        default: false
+      confirm_cost:
+        description: Type yes, 1, or true to confirm live Gemini/Vertex API cost
+        type: string
+        default: ''
   issue_comment:
     types: [created]
 
@@ -30,10 +38,11 @@ jobs:
     name: Cloud scorecard
     # Comment commands are owner-only and exact. The comment body is only compared here, never passed to a shell.
     if: >-
-      github.event_name != 'issue_comment' ||
+      (github.event_name != 'workflow_dispatch' || !inputs.eval_conversational_agent) &&
+      (github.event_name != 'issue_comment' ||
       (github.event.issue.number == 121 &&
       github.event.comment.author_association == 'OWNER' &&
-      (github.event.comment.body == '/verify' || github.event.comment.body == '/verify full'))
+      (github.event.comment.body == '/verify' || github.event.comment.body == '/verify full')))
     runs-on: ubuntu-latest
     # Paid checks poll the trust job for up to 1800s, then run three demo analyses.
     timeout-minutes: "${{ ((github.event_name == 'workflow_dispatch' && inputs.full) || (github.event_name == 'issue_comment' && github.event.comment.body == '/verify full')) && 50 || 20 }}"
@@ -112,6 +121,69 @@ jobs:
       - name: Remove runner-local captures
         if: always()
         run: rm -f scorecard.md comment.md
+
+  conversational_eval:
+    name: Conversational agent live eval
+    # Live Vertex AI execution requires an identity with roles/aiplatform.user (aiplatform.endpoints.predict).
+    # vars.GCP_VERIFIER_SA (forseti-verifier) currently holds only roles/aiplatform.viewer in
+    # infra/terraform/bootstrap/identities.json unless expanded or an eval SA/API key is configured for live dispatch.
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.eval_conversational_agent &&
+      (inputs.confirm_cost == 'yes' || inputs.confirm_cost == '1' || inputs.confirm_cost == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      GCP_REGION: ${{ vars.GCP_REGION }}
+      CLOUDSDK_CORE_DISABLE_PROMPTS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_VERIFIER_SA }}
+      - name: Resolve the private API URL
+        id: service_url
+        run: |
+          set -euo pipefail
+          url="$(gcloud run services describe forseti-api --region "$GCP_REGION" --project "$GCP_PROJECT_ID" --format='value(status.url)' --quiet)"
+          echo "::add-mask::$url"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - name: Mint the verifier identity token
+        id: verifier_id_token
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_VERIFIER_SA }}
+          token_format: id_token
+          id_token_audience: ${{ steps.service_url.outputs.url }}
+          id_token_include_email: true
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Install conversational agent dependencies
+        run: python3 -m pip install --quiet -r conversational_agent/requirements.txt
+      - name: Run conversational agent live evaluation
+        env:
+          CONFIRM_COST: ${{ inputs.confirm_cost }}
+          FORSETI_API_BASE_URL: ${{ steps.service_url.outputs.url }}
+          FORSETI_API_AUTH_MODE: gcp_id_token
+          FORSETI_API_ID_TOKEN: ${{ steps.verifier_id_token.outputs.id_token }}
+          GOOGLE_GENAI_USE_VERTEXAI: 'TRUE'
+          GOOGLE_CLOUD_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+          GOOGLE_CLOUD_LOCATION: ${{ vars.GCP_REGION }}
+        run: |
+          set -euo pipefail
+          python3 -m scripts.eval_conversational_agent --confirm-cost "$CONFIRM_COST" --output eval-report.md
+          cat eval-report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove runner-local captures
+        if: always()
+        run: rm -f eval-report.md
 
   rerun_refresh:
     name: Rerun daily refresh
