@@ -52,7 +52,7 @@ def _valid_config(
     service_account: str = "forseti-conversational-agent@forseti-505116.iam.gserviceaccount.com",
     display_name: str = DEFAULT_DISPLAY_NAME,
     auth_mode: AuthMode = "gcp_id_token",
-    model: str = "gemini-2.5-flash",
+    model: str = "gemini-2.5-flash-lite",
     requirements_path: Path = DEFAULT_REQUIREMENTS_PATH,
     extra_package: str = DEFAULT_EXTRA_PACKAGE,
     resource_name: str | None = None,
@@ -91,7 +91,7 @@ def test_load_deploy_config_normalizes_bucket_and_url_from_env():
     assert config.staging_bucket == "gs://forseti-505116-agent-engine-staging"
     assert config.forseti_api_base_url == "https://forseti-api-xyz.a.run.app"
     assert config.auth_mode == "gcp_id_token"
-    assert config.model == "gemini-2.5-flash"
+    assert config.model == "gemini-2.5-flash-lite"
     assert config.extra_package == "conversational_agent"
     assert config.requirements_path == REPO_ROOT / "conversational_agent" / "requirements.txt"
 
@@ -229,7 +229,7 @@ def test_build_adk_app_binds_target_url_and_gcp_auth_not_local_defaults(monkeypa
         _valid_config(
             forseti_api_base_url="https://forseti-api-prod.a.run.app/",
             auth_mode="gcp_id_token",
-            model="gemini-2.5-flash",
+            model="gemini-2.5-flash-lite",
         )
     )
     adk_app = build_adk_app(config)
@@ -242,7 +242,7 @@ def test_build_adk_app_binds_target_url_and_gcp_auth_not_local_defaults(monkeypa
         tool.endpoint.base_url == "https://forseti-api-prod.a.run.app"
         for tool in toolset._tools
     )
-    assert local_agent.model == "gemini-2.5-flash"
+    assert local_agent.model == "gemini-2.5-flash-lite"
     headers = toolset._header_provider(None)
     assert audiences == ["https://forseti-api-prod.a.run.app"]
     assert headers["Authorization"] == "Bearer stub-id-token"
@@ -300,7 +300,7 @@ def test_deploy_creates_new_agent_engine_when_none_exists(monkeypatch):
     assert kwargs["env_vars"] == {
         "FORSETI_API_BASE_URL": "https://forseti-api-xyz.a.run.app",
         "FORSETI_API_AUTH_MODE": "gcp_id_token",
-        "CONVERSATIONAL_AGENT_MODEL": "gemini-2.5-flash",
+        "CONVERSATIONAL_AGENT_MODEL": "gemini-2.5-flash-lite",
         "GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY": "true",
     }
 

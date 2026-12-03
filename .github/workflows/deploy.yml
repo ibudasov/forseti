@@ -419,7 +419,7 @@ jobs:
             --forseti-api-base-url "$FORSETI_API_BASE_URL" \
             --service-account "$CONVERSATIONAL_AGENT_SA" \
             --auth-mode gcp_id_token \
-            --model gemini-2.5-flash \
+            --model gemini-2.5-flash-lite \
             --json > "$RUNNER_TEMP/agent-engine-deploy.json"
 
       - name: Record deployed conversational agent
