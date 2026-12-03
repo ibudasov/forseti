@@ -528,7 +528,7 @@ def test_deploy_conversational_agent_step_passes_expected_flags_and_records_summ
     assert "--forseti-api-base-url https://forseti-api.offline.invalid" in argv
     assert "--service-account forseti-conversational-agent@offline-project.iam.gserviceaccount.com" in argv
     assert "--auth-mode gcp_id_token" in argv
-    assert "--model gemini-2.5-flash" in argv
+    assert "--model gemini-2.5-flash-lite" in argv
     assert "--json" in argv
     assert (tmp_path / "agent-engine-deploy.json").is_file()
 

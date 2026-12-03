@@ -357,7 +357,7 @@ def test_f10_t1_makefile_adk_web_target_uses_docker_compose_without_host_executi
 
 def test_f10_t1_env_example_documents_required_conversational_agent_vars():
     env_text = e2e.repo_path(".env.example").read_text(encoding="utf-8")
-    assert "CONVERSATIONAL_AGENT_MODEL=gemini-2.5-flash" in env_text
+    assert "CONVERSATIONAL_AGENT_MODEL=gemini-2.5-flash-lite" in env_text
     assert "FORSETI_API_BASE_URL=" in env_text
     assert "FORSETI_API_AUTH_MODE=none" in env_text
 

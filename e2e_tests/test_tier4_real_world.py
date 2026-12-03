@@ -432,7 +432,7 @@ def test_t4_s08_end_to_end_ci_deployment_pipeline_with_agent_engine_and_cloud_ru
     env_vars = created[0].get("env_vars") or {}
     assert env_vars.get("FORSETI_API_AUTH_MODE") == "gcp_id_token"
     assert env_vars.get("FORSETI_API_BASE_URL") == "https://forseti-api.run.app"
-    assert env_vars.get("CONVERSATIONAL_AGENT_MODEL") == "gemini-2.5-flash"
+    assert env_vars.get("CONVERSATIONAL_AGENT_MODEL") == "gemini-2.5-flash-lite"
     assert env_vars.get("GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY") == "true"
     assert created[0].get("service_account") == "forseti-conversational-agent@forseti-test.iam.gserviceaccount.com"
     assert created[0].get("extra_packages") == ["conversational_agent"]

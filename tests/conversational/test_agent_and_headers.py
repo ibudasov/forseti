@@ -54,7 +54,7 @@ def _make_readonly_context(session_id: str) -> ReadonlyContext:
 
 def test_config_defaults_and_validation():
     cfg = load_config({})
-    assert cfg.model_name == "gemini-2.5-flash"
+    assert cfg.model_name == "gemini-2.5-flash-lite"
     assert cfg.forseti_api_base_url == "http://app:8000"
     assert cfg.auth_mode == "none"
     assert cfg.allow_private_network_access is True
@@ -102,7 +102,7 @@ def test_load_openapi_spec_injects_servers_in_memory_without_mutating_disk():
 def test_build_root_agent_exposes_all_six_openapi_tools_offline(monkeypatch):
     _block_sockets(monkeypatch)
     cfg = ConversationalAgentConfig(
-        model_name="gemini-2.5-flash",
+        model_name="gemini-2.5-flash-lite",
         forseti_api_base_url="http://app:8000",
         auth_mode="none",
     )
@@ -113,7 +113,7 @@ def test_build_root_agent_exposes_all_six_openapi_tools_offline(monkeypatch):
 
     agent = build_root_agent(cfg)
     assert agent.name == "forseti_conversational_agent"
-    assert agent.model == "gemini-2.5-flash"
+    assert agent.model == "gemini-2.5-flash-lite"
     assert root_agent.name == "forseti_conversational_agent"
     canonical_tools = asyncio.run(agent.canonical_tools())
     assert {tool.name for tool in canonical_tools} == EXPECTED_TOOL_NAMES

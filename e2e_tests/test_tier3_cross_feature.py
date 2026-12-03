@@ -77,7 +77,7 @@ def test_t3_04_conversational_agent_package_imports_cleanly_with_minimal_deps(
 
     monkeypatch.delenv("CONVERSATIONAL_AGENT_MODEL", raising=False)
     agent = e2e.load_conversational_agent(reload_modules=True)
-    assert agent.model == "gemini-2.5-flash"
+    assert agent.model == "gemini-2.5-flash-lite"
 
 
 def test_t3_05_header_provider_switches_cleanly_between_none_and_gcp_id_token(

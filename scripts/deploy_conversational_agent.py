@@ -19,7 +19,7 @@ from vertexai import agent_engines
 # Mirror conversational_agent.config defaults locally so importing this CLI module
 # does not execute conversational_agent/__init__.py (which eagerly builds root_agent).
 AuthMode = Literal["none", "gcp_id_token"]
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-2.5-flash-lite"
 VALID_AUTH_MODES: frozenset[str] = frozenset({"none", "gcp_id_token"})
 
 _GCS_BUCKET_NAME_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]\Z", re.ASCII)

@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 AuthMode = Literal["none", "gcp_id_token"]
 
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-2.5-flash-lite"
 DEFAULT_API_BASE_URL = "http://app:8000"
 DEFAULT_AUTH_MODE: AuthMode = "none"
 DEFAULT_OPENAPI_SPEC_PATH = Path(__file__).resolve().parent / "openapi.json"

@@ -338,7 +338,7 @@ def test_f04_t1_requirements_txt_excludes_heavy_deps():
 def test_f05_t1_root_agent_defaults_model_to_gemini_2_5_flash(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("CONVERSATIONAL_AGENT_MODEL", raising=False)
     agent = e2e.load_conversational_agent(reload_modules=True)
-    assert agent.model == "gemini-2.5-flash"
+    assert agent.model == "gemini-2.5-flash-lite"
 
 
 def test_f05_t1_model_env_var_overrides_default_model(monkeypatch: pytest.MonkeyPatch):
