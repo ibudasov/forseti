@@ -489,7 +489,11 @@ def main(
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
         config = load_deploy_config(args, env=env)
-        result = deploy_conversational_agent(config)
+        if args.json_output:
+            with contextlib.redirect_stdout(sys.stderr):
+                result = deploy_conversational_agent(config)
+        else:
+            result = deploy_conversational_agent(config)
     except (DeployConfigError, DeploymentError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
