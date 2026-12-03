@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from importlib.metadata import version as package_version
 import re
 from pathlib import Path
 
@@ -61,7 +62,8 @@ def test_conversational_agent_requirements_are_minimal():
     req_path = PACKAGE_DIR / "requirements.txt"
     assert req_path.exists(), "conversational_agent/requirements.txt must exist"
     content = req_path.read_text(encoding="utf-8").lower()
-    assert "google-adk==2.15.0" in content
+    adk_version = package_version("google-adk").lower()
+    assert f"google-adk=={adk_version}" in content
     for forbidden in FORBIDDEN_REQUIREMENTS:
         assert forbidden not in content, f"Forbidden dependency {forbidden!r} found in requirements.txt"
 
