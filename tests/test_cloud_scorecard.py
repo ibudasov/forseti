@@ -1,18 +1,37 @@
 """Offline tests for the live cloud scorecard, driven by recorded gcloud JSON."""
 from __future__ import annotations
 
+import http.client
+import io
 import json
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, Sequence, Tuple
+from urllib.error import HTTPError, URLError
+from urllib.request import Request
 
 import pytest
 import yaml
 
-from scripts.cloud_scorecard import exit_criteria, gcp2, gcp3, gcp3b, gcp4, gcp5, gcp6
-from scripts.cloud_scorecard.environment import CloudQueryError, Environment, query_gcloud
+from scripts.cloud_scorecard import (
+    agent_engine,
+    environment as scorecard_env,
+    exit_criteria,
+    gcp2,
+    gcp3,
+    gcp3b,
+    gcp4,
+    gcp5,
+    gcp6,
+)
+from scripts.cloud_scorecard.environment import (
+    CloudQueryError,
+    Environment,
+    query_gcloud,
+    query_vertex_ai,
+)
 from scripts.cloud_scorecard.model import Check, Cost, Outcome, Status
-from scripts.cloud_scorecard.redaction import redact
+from scripts.cloud_scorecard.redaction import LONG_IDENTIFIER, redact
 from scripts.cloud_scorecard.registry import ALL_CHECKS, GROUPS, run_check, run_checks
 from scripts.cloud_scorecard.render import render_markdown
 from scripts.cloud_scorecard.__main__ import current_revision
@@ -40,11 +59,22 @@ class RecordedQueries:
         raise AssertionError(f"unrecorded query: {list(arguments)}")
 
 
-def environment(gcloud: Dict[Tuple[str, ...], Any], github: Dict[Tuple[str, ...], Any] | None = None) -> Environment:
+def environment(
+    gcloud: Dict[Tuple[str, ...], Any],
+    github: Dict[Tuple[str, ...], Any] | None = None,
+    vertex_ai: Dict[Tuple[str, ...], Any] | None = None,
+    manifest: Dict[str, Any] | None = None,
+) -> Environment:
     return Environment(
-        project=PROJECT, region="europe-west4", repository="example/repo",
-        repository_id="111", owner_id="222", manifest=fixture("manifest"),
-        gcloud=RecordedQueries(gcloud), github=RecordedQueries(github or {}),
+        project=PROJECT,
+        region="europe-west4",
+        repository="example/repo",
+        repository_id="111",
+        owner_id="222",
+        manifest=fixture("manifest") if manifest is None else manifest,
+        gcloud=RecordedQueries(gcloud),
+        github=RecordedQueries(github or {}),
+        vertex_ai=RecordedQueries(vertex_ai or {}),
     )
 
 
@@ -727,6 +757,26 @@ class TestObservability:
     def test_api_5xx_filter_excludes_pre_pr_223_cutoff(self):
         assert 'timestamp>="2026-11-19T17:30:00Z"' in gcp6.API_5XX_FILTER
 
+    def test_includes_agent_engine_metric_and_alerts(self):
+        assert "forseti/agent_engine_error_count" in gcp6.EXPECTED_METRICS
+        assert "Forseti Agent Engine logged an error" in gcp6.EXPECTED_ALERTS
+        assert "Forseti Agent Engine returned a 5xx" in gcp6.EXPECTED_ALERTS
+
+        metrics = [
+            {"name": name, "disabled": False}
+            for name in sorted(gcp6.EXPECTED_METRICS - {"forseti/agent_engine_error_count"})
+        ]
+        policies = [
+            {"displayName": name, "enabled": {"value": True}}
+            for name in sorted(gcp6.EXPECTED_ALERTS - {"Forseti Agent Engine logged an error"})
+        ]
+        env = environment({
+            ("logging", "metrics", "list"): metrics,
+            ("monitoring", "policies", "list"): policies,
+        })
+        assert gcp6.check_log_metrics(env).status is Status.FAIL
+        assert gcp6.check_alert_policies(env).status is Status.FAIL
+
 
 class TestRunner:
     def test_paid_checks_are_skipped_unless_requested(self):
@@ -797,11 +847,14 @@ class TestMarkdown:
             ("logging", "read", exit_criteria._unexpected_writers_filter(fixture("manifest"))): [],
             ("scheduler", "jobs", "describe"): None,
             ("run", "jobs", "executions", "list"): [],
+            ("run", "services", "get-iam-policy", "forseti-api"): None,
             ("storage", "buckets", "describe"): None,
         }, {
             ("repos/example/repo/actions/workflows/infra.yml/runs?event=schedule&branch=main&status=completed&per_page=1",):
                 fixture("drift_success"),
             ("repos/example/repo/actions/runs/1/jobs",): {"jobs": []},
+        }, {
+            ("projects", PROJECT, "locations", "europe-west4", "reasoningEngines"): None,
         })
         reports = run_checks(ALL_CHECKS, env, include_paid)
         return render_markdown(reports, GROUPS, "abc1234", "forseti-api-00012-abc")
@@ -818,7 +871,7 @@ class TestMarkdown:
         markdown = self.render()
 
         assert "Commit `abc1234` · Cloud Run revision `forseti-api-00012-abc`" in markdown
-        assert "✅ 16 · ❌ 2 · ⏳ 14 · ➖ 2" in markdown
+        assert "✅ 16 · ❌ 6 · ⏳ 15 · ➖ 2" in markdown
 
     def test_full_run_includes_paid_checks(self):
         assert "➖ 0" in self.render(include_paid=True)
@@ -850,6 +903,20 @@ class TestRedaction:
         text = "Commit `abc1234` · `gcp2.identities` missing ['roles/editor']"
 
         assert redact(text) == text
+
+    def test_redacts_dot_separated_jwt_with_short_segments(self):
+        jwt_short = ".".join(["eyJhbGciOiJSUzI1NiJ9", "eyJzdWIiOiJib2IifQ", "sig_1234567890abcdef"])
+        jwt_mixed = ".".join(["eyJhbGciOiJSUzI1NiJ9", "eyJzdWIiOiJib2IifQ", "sig_1234567890abcdef1234567890abcdef"])
+
+        assert redact(f"token {jwt_short}") == "token [id]"
+        assert redact(f"token {jwt_mixed}") == "token [id]"
+
+    def test_redacts_two_part_alg_none_jwt(self):
+        jwt_two_part_dot = "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0."
+        jwt_two_part_nodot = "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0"
+
+        assert redact(f"token {jwt_two_part_dot}") == "token [id]"
+        assert redact(f"token {jwt_two_part_nodot}") == "token [id]"
 
     def test_rendered_scorecard_from_sensitive_fixtures_is_clean(self):
         check = Check(
@@ -1204,3 +1271,722 @@ class TestGcp5Checks:
 
     def test_universe_coverage_pending_when_service_missing(self):
         assert gcp5.check_universe_coverage(environment({API_SERVICE: None})).status is Status.PENDING
+
+
+REASONING_ENGINES = ("projects", PROJECT, "locations", "europe-west4", "reasoningEngines")
+API_POLICY = ("run", "services", "get-iam-policy", "forseti-api")
+ARTIFACTS_POLICY = ("storage", "buckets", "get-iam-policy", f"gs://{PROJECT}-artifacts")
+STAGING_BUCKET = ("storage", "buckets", "describe", f"gs://{PROJECT}-agent-engine-staging")
+
+
+def _assert_redacted(detail: str) -> None:
+    assert redact(detail) == detail
+    for forbidden in ("@", ".iam.gserviceaccount.com", "123456789012", "gs://", "https://", "http://"):
+        assert forbidden not in detail
+    assert not LONG_IDENTIFIER.search(detail)
+
+
+def _agent_engine_environment(
+    *,
+    gcloud_overrides: Dict[Tuple[str, ...], Any] | None = None,
+    vertex_ai_overrides: Dict[Tuple[str, ...], Any] | None = None,
+    manifest_overrides: Dict[str, Any] | None = None,
+) -> Environment:
+    manifest = fixture("agent_engine_manifest")
+    if manifest_overrides:
+        manifest.update(manifest_overrides)
+    gcloud_routes: Dict[Tuple[str, ...], Any] = {
+        API_POLICY: fixture("agent_engine_api_policy"),
+        PROJECT_POLICY: fixture("agent_engine_project_policy"),
+        SECRET_POLICY: fixture("secret_policy"),
+        ARTIFACTS_POLICY: fixture("agent_engine_artifacts_policy"),
+        STAGING_BUCKET: fixture("agent_engine_staging_bucket"),
+    }
+    if gcloud_overrides:
+        gcloud_routes = {
+            **gcloud_overrides,
+            **{k: v for k, v in gcloud_routes.items() if k not in gcloud_overrides},
+        }
+    vertex_routes: Dict[Tuple[str, ...], Any] = {
+        REASONING_ENGINES: fixture("agent_engine_reasoning_engines"),
+    }
+    if vertex_ai_overrides:
+        vertex_routes = {
+            **vertex_ai_overrides,
+            **{k: v for k, v in vertex_routes.items() if k not in vertex_ai_overrides},
+        }
+    return environment(gcloud_routes, vertex_ai=vertex_routes, manifest=manifest)
+
+
+class _FakeHttpResponse:
+    def __init__(self, body: str) -> None:
+        self._body = body.encode("utf-8")
+
+    def __enter__(self) -> "_FakeHttpResponse":
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self._body
+
+
+class TestVertexAiQuery:
+    def test_paginates_and_sends_bearer_token(self, monkeypatch):
+        token_result = subprocess.CompletedProcess(
+            args=["gcloud"], returncode=0, stdout="secret-access-token\n", stderr="",
+        )
+        monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: token_result)
+        requests_seen: list[Request] = []
+        pages = [
+            json.dumps({
+                "reasoningEngines": [{"displayName": "first"}],
+                "nextPageToken": "page-2",
+            }),
+            json.dumps({
+                "reasoningEngines": [{"displayName": "second"}],
+            }),
+        ]
+
+        def fake_urlopen(request: Request, timeout: int = 120) -> _FakeHttpResponse:
+            assert timeout == scorecard_env.QUERY_TIMEOUT_SECONDS
+            requests_seen.append(request)
+            return _FakeHttpResponse(pages[len(requests_seen) - 1])
+
+        monkeypatch.setattr(scorecard_env, "urlopen", fake_urlopen)
+
+        payload = query_vertex_ai(["projects", PROJECT, "locations", "europe-west4", "reasoningEngines"])
+
+        assert payload == {"reasoningEngines": [{"displayName": "first"}, {"displayName": "second"}]}
+        assert len(requests_seen) == 2
+        assert requests_seen[0].full_url == (
+            f"https://europe-west4-aiplatform.googleapis.com/v1/projects/{PROJECT}"
+            "/locations/europe-west4/reasoningEngines?pageSize=100"
+        )
+        assert requests_seen[1].full_url.endswith("pageSize=100&pageToken=page-2")
+        assert requests_seen[0].headers["Authorization"] == "Bearer secret-access-token"
+
+    def test_404_returns_none(self, monkeypatch):
+        token_result = subprocess.CompletedProcess(
+            args=["gcloud"], returncode=0, stdout="secret-access-token\n", stderr="",
+        )
+        monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: token_result)
+
+        def raise_404(request: Request, timeout: int = 120) -> None:
+            raise HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(b"missing"))
+
+        monkeypatch.setattr(scorecard_env, "urlopen", raise_404)
+
+        assert query_vertex_ai(["projects", PROJECT, "locations", "europe-west4", "reasoningEngines"]) is None
+
+    @pytest.mark.parametrize(
+        ("exc_factory", "expected_message"),
+        [
+            (
+                lambda req: HTTPError(
+                    req.full_url, 403, "Forbidden", {}, io.BytesIO(b"secret-body"),
+                ),
+                "Vertex AI access denied",
+            ),
+            (
+                lambda req: HTTPError(
+                    req.full_url, 500, "Server Error", {}, io.BytesIO(b"internal-detail"),
+                ),
+                "Vertex AI query failed",
+            ),
+            (lambda _req: URLError("https://private.invalid/secret-token"), "Vertex AI query failed"),
+            (lambda _req: TimeoutError("timed out at https://private.invalid"), "Vertex AI query failed"),
+        ],
+    )
+    def test_http_and_network_errors_are_sanitized(self, monkeypatch, exc_factory, expected_message):
+        token_result = subprocess.CompletedProcess(
+            args=["gcloud"], returncode=0, stdout="ya29.super-secret-token\n", stderr="",
+        )
+        monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: token_result)
+
+        def fail_urlopen(request: Request, timeout: int = 120) -> None:
+            raise exc_factory(request)
+
+        monkeypatch.setattr(scorecard_env, "urlopen", fail_urlopen)
+
+        with pytest.raises(CloudQueryError) as error:
+            query_vertex_ai(["projects", PROJECT, "locations", "europe-west4", "reasoningEngines"])
+
+        assert str(error.value) == expected_message
+        for leaked in ("ya29.super-secret-token", "https://", "aiplatform.googleapis.com", "secret-body"):
+            assert leaked not in str(error.value)
+
+    def test_invalid_json_raises_sanitized_error(self, monkeypatch):
+        token_result = subprocess.CompletedProcess(
+            args=["gcloud"], returncode=0, stdout="ya29.token\n", stderr="",
+        )
+        monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: token_result)
+        monkeypatch.setattr(scorecard_env, "urlopen", lambda *_a, **_kw: _FakeHttpResponse("{bad json"))
+
+        with pytest.raises(CloudQueryError, match="Vertex AI query failed") as error:
+            query_vertex_ai(["projects", PROJECT, "locations", "europe-west4", "reasoningEngines"])
+
+        assert "ya29.token" not in str(error.value)
+
+    @pytest.mark.parametrize(
+        ("returncode", "stdout", "stderr", "expected_message"),
+        [
+            (1, "", "PERMISSION_DENIED for secret-sa@example.com", "Vertex AI access denied"),
+            (1, "", "ERROR: token failure https://secret.invalid", "gcloud could not create an access token"),
+            (0, "   \n", "", "gcloud returned an empty access token"),
+        ],
+    )
+    def test_token_errors_never_leak_stderr(self, monkeypatch, returncode, stdout, stderr, expected_message):
+        result = subprocess.CompletedProcess(
+            args=["gcloud"], returncode=returncode, stdout=stdout, stderr=stderr,
+        )
+        monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: result)
+
+        with pytest.raises(CloudQueryError) as error:
+            query_vertex_ai(["projects", PROJECT, "locations", "europe-west4", "reasoningEngines"])
+
+        assert str(error.value) == expected_message
+        assert "secret-sa@example.com" not in str(error.value)
+        assert "https://" not in str(error.value)
+
+    def test_missing_location_segment_raises_sanitized_error(self):
+        with pytest.raises(CloudQueryError, match="Vertex AI query failed"):
+            query_vertex_ai(["projects", PROJECT, "reasoningEngines"])
+
+    def test_sparse_first_page_merges_subsequent_reasoning_engines(self, monkeypatch):
+        token_result = subprocess.CompletedProcess(
+            args=["gcloud"], returncode=0, stdout="secret-access-token\n", stderr="",
+        )
+        monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: token_result)
+        pages = [
+            json.dumps({"nextPageToken": "p2"}),
+            json.dumps({"reasoningEngines": [{"displayName": "forseti-conversational-agent"}]}),
+        ]
+        call_count = 0
+
+        def fake_urlopen(_request: Request, timeout: int = 120) -> _FakeHttpResponse:
+            nonlocal call_count
+            response = _FakeHttpResponse(pages[call_count])
+            call_count += 1
+            return response
+
+        monkeypatch.setattr(scorecard_env, "urlopen", fake_urlopen)
+
+        payload = query_vertex_ai(["projects", PROJECT, "locations", "europe-west4", "reasoningEngines"])
+
+        assert payload == {"reasoningEngines": [{"displayName": "forseti-conversational-agent"}]}
+
+    def test_incomplete_read_raises_sanitized_error(self, monkeypatch):
+        token_result = subprocess.CompletedProcess(
+            args=["gcloud"], returncode=0, stdout="ya29.secret-token\n", stderr="",
+        )
+        monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: token_result)
+
+        class _IncompleteResponse(_FakeHttpResponse):
+            def read(self) -> bytes:
+                raise http.client.IncompleteRead(b"partial-secret-payload")
+
+        monkeypatch.setattr(scorecard_env, "urlopen", lambda *_a, **_kw: _IncompleteResponse(""))
+
+        with pytest.raises(CloudQueryError) as error:
+            query_vertex_ai(["projects", PROJECT, "locations", "europe-west4", "reasoningEngines"])
+
+        assert str(error.value) == "Vertex AI query failed"
+        assert "partial-secret-payload" not in str(error.value)
+        assert "ya29.secret-token" not in str(error.value)
+
+    @pytest.mark.parametrize(
+        "bad_project",
+        ["bad project\n", "bad/project", "", "bad?x=1", ".."],
+    )
+    def test_invalid_path_segment_raises_sanitized_error(self, monkeypatch, bad_project):
+        def fail_if_called(*_args, **_kwargs):
+            raise AssertionError("token or network must not be called for invalid path segments")
+
+        monkeypatch.setattr(subprocess, "run", fail_if_called)
+
+        with pytest.raises(CloudQueryError) as error:
+            query_vertex_ai(["projects", bad_project, "locations", "europe-west4", "reasoningEngines"])
+
+        assert str(error.value) == "Vertex AI query failed"
+        assert bad_project not in str(error.value) or bad_project == ""
+
+
+class TestAgentEngine:
+    def test_happy_path_passes_all_agent_engine_checks(self):
+        env = _agent_engine_environment()
+
+        for check in agent_engine.CHECKS:
+            outcome = check.run(env)
+            assert outcome.status is Status.PASS, f"{check.identifier} failed: {outcome.detail}"
+            _assert_redacted(outcome.detail)
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            None,
+            {"reasoningEngines": []},
+            "fixture:agent_engine_reasoning_engines_missing",
+        ],
+    )
+    def test_missing_agent_engine_fails_with_redacted_detail(self, payload):
+        resolved = fixture("agent_engine_reasoning_engines_missing") if isinstance(payload, str) else payload
+        env = _agent_engine_environment(vertex_ai_overrides={REASONING_ENGINES: resolved})
+
+        outcome = agent_engine.check_deployment(env)
+
+        assert outcome.status is Status.FAIL
+        _assert_redacted(outcome.detail)
+
+    def test_duplicate_or_misconfigured_deployment_fails(self):
+        one = fixture("agent_engine_reasoning_engines")["reasoningEngines"][0]
+        dup_env = _agent_engine_environment(
+            vertex_ai_overrides={REASONING_ENGINES: {"reasoningEngines": [one, one]}},
+        )
+        assert agent_engine.check_deployment(dup_env).status is Status.FAIL
+
+        wrong_loc = {
+            "reasoningEngines": [{
+                **one,
+                "name": "projects/123456789012/locations/us-central1/reasoningEngines/9876543210987654321",
+            }],
+        }
+        wrong_loc_outcome = agent_engine.check_deployment(
+            _agent_engine_environment(vertex_ai_overrides={REASONING_ENGINES: wrong_loc}),
+        )
+        assert wrong_loc_outcome.status is Status.FAIL
+        _assert_redacted(wrong_loc_outcome.detail)
+
+        inactive = {"reasoningEngines": [{**one, "state": "FAILED"}]}
+        assert agent_engine.check_deployment(
+            _agent_engine_environment(vertex_ai_overrides={REASONING_ENGINES: inactive}),
+        ).status is Status.FAIL
+
+    @pytest.mark.parametrize(
+        "fixture_name",
+        [
+            "agent_engine_reasoning_engines_wrong_sa",
+            "agent_engine_reasoning_engines_default_sa",
+            "agent_engine_reasoning_engines_missing",
+        ],
+    )
+    def test_wrong_or_missing_service_account_fails_with_redaction(self, fixture_name):
+        env = _agent_engine_environment(vertex_ai_overrides={REASONING_ENGINES: fixture(fixture_name)})
+
+        outcome = agent_engine.check_service_account(env)
+
+        assert outcome.status is Status.FAIL
+        assert "forseti-api" not in outcome.detail
+        assert "gcp-sa-aiplatform-re" not in outcome.detail
+        _assert_redacted(outcome.detail)
+
+    def test_mismatched_effective_identity_fails(self):
+        payload = fixture("agent_engine_reasoning_engines")
+        payload["reasoningEngines"][0]["spec"]["effectiveIdentity"] = (
+            "wrong@forseti-test.iam.gserviceaccount.com"
+        )
+        env = _agent_engine_environment(vertex_ai_overrides={REASONING_ENGINES: payload})
+
+        outcome = agent_engine.check_service_account(env)
+
+        assert outcome.status is Status.FAIL
+        _assert_redacted(outcome.detail)
+
+    @pytest.mark.parametrize(
+        "api_policy",
+        [
+            None,
+            {"bindings": None},
+            {"bindings": [{"role": "roles/run.invoker", "members": None}]},
+            "fixture:agent_engine_api_policy_missing_invoker",
+            {
+                "bindings": [{
+                    "role": "roles/run.invoker",
+                    "members": [f"serviceAccount:forseti-conversational-agent@{PROJECT}.iam.gserviceaccount.com"],
+                    "condition": {"title": "temp", "expression": "true"},
+                }],
+            },
+        ],
+    )
+    def test_missing_or_conditional_run_invoker_fails_with_redaction(self, api_policy):
+        resolved = fixture("agent_engine_api_policy_missing_invoker") if isinstance(api_policy, str) else api_policy
+        env = _agent_engine_environment(gcloud_overrides={API_POLICY: resolved})
+
+        outcome = agent_engine.check_api_invoker(env)
+
+        assert outcome.status is Status.FAIL
+        assert "owner@example.com" not in outcome.detail
+        _assert_redacted(outcome.detail)
+
+    def test_privilege_boundary_rejects_forbidden_project_roles(self):
+        env = _agent_engine_environment(
+            gcloud_overrides={PROJECT_POLICY: fixture("agent_engine_project_policy_forbidden")},
+        )
+
+        outcome = agent_engine.check_privilege_boundary(env)
+
+        assert outcome.status is Status.FAIL
+        assert "cloudsql" in outcome.detail
+        _assert_redacted(outcome.detail)
+
+    @pytest.mark.parametrize(
+        "forbidden_role",
+        [
+            "roles/secretmanager.secretAccessor",
+            "roles/storage.objectViewer",
+            "roles/run.developer",
+            "roles/editor",
+        ],
+    )
+    def test_privilege_boundary_rejects_other_forbidden_project_roles(self, forbidden_role):
+        policy_data = fixture("agent_engine_project_policy")
+        policy_data["bindings"].append({
+            "role": forbidden_role,
+            "members": [f"serviceAccount:forseti-conversational-agent@{PROJECT}.iam.gserviceaccount.com"],
+        })
+        env = _agent_engine_environment(gcloud_overrides={PROJECT_POLICY: policy_data})
+
+        outcome = agent_engine.check_privilege_boundary(env)
+
+        assert outcome.status is Status.FAIL
+        _assert_redacted(outcome.detail)
+
+    def test_privilege_boundary_rejects_secret_manager_grant_even_when_project_policy_none(self):
+        env = _agent_engine_environment(
+            gcloud_overrides={
+                PROJECT_POLICY: None,
+                (*SECRET_POLICY, gcp3.SECRETS[0]): fixture("agent_engine_secret_policy_forbidden"),
+                ARTIFACTS_POLICY: None,
+            },
+        )
+
+        outcome = agent_engine.check_privilege_boundary(env)
+
+        assert outcome.status is Status.FAIL
+        assert gcp3.SECRETS[0] not in outcome.detail
+        _assert_redacted(outcome.detail)
+
+    def test_privilege_boundary_rejects_artifacts_bucket_grant_even_when_secrets_none(self):
+        env = _agent_engine_environment(
+            gcloud_overrides={
+                PROJECT_POLICY: None,
+                SECRET_POLICY: None,
+                ARTIFACTS_POLICY: fixture("agent_engine_artifacts_policy_forbidden"),
+            },
+        )
+
+        outcome = agent_engine.check_privilege_boundary(env)
+
+        assert outcome.status is Status.FAIL
+        assert f"{PROJECT}-artifacts" not in outcome.detail
+        _assert_redacted(outcome.detail)
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("workflow", {"file": "deploy.yml"}),
+            ("act_as", ["forseti-api"]),
+            ("project_roles", ["aiplatform.user", "cloudsql.client"]),
+            ("project_roles", ["aiplatform.user", "secretmanager.secretAccessor"]),
+            ("project_roles", ["aiplatform.user", "storage.objectViewer"]),
+            ("conditional_project_roles", [{"role": "storage.admin", "condition": "x"}]),
+        ],
+    )
+    def test_privilege_boundary_rejects_manifest_role_violations(self, field, value):
+        manifest = fixture("agent_engine_manifest")
+        manifest["service_accounts"]["forseti-conversational-agent"][field] = value
+        env = _agent_engine_environment(manifest_overrides=manifest)
+
+        outcome = agent_engine.check_privilege_boundary(env)
+
+        assert outcome.status is Status.FAIL
+        _assert_redacted(outcome.detail)
+
+    @pytest.mark.parametrize(
+        "grant",
+        [
+            {
+                "kind": "secret",
+                "resource": "forseti-database-url",
+                "member": "forseti-conversational-agent",
+                "role": "secretmanager.secretAccessor",
+            },
+            {
+                "kind": "bucket",
+                "resource": f"{PROJECT}-artifacts",
+                "member": "forseti-conversational-agent",
+                "role": "storage.objectViewer",
+            },
+            {
+                "kind": "job",
+                "resource": "forseti-daily-refresh",
+                "member": "forseti-conversational-agent",
+                "role": "run.invoker",
+            },
+        ],
+    )
+    def test_privilege_boundary_rejects_manifest_resource_grants(self, grant):
+        manifest = fixture("agent_engine_manifest")
+        manifest["resource_grants"].append(grant)
+        env = _agent_engine_environment(manifest_overrides=manifest)
+
+        outcome = agent_engine.check_privilege_boundary(env)
+
+        assert outcome.status is Status.FAIL
+        assert grant["resource"] not in outcome.detail
+        _assert_redacted(outcome.detail)
+
+    def test_privilege_boundary_rejects_manifest_state_grants(self):
+        manifest = fixture("agent_engine_manifest")
+        manifest["state_grants"] = [
+            {
+                "member": "forseti-conversational-agent",
+                "role": "storage.objectViewer",
+                "prefix": "main/",
+            }
+        ]
+        env = _agent_engine_environment(manifest_overrides=manifest)
+
+        outcome = agent_engine.check_privilege_boundary(env)
+
+        assert outcome.status is Status.FAIL
+        assert "state bucket" in outcome.detail
+        _assert_redacted(outcome.detail)
+
+    @pytest.mark.parametrize(
+        "policy_payload",
+        [
+            {"bindings": None},
+            {"bindings": [{"role": "roles/aiplatform.user", "members": None}]},
+        ],
+    )
+    def test_privilege_boundary_handles_null_bindings_and_members(self, policy_payload):
+        env = _agent_engine_environment(
+            gcloud_overrides={
+                PROJECT_POLICY: policy_payload,
+                SECRET_POLICY: policy_payload,
+                ARTIFACTS_POLICY: policy_payload,
+            },
+        )
+
+        outcome = agent_engine.check_privilege_boundary(env)
+
+        assert outcome.status is Status.PASS
+        _assert_redacted(outcome.detail)
+
+    def test_staging_bucket_pending_pass_and_fail(self):
+        pending = agent_engine.check_staging_bucket(
+            _agent_engine_environment(gcloud_overrides={STAGING_BUCKET: None}),
+        )
+        assert pending.status is Status.PENDING
+        _assert_redacted(pending.detail)
+
+        snake_bucket = {
+            "location": "europe-west4",
+            "uniform_bucket_level_access": True,
+            "public_access_prevention": "enforced",
+            "versioning_enabled": True,
+            "lifecycle_config": {
+                "rule": [{
+                    "action": {"type": "Delete"},
+                    "condition": {"num_newer_versions": 3, "days_since_noncurrent_time": 30, "isLive": False},
+                }],
+            },
+        }
+        passed = agent_engine.check_staging_bucket(
+            _agent_engine_environment(gcloud_overrides={STAGING_BUCKET: snake_bucket}),
+        )
+        assert passed.status is Status.PASS
+        _assert_redacted(passed.detail)
+
+        failed = agent_engine.check_staging_bucket(
+            _agent_engine_environment(
+                gcloud_overrides={STAGING_BUCKET: fixture("agent_engine_staging_bucket_misconfigured")},
+            ),
+        )
+        assert failed.status is Status.FAIL
+        _assert_redacted(failed.detail)
+
+    def test_end_to_end_markdown_redacts_negative_agent_engine_outcomes(self):
+        env = _agent_engine_environment(
+            vertex_ai_overrides={REASONING_ENGINES: fixture("agent_engine_reasoning_engines_wrong_sa")},
+            gcloud_overrides={
+                API_POLICY: fixture("agent_engine_api_policy_missing_invoker"),
+                PROJECT_POLICY: fixture("agent_engine_project_policy_forbidden"),
+                (*SECRET_POLICY, gcp3.SECRETS[0]): fixture("agent_engine_secret_policy_forbidden"),
+                ARTIFACTS_POLICY: fixture("agent_engine_artifacts_policy_forbidden"),
+                STAGING_BUCKET: fixture("agent_engine_staging_bucket_misconfigured"),
+            },
+        )
+        reports = run_checks(agent_engine.CHECKS, env, include_paid=False)
+        markdown = redact(render_markdown(reports, [agent_engine.GROUP], "abc1234", "forseti-api-00012-abc"))
+
+        assert "### Agent Engine" in markdown
+        assert "✅ 1 · ❌ 4 · ⏳ 0 · ➖ 0" in markdown
+        for leaked in (
+            "@",
+            ".iam.gserviceaccount.com",
+            "123456789012",
+            "9876543210987654321",
+            "gs://",
+            "https://",
+        ):
+            assert leaked not in markdown
+
+    def test_staging_bucket_handles_json_null_subobjects_without_crashing(self):
+        null_subobjects_bucket = {
+            "location": "europe-west4",
+            "iamConfiguration": None,
+            "uniformBucketLevelAccess": None,
+            "versioning": None,
+            "lifecycle": None,
+            "lifecycle_config": None,
+        }
+        outcome = agent_engine.check_staging_bucket(
+            _agent_engine_environment(gcloud_overrides={STAGING_BUCKET: null_subobjects_bucket}),
+        )
+        assert outcome.status is Status.FAIL
+        _assert_redacted(outcome.detail)
+
+        null_rule_bucket = {
+            "location": "europe-west4",
+            "iamConfiguration": {"uniformBucketLevelAccess": None, "publicAccessPrevention": "enforced"},
+            "uniform_bucket_level_access": True,
+            "versioning": {"enabled": True},
+            "lifecycle": {"rule": [{"action": None, "condition": None}]},
+        }
+        outcome_rule = agent_engine.check_staging_bucket(
+            _agent_engine_environment(gcloud_overrides={STAGING_BUCKET: null_rule_bucket}),
+        )
+        assert outcome_rule.status is Status.FAIL
+        assert "missing ARCHIVED noncurrent-version Delete lifecycle rule" in outcome_rule.detail
+        _assert_redacted(outcome_rule.detail)
+
+        non_delete_rule_bucket = {
+            "location": "europe-west4",
+            "uniform_bucket_level_access": True,
+            "public_access_prevention": "enforced",
+            "versioning_enabled": True,
+            "lifecycle": {"rule": [{"action": {"type": "SetStorageClass"}, "condition": {"age": 30}}]},
+        }
+        assert (
+            agent_engine.check_staging_bucket(
+                _agent_engine_environment(gcloud_overrides={STAGING_BUCKET: non_delete_rule_bucket}),
+            ).status
+            is Status.FAIL
+        )
+
+    def test_privilege_boundary_allows_explicit_null_condition_in_project_policy(self):
+        policy_with_null_condition = {
+            "bindings": [
+                {
+                    "role": "roles/aiplatform.user",
+                    "members": [f"serviceAccount:forseti-conversational-agent@{PROJECT}.iam.gserviceaccount.com"],
+                    "condition": None,
+                },
+                {
+                    "role": "roles/cloudtrace.agent",
+                    "members": [f"serviceAccount:forseti-conversational-agent@{PROJECT}.iam.gserviceaccount.com"],
+                    "condition": None,
+                },
+                {
+                    "role": "roles/logging.logWriter",
+                    "members": [f"serviceAccount:forseti-conversational-agent@{PROJECT}.iam.gserviceaccount.com"],
+                    "condition": None,
+                },
+            ]
+        }
+        outcome = agent_engine.check_privilege_boundary(
+            _agent_engine_environment(gcloud_overrides={PROJECT_POLICY: policy_with_null_condition}),
+        )
+        assert outcome.status is Status.PASS
+        _assert_redacted(outcome.detail)
+
+    def test_agent_engine_uncovered_branches_region_list_spec_grants_and_pending(self):
+        one = fixture("agent_engine_reasoning_engines")["reasoningEngines"][0]
+        # List response + non-dict response
+        list_env = _agent_engine_environment(vertex_ai_overrides={REASONING_ENGINES: [one]})
+        assert agent_engine.check_deployment(list_env).status is Status.PASS
+        bad_env = _agent_engine_environment(vertex_ai_overrides={REASONING_ENGINES: "unexpected"})
+        assert agent_engine.check_deployment(bad_env).status is Status.FAIL
+
+        # Region mismatch
+        wrong_region_env = Environment(
+            project=PROJECT,
+            region="us-central1",
+            repository="example/repo",
+            repository_id="111",
+            owner_id="222",
+            manifest=fixture("agent_engine_manifest"),
+            gcloud=RecordedQueries({}),
+            github=RecordedQueries({}),
+            vertex_ai=RecordedQueries({}),
+        )
+        assert agent_engine.check_deployment(wrong_region_env).status is Status.FAIL
+
+        # Missing/non-mapping spec on service account check
+        no_spec_env = _agent_engine_environment(
+            vertex_ai_overrides={REASONING_ENGINES: {"reasoningEngines": [{"displayName": agent_engine.DISPLAY_NAME}]}},
+        )
+        assert agent_engine.check_service_account(no_spec_env).status is Status.FAIL
+
+        # Manifest unexpected resource kind + non-prefixed unexpected role
+        manifest = fixture("agent_engine_manifest")
+        manifest["service_accounts"]["forseti-conversational-agent"]["project_roles"].append("viewer")
+        manifest["resource_grants"].append({
+            "kind": "topic",
+            "resource": "forseti-topic",
+            "member": "forseti-conversational-agent",
+            "role": "pubsub.publisher",
+        })
+        manifest_outcome = agent_engine.check_privilege_boundary(
+            _agent_engine_environment(manifest_overrides=manifest),
+        )
+        assert manifest_outcome.status is Status.FAIL
+        assert "unexpected project role" in manifest_outcome.detail
+        assert "unexpected resource" in manifest_outcome.detail
+
+        # Pending when project IAM policy is unavailable and secret/artifact policies are clean
+        pending_env = _agent_engine_environment(
+            gcloud_overrides={
+                PROJECT_POLICY: None,
+                SECRET_POLICY: {"bindings": []},
+                ARTIFACTS_POLICY: {"bindings": []},
+            },
+        )
+        assert agent_engine.check_privilege_boundary(pending_env).status is Status.PENDING
+
+
+class TestScorecardEnvironmentEdgeCases:
+    def test_query_gcloud_and_query_github_parse_stdout(self, monkeypatch):
+        ok_proc = subprocess.CompletedProcess(args=["gcloud"], returncode=0, stdout='{"ok": true}', stderr="")
+        monkeypatch.setattr(subprocess, "run", lambda *_a, **_kw: ok_proc)
+        assert query_gcloud(["projects", "list"]) == {"ok": True}
+        assert scorecard_env.query_github(["user"]) == {"ok": True}
+
+    def test_vertex_ai_invalid_region_and_non_dict_and_repeated_page_token(self, monkeypatch):
+        with pytest.raises(CloudQueryError, match="Vertex AI query failed"):
+            query_vertex_ai(["projects", PROJECT, "locations", "BAD_REGION", "reasoningEngines"])
+
+        token_proc = subprocess.CompletedProcess(args=["gcloud"], returncode=0, stdout="tok\n", stderr="")
+        monkeypatch.setattr(subprocess, "run", lambda *_a, **_kw: token_proc)
+        monkeypatch.setattr(scorecard_env, "_vertex_ai_get", lambda *_a, **_kw: [{"displayName": "x"}])
+        assert query_vertex_ai(["projects", PROJECT, "locations", "europe-west4", "reasoningEngines"]) == [
+            {"displayName": "x"}
+        ]
+
+        monkeypatch.setattr(
+            scorecard_env, "_vertex_ai_get", lambda *_a, **_kw: {"reasoningEngines": [], "nextPageToken": "loop"}
+        )
+        with pytest.raises(CloudQueryError, match="Vertex AI query failed"):
+            query_vertex_ai(["projects", PROJECT, "locations", "europe-west4", "reasoningEngines"])
+
+    def test_access_token_subprocess_error_sanitized(self, monkeypatch):
+        def raise_os_error(*_a, **_kw):
+            raise OSError("secret-binary-path")
+
+        monkeypatch.setattr(subprocess, "run", raise_os_error)
+        with pytest.raises(CloudQueryError, match="gcloud could not create an access token") as exc:
+            scorecard_env._access_token()
+        assert "secret-binary-path" not in str(exc.value)

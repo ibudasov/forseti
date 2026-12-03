@@ -62,10 +62,11 @@ both layers, this generated documentation, and future live IAM verification
 | `forseti-jobs` | Cloud Run data jobs | aiplatform.user, cloudsql.client, cloudtrace.agent, logging.logWriter, monitoring.metricWriter | None | Runtime only |
 | `forseti-housekeeping` | Database housekeeping; exclusive reader of owner DB secrets (GCP-3b) | cloudsql.client, logging.logWriter | None | Runtime only |
 | `forseti-scheduler` | Cloud Scheduler; invokes daily refresh job (GCP-5) | None | None | Runtime only |
+| `forseti-conversational-agent` | Vertex AI Agent Engine conversational agent; invokes private Cloud Run API only | aiplatform.user, cloudtrace.agent, logging.logWriter | None | Runtime only |
 | `forseti-tf-plan` | Read-only infrastructure plans and drift checks | viewer, iam.securityReviewer | None | infra.yml on main; no environment |
 | `forseti-tf-apply` | Approved infrastructure applies; no identity or billing administration | run.admin, cloudsql.admin, secretmanager.admin, artifactregistry.admin, cloudscheduler.admin, monitoring.editor, logging.configWriter, storage.admin (exclude_state_bucket) | forseti-api, forseti-jobs, forseti-housekeeping, forseti-scheduler | infra.yml on main; gcp-infra |
-| `forseti-deployer` | Deploy application images from main | run.developer, artifactregistry.writer | forseti-api, forseti-jobs, forseti-housekeeping | deploy.yml on main; gcp-dev |
-| `forseti-verifier` | Read-only verification; may execute the trust job with CONFIRM_COST; no secret values or table data | run.viewer, cloudsql.viewer, secretmanager.viewer, iam.securityReviewer, iam.workloadIdentityPoolViewer, logging.viewer, monitoring.viewer, cloudtrace.user, cloudscheduler.viewer, artifactregistry.reader | None | ops.yml on main; no environment |
+| `forseti-deployer` | Deploy application images and conversational agent from main | run.developer, artifactregistry.writer, aiplatform.user | forseti-api, forseti-jobs, forseti-housekeeping, forseti-conversational-agent | deploy.yml on main; gcp-dev |
+| `forseti-verifier` | Read-only verification; may execute the trust job with CONFIRM_COST; no secret values or table data | run.viewer, cloudsql.viewer, secretmanager.viewer, iam.securityReviewer, iam.workloadIdentityPoolViewer, logging.viewer, monitoring.viewer, cloudtrace.user, cloudscheduler.viewer, artifactregistry.reader, aiplatform.viewer | None | ops.yml on main; no environment |
 
 | State identity | Role | Object prefix |
 |---|---|---|
@@ -85,12 +86,17 @@ both layers, this generated documentation, and future live IAM verification
 | service | forseti-api | owner | run.invoker |
 | service | forseti-api | forseti-deployer | run.invoker |
 | service | forseti-api | forseti-verifier | run.invoker |
+| service | forseti-api | forseti-conversational-agent | run.invoker |
 | job | forseti-trust-check | forseti-verifier | run.jobsExecutorWithOverrides |
 | job | forseti-daily-refresh | forseti-scheduler | run.invoker |
 | job | forseti-daily-refresh | forseti-verifier | run.invoker |
 | bucket | forseti-505116-artifacts | forseti-jobs | storage.objectUser |
 | bucket | forseti-505116-artifacts | forseti-verifier | storage.legacyBucketReader |
 | bucket | forseti-505116-artifacts | forseti-verifier | storage.objectViewer |
+| bucket | forseti-505116-agent-engine-staging | forseti-deployer | storage.legacyBucketReader |
+| bucket | forseti-505116-agent-engine-staging | forseti-deployer | storage.objectUser |
+| bucket | forseti-505116-agent-engine-staging | forseti-conversational-agent | storage.objectViewer |
+| bucket | forseti-505116-agent-engine-staging | forseti-verifier | storage.legacyBucketReader |
 <!-- END GENERATED IAM -->
 
 Resource grants are initially empty because the later secrets, services,

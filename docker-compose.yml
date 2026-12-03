@@ -37,6 +37,31 @@ services:
       - ./app:/app/app
       - ${HOME}/.config/gcloud/application_default_credentials.json:/home/forseti/.config/gcloud/application_default_credentials.json:ro
 
+  adk-web:
+    image: forseti-app
+    build: *app-build
+    ports:
+      - "8010:8010"
+    env_file:
+      - .env
+    command:
+      - python
+      - -m
+      - google.adk.cli
+      - web
+      - conversational_agent
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8010"
+      - --no_use_local_storage
+      - --no-reload
+    depends_on:
+      - app
+    volumes:
+      - ./conversational_agent:/app/conversational_agent:ro
+      - ${HOME}/.config/gcloud/application_default_credentials.json:/home/forseti/.config/gcloud/application_default_credentials.json:ro
+
   infra-tools:
     image: forseti-app
     build: *app-build

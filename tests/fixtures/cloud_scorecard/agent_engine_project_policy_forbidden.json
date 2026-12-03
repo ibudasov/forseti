@@ -1,0 +1,12 @@
+{
+  "bindings": [
+    {
+      "role": "roles/aiplatform.user",
+      "members": ["serviceAccount:forseti-conversational-agent@forseti-test.iam.gserviceaccount.com"]
+    },
+    {
+      "role": "roles/cloudsql.client",
+      "members": ["serviceAccount:forseti-conversational-agent@forseti-test.iam.gserviceaccount.com"]
+    }
+  ]
+}

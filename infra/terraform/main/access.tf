@@ -15,7 +15,8 @@ locals {
     "forseti-daily-refresh" = google_cloud_run_v2_job.daily_refresh.name
   }
   bucket_resources = {
-    "${var.project_id}-artifacts" = google_storage_bucket.artifacts.name
+    "${var.project_id}-artifacts"            = google_storage_bucket.artifacts.name
+    "${var.project_id}-agent-engine-staging" = google_storage_bucket.agent_engine_staging.name
   }
   resource_grants = {
     for grant in local.identities.resource_grants :

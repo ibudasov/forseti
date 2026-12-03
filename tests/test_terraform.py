@@ -10,7 +10,8 @@ import sys
 import pytest
 
 from scripts import check_terraform_policy as policy
-from scripts import iam_doc, terraform_cli
+from scripts import doc_coverage, iam_doc, terraform_cli
+from scripts.cloud_scorecard import exit_criteria
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -317,6 +318,11 @@ def test_custom_metric_alerts_wait_for_their_logging_metrics():
             "cloud_run_revision",
             r'metric.label.cost_status!=\"priced\"',
         ),
+        "agent_engine_errors": (
+            "agent_engine_error_count",
+            "aiplatform.googleapis.com/ReasoningEngine",
+            None,
+        ),
     }
 
     for alert_policy, (metric, resource_type, label_filter) in expected_filters.items():
@@ -568,3 +574,79 @@ def test_daily_refresh_job_and_scheduler_configuration():
     assert ("job", "forseti-daily-refresh", "forseti-verifier", "run.invoker") in grants
     assert ("bucket", "forseti-505116-artifacts", "forseti-verifier", "storage.legacyBucketReader") in grants
     assert ("bucket", "forseti-505116-artifacts", "forseti-verifier", "storage.objectViewer") in grants
+
+
+def test_conversational_agent_least_privilege_boundaries():
+    manifest = json.loads((ROOT / "infra/terraform/bootstrap/identities.json").read_text())
+    accounts = manifest["service_accounts"]
+
+    agent = accounts["forseti-conversational-agent"]
+    assert agent["workflow"] is None
+    assert agent["act_as"] == []
+    assert not agent.get("conditional_project_roles")
+    assert set(agent["project_roles"]) == {
+        "aiplatform.user",
+        "cloudtrace.agent",
+        "logging.logWriter",
+    }
+    assert not any(
+        role.startswith(("cloudsql.", "secretmanager.", "storage.", "run."))
+        for role in agent["project_roles"]
+    )
+    assert "forseti-conversational-agent" not in exit_criteria._resource_mutators(manifest)
+
+    agent_grants = {
+        (g["kind"], g["resource"], g["role"])
+        for g in manifest["resource_grants"]
+        if g["member"] == "forseti-conversational-agent"
+    }
+    assert agent_grants == {
+        ("service", "forseti-api", "run.invoker"),
+        ("bucket", "forseti-505116-agent-engine-staging", "storage.objectViewer"),
+    }
+    assert not any(g[0] in {"secret", "job"} for g in agent_grants)
+    assert not any(g[1] == "forseti-505116-artifacts" for g in agent_grants)
+
+    deployer = accounts["forseti-deployer"]
+    assert "aiplatform.user" in deployer["project_roles"]
+    assert "forseti-conversational-agent" in deployer["act_as"]
+    grants = {(g["kind"], g["resource"], g["member"], g["role"]) for g in manifest["resource_grants"]}
+    assert ("bucket", "forseti-505116-agent-engine-staging", "forseti-deployer", "storage.legacyBucketReader") in grants
+    assert ("bucket", "forseti-505116-agent-engine-staging", "forseti-deployer", "storage.objectUser") in grants
+    assert ("bucket", "forseti-505116-agent-engine-staging", "forseti-verifier", "storage.legacyBucketReader") in grants
+
+    verifier = accounts["forseti-verifier"]
+    assert "aiplatform.viewer" in verifier["project_roles"]
+    assert "forseti-verifier" not in exit_criteria._resource_mutators(manifest)
+
+
+def test_terraform_policy_passes_on_repository_layers():
+    assert policy.check_layer(ROOT / "infra/terraform/bootstrap") == []
+    assert policy.check_layer(ROOT / "infra/terraform/main") == []
+    identities = ROOT / "infra/terraform/bootstrap/identities.json"
+    assert policy.check_public_members(identities.read_text(), str(identities)) == []
+
+
+def test_architecture_doc_covers_all_declared_main_resources():
+    declared = doc_coverage.declared_resources(ROOT / "infra/terraform/main")
+    document = (ROOT / "docs/architecture-gcp.md").read_text()
+
+    assert "google_storage_bucket.agent_engine_staging" in declared
+    assert "google_logging_metric.agent_engine_error_count" in declared
+    assert "google_monitoring_alert_policy.agent_engine_errors" in declared
+    assert "google_monitoring_alert_policy.agent_engine_5xx" in declared
+    assert doc_coverage.undocumented(declared, document) == []
+
+
+def test_agent_engine_staging_bucket_and_access_registration():
+    storage = (ROOT / "infra/terraform/main/storage.tf").read_text()
+    outputs = (ROOT / "infra/terraform/main/outputs.tf").read_text()
+    access = (ROOT / "infra/terraform/main/access.tf").read_text()
+
+    assert 'resource "google_storage_bucket" "agent_engine_staging"' in storage
+    assert 'name                        = "${var.project_id}-agent-engine-staging"' in storage
+    assert "uniform_bucket_level_access = true" in storage
+    assert 'public_access_prevention    = "enforced"' in storage
+    assert "force_destroy               = false" in storage
+    assert 'output "agent_engine_staging_bucket"' in outputs
+    assert '"${var.project_id}-agent-engine-staging" = google_storage_bucket.agent_engine_staging.name' in access

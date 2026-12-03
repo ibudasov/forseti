@@ -373,3 +373,64 @@ resource "google_monitoring_alert_policy" "unpriced_run" {
     }
   }
 }
+
+resource "google_logging_metric" "agent_engine_error_count" {
+  name   = "forseti/agent_engine_error_count"
+  filter = "resource.type=\"aiplatform.googleapis.com/ReasoningEngine\" AND severity>=ERROR"
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+  }
+}
+
+resource "google_monitoring_alert_policy" "agent_engine_errors" {
+  depends_on = [google_logging_metric.agent_engine_error_count]
+
+  display_name          = "Forseti Agent Engine logged an error"
+  combiner              = "OR"
+  enabled               = true
+  notification_channels = [google_monitoring_notification_channel.owner_email.name]
+
+  conditions {
+    display_name = "Reasoning Engine error logs"
+    condition_threshold {
+      filter          = "metric.type=\"logging.googleapis.com/user/forseti/agent_engine_error_count\" AND resource.type=\"aiplatform.googleapis.com/ReasoningEngine\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+      duration        = "0s"
+      aggregations {
+        alignment_period   = "60s"
+        per_series_aligner = "ALIGN_SUM"
+      }
+      trigger {
+        count = 1
+      }
+    }
+  }
+}
+
+resource "google_monitoring_alert_policy" "agent_engine_5xx" {
+  display_name          = "Forseti Agent Engine returned a 5xx"
+  combiner              = "OR"
+  enabled               = true
+  notification_channels = [google_monitoring_notification_channel.owner_email.name]
+
+  conditions {
+    display_name = "Reasoning Engine 5xx responses"
+    condition_threshold {
+      filter          = "metric.type=\"aiplatform.googleapis.com/reasoning_engine/request_count\" AND resource.type=\"aiplatform.googleapis.com/ReasoningEngine\" AND metric.label.response_code_class=\"5xx\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+      duration        = "0s"
+      aggregations {
+        alignment_period   = "60s"
+        per_series_aligner = "ALIGN_SUM"
+      }
+      trigger {
+        count = 1
+      }
+    }
+  }
+}

@@ -24,6 +24,12 @@
       "act_as": [],
       "workflow": null
     },
+    "forseti-conversational-agent": {
+      "purpose": "Vertex AI Agent Engine conversational agent; invokes private Cloud Run API only",
+      "project_roles": ["aiplatform.user", "cloudtrace.agent", "logging.logWriter"],
+      "act_as": [],
+      "workflow": null
+    },
     "forseti-tf-plan": {
       "purpose": "Read-only infrastructure plans and drift checks",
       "project_roles": ["viewer", "iam.securityReviewer"],
@@ -38,14 +44,14 @@
       "workflow": {"file": "infra.yml", "environment": "gcp-infra", "events": ["push", "workflow_dispatch"]}
     },
     "forseti-deployer": {
-      "purpose": "Deploy application images from main",
-      "project_roles": ["run.developer", "artifactregistry.writer"],
-      "act_as": ["forseti-api", "forseti-jobs", "forseti-housekeeping"],
+      "purpose": "Deploy application images and conversational agent from main",
+      "project_roles": ["run.developer", "artifactregistry.writer", "aiplatform.user"],
+      "act_as": ["forseti-api", "forseti-jobs", "forseti-housekeeping", "forseti-conversational-agent"],
       "workflow": {"file": "deploy.yml", "environment": "gcp-dev", "events": ["workflow_run", "workflow_dispatch"]}
     },
     "forseti-verifier": {
       "purpose": "Read-only verification; may execute the trust job with CONFIRM_COST; no secret values or table data",
-      "project_roles": ["run.viewer", "cloudsql.viewer", "secretmanager.viewer", "iam.securityReviewer", "iam.workloadIdentityPoolViewer", "logging.viewer", "monitoring.viewer", "cloudtrace.user", "cloudscheduler.viewer", "artifactregistry.reader"],
+      "project_roles": ["run.viewer", "cloudsql.viewer", "secretmanager.viewer", "iam.securityReviewer", "iam.workloadIdentityPoolViewer", "logging.viewer", "monitoring.viewer", "cloudtrace.user", "cloudscheduler.viewer", "artifactregistry.reader", "aiplatform.viewer"],
       "act_as": [],
       "workflow": {"file": "ops.yml", "environment": null, "events": ["workflow_dispatch", "schedule", "workflow_run", "issue_comment"]}
     }
@@ -66,11 +72,16 @@
     {"kind": "service", "resource": "forseti-api", "member": "owner", "role": "run.invoker"},
     {"kind": "service", "resource": "forseti-api", "member": "forseti-deployer", "role": "run.invoker"},
     {"kind": "service", "resource": "forseti-api", "member": "forseti-verifier", "role": "run.invoker"},
+    {"kind": "service", "resource": "forseti-api", "member": "forseti-conversational-agent", "role": "run.invoker"},
     {"kind": "job", "resource": "forseti-trust-check", "member": "forseti-verifier", "role": "run.jobsExecutorWithOverrides"},
     {"kind": "job", "resource": "forseti-daily-refresh", "member": "forseti-scheduler", "role": "run.invoker"},
     {"kind": "job", "resource": "forseti-daily-refresh", "member": "forseti-verifier", "role": "run.invoker"},
     {"kind": "bucket", "resource": "forseti-505116-artifacts", "member": "forseti-jobs", "role": "storage.objectUser"},
     {"kind": "bucket", "resource": "forseti-505116-artifacts", "member": "forseti-verifier", "role": "storage.legacyBucketReader"},
-    {"kind": "bucket", "resource": "forseti-505116-artifacts", "member": "forseti-verifier", "role": "storage.objectViewer"}
+    {"kind": "bucket", "resource": "forseti-505116-artifacts", "member": "forseti-verifier", "role": "storage.objectViewer"},
+    {"kind": "bucket", "resource": "forseti-505116-agent-engine-staging", "member": "forseti-deployer", "role": "storage.legacyBucketReader"},
+    {"kind": "bucket", "resource": "forseti-505116-agent-engine-staging", "member": "forseti-deployer", "role": "storage.objectUser"},
+    {"kind": "bucket", "resource": "forseti-505116-agent-engine-staging", "member": "forseti-conversational-agent", "role": "storage.objectViewer"},
+    {"kind": "bucket", "resource": "forseti-505116-agent-engine-staging", "member": "forseti-verifier", "role": "storage.legacyBucketReader"}
   ]
 }

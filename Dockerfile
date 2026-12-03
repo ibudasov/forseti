@@ -32,6 +32,7 @@ COPY alembic.ini ./
 COPY migrations/ ./migrations/
 COPY app/ ./app/
 COPY agents/ ./agents/
+COPY conversational_agent/ ./conversational_agent/
 COPY scripts/ ./scripts/
 
 USER 10001

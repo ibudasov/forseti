@@ -1,0 +1,12 @@
+{
+  "reasoningEngines": [
+    {
+      "name": "projects/123456789012/locations/europe-west4/reasoningEngines/9876543210987654321",
+      "displayName": "forseti-conversational-agent",
+      "state": "ACTIVE",
+      "spec": {
+        "effectiveIdentity": "service-123456789012@gcp-sa-aiplatform-re.iam.gserviceaccount.com"
+      }
+    }
+  ]
+}

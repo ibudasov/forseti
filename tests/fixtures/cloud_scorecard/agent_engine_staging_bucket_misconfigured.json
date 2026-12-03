@@ -1,0 +1,11 @@
+{
+  "location": "US-CENTRAL1",
+  "iamConfiguration": {
+    "uniformBucketLevelAccess": {"enabled": false},
+    "publicAccessPrevention": "inherited"
+  },
+  "versioning": {"enabled": false},
+  "lifecycle": {
+    "rule": []
+  }
+}

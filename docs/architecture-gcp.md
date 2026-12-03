@@ -7,10 +7,13 @@ infrastructure is Terraform applied through reviewed pipelines.
 ```mermaid
 flowchart LR
   Owner([Owner / verifier]) -->|ID token| API[Cloud Run: forseti-api]
+  AgentEngine[Vertex AI Agent Engine: forseti-conversational-agent] -->|ID token| API
   Scheduler[Cloud Scheduler] -.->|GCP-5| Refresh[Cloud Run job: daily refresh]
   API --> SQL[(Cloud SQL Postgres 15 + pgvector)]
   API --> Vertex[Vertex AI Gemini]
   API --> Trace[Cloud Trace / Logging]
+  AgentEngine --> Trace
+  AgentEngine --> Logs
   Housekeeping[Job: forseti-housekeeping] -->|migrations| SQL
   Trust[Job: forseti-trust-check] --> SQL
   Trust --> Vertex
@@ -21,13 +24,15 @@ flowchart LR
   Secrets[Secret Manager] --> API
   Secrets --> Housekeeping
   Deploy[GitHub Actions: deploy / infra / ops] -->|OIDC federation| API
+  Deploy -->|staging bundle| StagingGCS[(GCS staging bucket)]
 ```
 
 ## Components and reasoning
 
 | Component | Choice | Why |
 |---|---|---|
-| API | Cloud Run service `forseti-api`, 1 vCPU / 1 GiB, 0–2 instances, concurrency 4 | Scale-to-zero keeps cost near nothing for a single-user system. The pipeline is plain request/response Python, so Cloud Run is enough. **Agent Engine** is deferred to Week 11: it adds managed sessions we do not need while the deterministic spine (ADR 005) owns orchestration. |
+| API | Cloud Run service `forseti-api`, 1 vCPU / 1 GiB, 0–2 instances, concurrency 4 | Scale-to-zero keeps cost near nothing for a single-user system. The deterministic spine (ADR 005) and Cloud SQL boundary stay in Cloud Run, while the conversational ADK agent runs separately on Vertex AI Agent Engine and calls `forseti-api` over ID-token-authenticated HTTPS. |
+| Conversational Agent | Vertex AI Agent Engine (`europe-west4`) as `forseti-conversational-agent` | Hosts the managed ADK conversational session loop using only the private `forseti-api` contract, with zero direct access to Cloud SQL, Secret Manager, or raw artifacts. |
 | Database | Cloud SQL Postgres 15, `db-f1-micro`, zonal | Cheapest tier that supports pgvector (ADR 001). Data is reproducible from ingestion, so HA is not worth its cost yet. |
 | Jobs | Cloud Run jobs `forseti-housekeeping`, `forseti-trust-check`, and `forseti-daily-refresh` | Same image as the API; `forseti-daily-refresh` runs daily after the post-close schedule (gen2, 2 GiB, 3600s, 1 retry; non-trading days only log a heartbeat) and archives raw inputs to GCS. |
 | Models | Vertex AI Gemini through the `forseti-api`/`forseti-jobs` identities | No API keys; billed to the project. |
@@ -68,6 +73,7 @@ copied here.
 | Database URL, Alpha Vantage key, owner DB URL, app DB password | Secret Manager | Mounted as env vars; only the named identities can read them |
 | Terraform state | `forseti-505116-tfstate` bucket | Never in git |
 | Trust and evaluation reports | `gs://forseti-505116-artifacts/reports/` | Written by `forseti-trust-check`; `reports/` expires after 180 days |
+| Agent Engine staging bundles | `gs://forseti-505116-agent-engine-staging/` | Written by `forseti-deployer`; read by `forseti-conversational-agent`; versioned with archived-version pruning |
 | Container images | Artifact Registry | Cleanup policies enforced |
 
 ## Deployed Terraform resources
@@ -86,7 +92,8 @@ Every resource in `infra/terraform/main` must be mentioned here; the nightly
 | `google_cloud_run_v2_job_iam_member.grants` | Job invokers (verifier runs the trust check) |
 | `google_cloud_run_v2_job_iam_binding.trust_check_invoker` | Prevents the broader job invoker role |
 | `google_storage_bucket.artifacts` | Private artifacts bucket for trust reports |
-| `google_storage_bucket_iam_member.grants` | Bucket object access for `forseti-jobs` |
+| `google_storage_bucket.agent_engine_staging` | Private staging bucket for Vertex AI Agent Engine bundles |
+| `google_storage_bucket_iam_member.grants` | Bucket object access grants |
 | `google_sql_database_instance.forseti_pg` | Postgres instance |
 | `google_sql_database.forseti` | Application database |
 | `google_sql_user.forseti_owner` | Owner database role used by housekeeping |
@@ -108,6 +115,8 @@ Every resource in `infra/terraform/main` must be mentioned here; the nightly
 | `google_monitoring_alert_policy.sql_connections` | Cloud SQL connection alert |
 | `google_monitoring_alert_policy.sql_disk` | Cloud SQL disk alert |
 | `google_monitoring_alert_policy.unpriced_run` | Unpriced model usage alert |
+| `google_monitoring_alert_policy.agent_engine_errors` | Agent Engine error log alert |
+| `google_monitoring_alert_policy.agent_engine_5xx` | Agent Engine 5xx alert |
 | `google_logging_metric.analysis_count` | Analyses by decision and cost status |
 | `google_logging_metric.analysis_latency_ms` | Analysis latency |
 | `google_logging_metric.analysis_cost_usd` | Analysis cost |
@@ -116,6 +125,7 @@ Every resource in `infra/terraform/main` must be mentioned here; the nightly
 | `google_logging_metric.agent_degraded_count` | Degraded agents |
 | `google_logging_metric.agent_downgrade_count` | Downgrades per agent |
 | `google_logging_metric.daily_refresh_status` | Refresh outcome |
+| `google_logging_metric.agent_engine_error_count` | Agent Engine error log count |
 
 ## Cost
 
@@ -141,5 +151,4 @@ The budget in bootstrap alerts but does not cap spending.
 
 ## Next steps
 
-- Week 11: evaluate Vertex AI Agent Engine for hosting the agents.
-- Week 12: Gemini Enterprise integration.
+- Gemini Enterprise integration.

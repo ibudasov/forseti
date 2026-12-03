@@ -1,0 +1,8 @@
+{
+  "bindings": [
+    {
+      "role": "roles/storage.objectUser",
+      "members": ["serviceAccount:forseti-jobs@forseti-test.iam.gserviceaccount.com"]
+    }
+  ]
+}

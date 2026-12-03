@@ -28,11 +28,52 @@ run "foundation_plan" {
   }
   assert {
     condition = (
-      length(google_service_account.accounts) == 8 &&
+      length(google_service_account.accounts) == 9 &&
       length(google_service_account_iam_member.federation) == 4 &&
-      !contains(keys(google_service_account_iam_member.federation), "forseti-api")
+      !contains(keys(google_service_account_iam_member.federation), "forseti-api") &&
+      !contains(keys(google_service_account_iam_member.federation), "forseti-conversational-agent")
     )
     error_message = "Only CI identities, not runtime identities, may be federated."
+  }
+  assert {
+    condition = (
+      local.accounts["forseti-conversational-agent"].workflow == null &&
+      length(local.accounts["forseti-conversational-agent"].act_as) == 0 &&
+      toset(local.accounts["forseti-conversational-agent"].project_roles) == toset(["aiplatform.user", "cloudtrace.agent", "logging.logWriter"]) &&
+      contains(keys(google_project_iam_member.project_roles), "forseti-conversational-agent/aiplatform.user") &&
+      contains(keys(google_project_iam_member.project_roles), "forseti-conversational-agent/cloudtrace.agent") &&
+      contains(keys(google_project_iam_member.project_roles), "forseti-conversational-agent/logging.logWriter") &&
+      length([
+        for role in local.accounts["forseti-conversational-agent"].project_roles : role
+        if startswith(role, "cloudsql.") || startswith(role, "secretmanager.") || startswith(role, "storage.") || startswith(role, "run.")
+      ]) == 0
+    )
+    error_message = "The conversational agent identity must stay non-federated with only aiplatform.user, cloudtrace.agent and logging.logWriter."
+  }
+  assert {
+    condition = (
+      length([
+        for grant in local.identities.resource_grants : grant
+        if grant.member == "forseti-conversational-agent" && (grant.kind == "secret" || grant.kind == "job" || grant.resource == "forseti-505116-artifacts")
+      ]) == 0 &&
+      toset([
+        for grant in local.identities.resource_grants :
+        "${grant.kind}/${grant.resource}/${grant.role}"
+        if grant.member == "forseti-conversational-agent"
+        ]) == toset([
+        "service/forseti-api/run.invoker",
+        "bucket/forseti-505116-agent-engine-staging/storage.objectViewer"
+      ])
+    )
+    error_message = "The conversational agent may only invoke forseti-api and read staging artifacts; secrets, jobs and raw artifacts are forbidden."
+  }
+  assert {
+    condition = (
+      contains(keys(google_project_iam_member.project_roles), "forseti-deployer/aiplatform.user") &&
+      contains(keys(google_service_account_iam_member.act_as), "forseti-deployer/forseti-conversational-agent") &&
+      contains(keys(google_project_iam_member.project_roles), "forseti-verifier/aiplatform.viewer")
+    )
+    error_message = "The deployer must deploy Agent Engine as forseti-conversational-agent and the verifier must hold read-only aiplatform.viewer."
   }
   assert {
     condition = alltrue([

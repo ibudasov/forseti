@@ -5,7 +5,7 @@ DOCKER_COMPOSE ?= $(shell if docker compose version >/dev/null 2>&1; then echo "
 POSTGRES_TEST_DB ?= forseti_test
 TEST_DATABASE_URL ?= postgresql+psycopg2://$${POSTGRES_USER:-user}:$${POSTGRES_PASSWORD:-password}@postgresql:5432/$(POSTGRES_TEST_DB)
 
-.PHONY: lock check-compose reports-dir preflight-dir help migrate housekeeping migration db-shell test-runtime test test-live-preflight replay ingest ingest-earnings ingest-rag rag-coverage analyze cloud-proxy cloud-analyze fundamental-context technical-context critique-context assess-fundamentals assess-technicals review-draft synthesize-draft eval-synthesizer eval-synthesizer-live eval-fundamental-agent eval-fundamental-agent-live fundamental-shadow-report eval-critic eval-critic-live critic-shadow-report critic-shadow-batch eval-technical-agent eval-technical-agent-live technical-shadow-report technical-backtest technical-shadow-batch trust-e2e trust-consistency live-preflight gcloud-login cloud-logout up down adk-web lint typecheck check scorecard scorecard-baseline live-scorecard cloudsql-proxy cloud-db-shell
+.PHONY: lock check-compose reports-dir preflight-dir help migrate housekeeping migration db-shell test-runtime test test-live-preflight replay ingest ingest-earnings ingest-rag rag-coverage analyze cloud-proxy cloud-analyze fundamental-context technical-context critique-context assess-fundamentals assess-technicals review-draft synthesize-draft eval-synthesizer eval-synthesizer-live eval-fundamental-agent eval-fundamental-agent-live fundamental-shadow-report eval-critic eval-critic-live critic-shadow-report critic-shadow-batch eval-technical-agent eval-technical-agent-live technical-shadow-report technical-backtest technical-shadow-batch trust-e2e trust-consistency live-preflight gcloud-login cloud-logout up down adk-web eval-conversational-agent lint typecheck check scorecard scorecard-baseline live-scorecard cloudsql-proxy cloud-db-shell
 
 check-compose:
 	@if [ -z "$(DOCKER_COMPOSE)" ]; then \
@@ -65,7 +65,9 @@ help:
 	@echo "  make infra-check     # Offline Terraform, workflow, policy and IAM documentation checks"
 	@echo "  make test-infra      # Offline owner-tooling and policy regression tests"
 	@echo "  make iam-doc         # Regenerate access tables from identities.json"
-	@echo "  make adk-web          # Open the ADK dev UI on :8010 (needs Vertex credentials)"
+	@echo "  make doc-coverage    # Check that docs/architecture-gcp.md covers declared Terraform resources"
+	@echo "  make adk-web          # Open the ADK dev UI for conversational_agent on :8010 (needs Vertex credentials)"
+	@echo "  make eval-conversational-agent CONFIRM_COST=yes # Run opt-in live conversational agent eval"
 	@echo "  make lint             # Run flake8 checks"
 	@echo "  make typecheck        # Run mypy checks"
 	@echo "  make check            # Run lint and typecheck"
@@ -118,8 +120,9 @@ test: check-compose
 		-v "$$PWD/infra:/app/infra:ro" \
 		-v "$$PWD/docs:/app/docs:ro" \
 		-v "$$PWD/.github:/app/.github:ro" \
+		-v "$$PWD/conversational_agent:/app/conversational_agent:ro" \
 		-v /var/run/docker.sock:/var/run/docker.sock \
-		app python -m pytest tests --cov=app --cov=agents --cov-report=term-missing --cov-fail-under=70 \
+		app python -m pytest tests --cov=app --cov=agents --cov=conversational_agent --cov-report=term-missing --cov-fail-under=70 \
 			-W "ignore:SelectableGroups dict interface is deprecated. Use select.:DeprecationWarning" \
 			-W "ignore:BaseAgentConfig is deprecated and will be removed in future versions.:DeprecationWarning"
 
@@ -462,20 +465,34 @@ up: check-compose
 	$(DOCKER_COMPOSE) up --force-recreate app
 
 adk-web: check-compose
-	$(DOCKER_COMPOSE) run --rm --build -p 8010:8010 app python -m google.adk.cli web agents --host 0.0.0.0 --port 8010
+	$(DOCKER_COMPOSE) run --rm --build --service-ports adk-web
+
+eval-conversational-agent: check-compose
+	@case "$$(printf '%s' "$(CONFIRM_COST)" | tr '[:upper:]' '[:lower:]')" in \
+		yes|1|true) ;; \
+		*) echo "Error: eval-conversational-agent requires CONFIRM_COST=yes (or 1/true) because it makes live model calls."; exit 1 ;; \
+	esac
+	$(DOCKER_COMPOSE) run --no-deps --rm --build \
+		--env-from-file .env \
+		-e CONFIRM_COST="$(CONFIRM_COST)" \
+		-v "$$PWD/scripts:/app/scripts:ro" \
+		-v "$$PWD/conversational_agent:/app/conversational_agent:ro" \
+		app python -m scripts.eval_conversational_agent --confirm-cost "$(CONFIRM_COST)"
 
 down: check-compose
 	$(DOCKER_COMPOSE) down
 
 lint: check-compose
-	$(DOCKER_COMPOSE) run --rm --build -v "$$PWD/tests:/app/tests" -v "$$PWD/scripts:/app/scripts" app python -m flake8 app agents tests scripts/eval_synthesizer.py scripts/live_preflight.py scripts/synthesize_draft.py --count --select=E9,F63,F7,F82 --show-source --statistics
-	$(DOCKER_COMPOSE) run --rm -v "$$PWD/tests:/app/tests" -v "$$PWD/scripts:/app/scripts" app python -m flake8 app agents tests scripts/eval_synthesizer.py scripts/live_preflight.py scripts/synthesize_draft.py --count --max-complexity=10 --max-line-length=127 --statistics
-	$(DOCKER_COMPOSE) run --rm -v "$$PWD/scripts:/app/scripts" app python -m flake8 scripts/terraform_cli.py scripts/check_terraform_policy.py scripts/iam_doc.py scripts/doc_coverage.py scripts/demo_check.py scripts/cloud_trust_check.py scripts/terraform_drift_summary.py scripts/cloud_scorecard scripts/gh_dashboard.py --max-complexity=10 --max-line-length=127
+	$(DOCKER_COMPOSE) run --rm --no-deps --build -v "$$PWD/tests:/app/tests" -v "$$PWD/scripts:/app/scripts" -v "$$PWD/conversational_agent:/app/conversational_agent:ro" app python -m flake8 app agents conversational_agent tests scripts/eval_synthesizer.py scripts/live_preflight.py scripts/synthesize_draft.py scripts/export_conversational_openapi.py scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py --count --select=E9,F63,F7,F82 --show-source --statistics
+	$(DOCKER_COMPOSE) run --rm --no-deps -v "$$PWD/tests:/app/tests" -v "$$PWD/scripts:/app/scripts" -v "$$PWD/conversational_agent:/app/conversational_agent:ro" app python -m flake8 app agents conversational_agent tests scripts/eval_synthesizer.py scripts/live_preflight.py scripts/synthesize_draft.py scripts/export_conversational_openapi.py scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py --count --max-complexity=10 --max-line-length=127 --statistics
+	$(DOCKER_COMPOSE) run --rm --no-deps -v "$$PWD/scripts:/app/scripts" app python -m flake8 scripts/terraform_cli.py scripts/check_terraform_policy.py scripts/iam_doc.py scripts/doc_coverage.py scripts/demo_check.py scripts/cloud_trust_check.py scripts/terraform_drift_summary.py scripts/cloud_scorecard scripts/gh_dashboard.py --max-complexity=10 --max-line-length=127
 
 typecheck: check-compose
-	$(DOCKER_COMPOSE) run --rm --build \
+	$(DOCKER_COMPOSE) run --rm --no-deps --build \
 		-v "$$PWD/pyproject.toml:/app/pyproject.toml:ro" \
-		app python -m mypy --explicit-package-bases --follow-imports=skip app agents
+		-v "$$PWD/scripts:/app/scripts:ro" \
+		-v "$$PWD/conversational_agent:/app/conversational_agent:ro" \
+		app python -m mypy --explicit-package-bases --follow-imports=skip app agents conversational_agent scripts/export_conversational_openapi.py scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py
 	$(DOCKER_COMPOSE) run --rm --no-deps infra-tools python -m mypy \
 		--explicit-package-bases --follow-imports=skip \
 		scripts/terraform_cli.py scripts/check_terraform_policy.py scripts/iam_doc.py scripts/doc_coverage.py scripts/demo_check.py scripts/cloud_trust_check.py scripts/terraform_drift_summary.py scripts/cloud_scorecard scripts/gh_dashboard.py
@@ -535,7 +552,7 @@ cloud-db-shell: check-compose
 	@PGPASSWORD="$$(gcloud secrets versions access latest --secret=forseti-owner-database-url --project=forseti-505116 | sed -E 's|^[^:]+://[^:]+:([^@]+)@.*|\1|')" \
 		$(DOCKER_COMPOSE) run --rm --no-deps -e PGPASSWORD cloud-psql psql -h 127.0.0.1 -p 5433 -U forseti_owner -d forseti
 
-.PHONY: gh-login tf-fmt tf-validate tf-init tf-plan tf-bootstrap iam-doc infra-check test-infra
+.PHONY: gh-login tf-fmt tf-validate tf-init tf-plan tf-bootstrap iam-doc doc-coverage infra-check test-infra
 
 gh-login:
 	env -u GITHUB_TOKEN -u GH_TOKEN GH_PROMPT_DISABLED=1 gh auth login --hostname github.com --web --scopes repo
@@ -548,6 +565,9 @@ tf-bootstrap:
 
 iam-doc: check-compose
 	$(DOCKER_COMPOSE) run --rm --no-deps --user $(HOST_USER) infra-tools python -m scripts.iam_doc
+
+doc-coverage: check-compose
+	$(DOCKER_COMPOSE) run --rm --no-deps infra-tools python -c 'import sys; from pathlib import Path; from scripts import doc_coverage; doc = "docs/architecture-gcp.md"; declared = sorted(doc_coverage.declared_resources(Path("infra/terraform/main"))); missing = doc_coverage.undocumented(declared, Path(doc).read_text()); [print(f"Not mentioned in {doc}: {r}") for r in missing]; (print("No Terraform resources found in infra/terraform/main", file=sys.stderr) if not declared else None); sys.exit(1 if not declared or missing else 0)'
 
 infra-check: check-compose
 	$(DOCKER_COMPOSE) run --rm --no-deps actionlint .github/workflows/infra.yml .github/workflows/ops.yml .github/workflows/deploy.yml

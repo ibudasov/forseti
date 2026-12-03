@@ -6,7 +6,13 @@ import json
 import os
 from pathlib import Path
 
-from scripts.cloud_scorecard.environment import CloudQueryError, Environment, query_gcloud, query_github
+from scripts.cloud_scorecard.environment import (
+    CloudQueryError,
+    Environment,
+    query_gcloud,
+    query_github,
+    query_vertex_ai,
+)
 from scripts.cloud_scorecard.redaction import redact
 from scripts.cloud_scorecard.registry import ALL_CHECKS, GROUPS, run_checks
 from scripts.cloud_scorecard.render import render_markdown
@@ -26,6 +32,7 @@ def build_environment() -> Environment:
         manifest=json.loads(MANIFEST.read_text()),
         gcloud=query_gcloud,
         github=query_github,
+        vertex_ai=query_vertex_ai,
     )
 
 

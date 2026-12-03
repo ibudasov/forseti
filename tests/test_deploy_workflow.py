@@ -24,6 +24,11 @@ def gate_steps():
 
 
 @pytest.fixture
+def agent_deploy_steps():
+    return yaml.safe_load(WORKFLOW.read_text())["jobs"]["deploy-conversational-agent"]["steps"]
+
+
+@pytest.fixture
 def cloud_environment(tmp_path):
     executable = tmp_path / "gcloud"
     executable.write_text(
@@ -400,3 +405,136 @@ def test_smoke_uses_non_reserved_paths_and_checks_database(steps, cloud_environm
     else:
         assert "did not report app and database healthy" in result.stdout
     assert requests == expected_requests
+
+
+def test_deploy_job_exposes_service_url_and_gates_conversational_agent():
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    deploy_job = workflow["jobs"]["deploy"]
+    assert deploy_job["outputs"]["service_url"] == "${{ steps.source.outputs.service_url }}"
+
+    agent_job = workflow["jobs"]["deploy-conversational-agent"]
+    assert agent_job["needs"] == ["deployment-gate", "deploy"]
+    assert agent_job["if"] == "needs.deployment-gate.outputs.should_deploy == 'true'"
+    assert agent_job["environment"] == "gcp-dev"
+    assert agent_job["permissions"] == {"contents": "read", "id-token": "write"}
+
+    checkout = next(step for step in agent_job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout["with"]["ref"] == "${{ needs.deployment-gate.outputs.source_sha }}"
+    assert checkout["with"]["persist-credentials"] is False
+
+    auth = next(
+        step for step in agent_job["steps"] if str(step.get("uses", "")).startswith("google-github-actions/auth@")
+    )
+    assert auth["with"]["workload_identity_provider"] == "${{ vars.GCP_WIF_PROVIDER }}"
+    assert auth["with"]["service_account"] == "${{ vars.GCP_DEPLOYER_SA }}"
+
+    install_step = next(
+        step for step in agent_job["steps"] if step.get("name") == "Install conversational agent deployment dependencies"
+    )
+    assert "conversational_agent/requirements.txt" in install_step["run"]
+    assert "google-cloud-aiplatform[agent_engines]==2.10.0" in install_step["run"]
+
+
+@pytest.mark.parametrize("bucket_exists", [True, False])
+def test_verify_staging_bucket_step_checks_bucket_and_outputs_sa(agent_deploy_steps, tmp_path, bucket_exists):
+    gcloud = tmp_path / "gcloud"
+    gcloud.write_text(
+        '#!/bin/bash\n'
+        'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
+        'if [ "${BUCKET_EXISTS}" != "true" ]; then exit 1; fi\n'
+    )
+    gcloud.chmod(0o755)
+    outputs_file = tmp_path / "outputs"
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "COMMAND_LOG": str(tmp_path / "commands"),
+        "GITHUB_OUTPUT": str(outputs_file),
+        "GCP_PROJECT_ID": "offline-project",
+        "GCP_REGION": "europe-west4",
+        "FORSETI_API_BASE_URL": "https://forseti-api.offline.invalid",
+        "BUCKET_EXISTS": "true" if bucket_exists else "false",
+    }
+
+    result = run_step(agent_deploy_steps, "Verify staging bucket and deployment inputs", env)
+    assert result.returncode == (0 if bucket_exists else 1)
+    commands = Path(env["COMMAND_LOG"]).read_text()
+    assert "storage buckets describe gs://offline-project-agent-engine-staging --project offline-project" in commands
+    if bucket_exists:
+        assert outputs_file.read_text().splitlines() == [
+            "staging_bucket=gs://offline-project-agent-engine-staging",
+            "service_account=forseti-conversational-agent@offline-project.iam.gserviceaccount.com",
+        ]
+    else:
+        assert "staging bucket gs://offline-project-agent-engine-staging does not exist" in result.stdout
+        assert not outputs_file.exists()
+
+
+def test_verify_staging_bucket_step_rejects_missing_service_url(agent_deploy_steps, tmp_path):
+    env = {
+        **os.environ,
+        "GITHUB_OUTPUT": str(tmp_path / "outputs"),
+        "GCP_PROJECT_ID": "offline-project",
+        "GCP_REGION": "europe-west4",
+        "FORSETI_API_BASE_URL": "",
+    }
+    result = run_step(agent_deploy_steps, "Verify staging bucket and deployment inputs", env)
+    assert result.returncode != 0
+    assert "Missing GCP_PROJECT_ID, GCP_REGION, or forseti-api service URL" in result.stdout
+
+
+def test_deploy_conversational_agent_step_passes_expected_flags_and_records_summary(agent_deploy_steps, tmp_path):
+    stub_python = tmp_path / "python"
+    stub_python.write_text(
+        '#!/bin/bash\n'
+        'printf "%s\\n" "$*" > "$COMMAND_LOG"\n'
+        'printf \'{"action":"updated","display_name":"forseti-conversational-agent",'
+        '"resource_name":"projects/offline-project/locations/europe-west4/reasoningEngines/42"}\\n\'\n'
+    )
+    stub_python.chmod(0o755)
+    stub_jq = tmp_path / "jq"
+    stub_jq.write_text(
+        '#!/usr/bin/env python3\n'
+        'import json, sys\n'
+        'query = sys.argv[2]\n'
+        'data = json.load(open(sys.argv[3]))\n'
+        'key = query.split()[0].lstrip(".")\n'
+        'print(data.get(key) or "")\n'
+    )
+    stub_jq.chmod(0o755)
+    summary_file = tmp_path / "summary.md"
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "COMMAND_LOG": str(tmp_path / "argv"),
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_STEP_SUMMARY": str(summary_file),
+        "GCP_PROJECT_ID": "offline-project",
+        "GCP_REGION": "europe-west4",
+        "STAGING_BUCKET": "gs://offline-project-agent-engine-staging",
+        "FORSETI_API_BASE_URL": "https://forseti-api.offline.invalid",
+        "CONVERSATIONAL_AGENT_SA": "forseti-conversational-agent@offline-project.iam.gserviceaccount.com",
+    }
+
+    deploy_res = run_step(agent_deploy_steps, "Deploy conversational agent to Agent Engine", env)
+    assert deploy_res.returncode == 0
+    assert deploy_res.stdout == ""
+
+    argv = Path(env["COMMAND_LOG"]).read_text()
+    assert "-m scripts.deploy_conversational_agent" in argv
+    assert "--project offline-project" in argv
+    assert "--location europe-west4" in argv
+    assert "--staging-bucket gs://offline-project-agent-engine-staging" in argv
+    assert "--forseti-api-base-url https://forseti-api.offline.invalid" in argv
+    assert "--service-account forseti-conversational-agent@offline-project.iam.gserviceaccount.com" in argv
+    assert "--auth-mode gcp_id_token" in argv
+    assert "--model gemini-2.5-flash" in argv
+    assert "--json" in argv
+    assert (tmp_path / "agent-engine-deploy.json").is_file()
+
+    record_res = run_step(agent_deploy_steps, "Record deployed conversational agent", env)
+    assert record_res.returncode == 0
+    assert (
+        "Conversational agent (updated): `projects/offline-project/locations/europe-west4/reasoningEngines/42`"
+        in summary_file.read_text()
+    )
