@@ -526,3 +526,25 @@ def test_temporary_agent_import_env_restores_environ_when_cold(monkeypatch):
     assert os.environ["FORSETI_API_BASE_URL"] == "not-a-url"
     assert os.environ["FORSETI_API_AUTH_MODE"] == "invalid"
     assert "CONVERSATIONAL_AGENT_MODEL" not in os.environ
+
+
+def test_cli_json_redirects_sdk_stdout_to_stderr(monkeypatch, capsys):
+    monkeypatch.setattr(deploy_script.vertexai, "init", lambda **kwargs: None)
+    monkeypatch.setattr(deploy_script.agent_engines, "list", lambda **kwargs: [])
+
+    def _noisy_create(*args, **kwargs):
+        print("Using bucket gs://forseti-505116-agent-engine-staging")
+        print("Creating AgentEngine...")
+        return SimpleNamespace(
+            resource_name="projects/forseti-505116/locations/europe-west4/reasoningEngines/999"
+        )
+
+    monkeypatch.setattr(deploy_script.agent_engines, "create", _noisy_create)
+
+    exit_code = main(["--json"], env=_valid_env())
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    payload = json.loads(captured.out)
+    assert payload["action"] == "created"
+    assert payload["resource_name"].endswith("/reasoningEngines/999")
+    assert "Creating AgentEngine..." in captured.err
