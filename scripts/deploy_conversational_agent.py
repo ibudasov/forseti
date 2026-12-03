@@ -476,6 +476,12 @@ def build_parser() -> argparse.ArgumentParser:
         dest="json_output",
         help="Emit deployment metadata as JSON.",
     )
+    parser.add_argument(
+        "--output-file",
+        default=None,
+        dest="output_file",
+        help="Write deployment metadata JSON directly to this file path.",
+    )
     return parser
 
 
@@ -501,9 +507,15 @@ def main(
         print(f"Error: deployment failed ({type(exc).__name__})", file=sys.stderr)
         return 1
 
-    if args.json_output:
-        print(json.dumps(result, sort_keys=True))
-    else:
+    payload = json.dumps(result, sort_keys=True)
+    if args.output_file:
+        out_path = Path(args.output_file)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(f"{payload}\n", encoding="utf-8")
+
+    if args.json_output and not args.output_file:
+        print(payload)
+    elif not args.output_file:
         print(
             f"Agent Engine {result['action']}: {result.get('resource_name') or result['display_name']} "
             f"({result['location']})"
