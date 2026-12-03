@@ -548,3 +548,23 @@ def test_cli_json_redirects_sdk_stdout_to_stderr(monkeypatch, capsys):
     assert payload["action"] == "created"
     assert payload["resource_name"].endswith("/reasoningEngines/999")
     assert "Creating AgentEngine..." in captured.err
+
+
+def test_cli_output_file_writes_clean_json_with_fd1_noise(monkeypatch, tmp_path):
+    monkeypatch.setattr(deploy_script.vertexai, "init", lambda **kwargs: None)
+    monkeypatch.setattr(deploy_script.agent_engines, "list", lambda **kwargs: [])
+
+    def _fd1_noisy_create(*args, **kwargs):
+        os.write(1, b"2026-12-03 Creating AgentEngine...\n")
+        return SimpleNamespace(
+            resource_name="projects/forseti-505116/locations/europe-west4/reasoningEngines/1000"
+        )
+
+    monkeypatch.setattr(deploy_script.agent_engines, "create", _fd1_noisy_create)
+    out_file = tmp_path / "nested" / "deploy.json"
+
+    exit_code = main(["--json", "--output-file", str(out_file)], env=_valid_env())
+    assert exit_code == 0
+    payload = json.loads(out_file.read_text(encoding="utf-8"))
+    assert payload["action"] == "created"
+    assert payload["resource_name"].endswith("/reasoningEngines/1000")

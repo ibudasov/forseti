@@ -488,8 +488,14 @@ def test_deploy_conversational_agent_step_passes_expected_flags_and_records_summ
     stub_python.write_text(
         '#!/bin/bash\n'
         'printf "%s\\n" "$*" > "$COMMAND_LOG"\n'
-        'printf \'{"action":"updated","display_name":"forseti-conversational-agent",'
-        '"resource_name":"projects/offline-project/locations/europe-west4/reasoningEngines/42"}\\n\'\n'
+        'out_file=""\n'
+        'while [ "$#" -gt 0 ]; do\n'
+        '  if [ "$1" = "--output-file" ]; then out_file="$2"; shift 2; continue; fi\n'
+        '  shift\n'
+        'done\n'
+        'json=\'{"action":"updated","display_name":"forseti-conversational-agent",'
+        '"resource_name":"projects/offline-project/locations/europe-west4/reasoningEngines/42"}\'\n'
+        'if [ -n "$out_file" ]; then printf "%s\\n" "$json" > "$out_file"; else printf "%s\\n" "$json"; fi\n'
     )
     stub_python.chmod(0o755)
     stub_jq = tmp_path / "jq"
@@ -530,6 +536,7 @@ def test_deploy_conversational_agent_step_passes_expected_flags_and_records_summ
     assert "--auth-mode gcp_id_token" in argv
     assert "--model gemini-2.5-flash-lite" in argv
     assert "--json" in argv
+    assert f"--output-file {tmp_path}/agent-engine-deploy.json" in argv
     assert (tmp_path / "agent-engine-deploy.json").is_file()
 
     record_res = run_step(agent_deploy_steps, "Record deployed conversational agent", env)
