@@ -58,6 +58,16 @@ def test_conversational_agent_has_zero_forbidden_imports():
     assert not violations, f"Import boundary violations: {violations}"
 
 
+REQUIRED_TELEMETRY_REQUIREMENTS = (
+    "opentelemetry-api==",
+    "opentelemetry-sdk==",
+    "opentelemetry-exporter-otlp-proto-http==",
+    "opentelemetry-instrumentation-google-genai==",
+    "opentelemetry-instrumentation-httpx==",
+    "opentelemetry-instrumentation-grpc==",
+)
+
+
 def test_conversational_agent_requirements_are_minimal():
     req_path = PACKAGE_DIR / "requirements.txt"
     assert req_path.exists(), "conversational_agent/requirements.txt must exist"
@@ -66,6 +76,22 @@ def test_conversational_agent_requirements_are_minimal():
     assert f"google-adk=={adk_version}" in content
     for forbidden in FORBIDDEN_REQUIREMENTS:
         assert forbidden not in content, f"Forbidden dependency {forbidden!r} found in requirements.txt"
+
+
+def test_conversational_agent_requirements_include_agent_engine_telemetry():
+    req_path = PACKAGE_DIR / "requirements.txt"
+    lines = [
+        line.strip().lower()
+        for line in req_path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    for prefix in REQUIRED_TELEMETRY_REQUIREMENTS:
+        assert any(line.startswith(prefix) for line in lines), (
+            f"Missing required Agent Engine telemetry pin {prefix!r} in conversational_agent/requirements.txt"
+        )
+    versions = {line.split("==", 1)[0]: line.split("==", 1)[1] for line in lines if "==" in line}
+    assert versions["opentelemetry-sdk"] == versions["opentelemetry-api"]
+    assert versions["opentelemetry-exporter-otlp-proto-http"] == versions["opentelemetry-api"]
 
 
 def test_no_roadmap_week_numbers_in_conversational_package_or_tests():
