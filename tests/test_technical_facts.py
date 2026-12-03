@@ -12,6 +12,7 @@ from decimal import Decimal
 
 from app.db.models import PriceBar
 from app.domain.technical_facts import (
+    OPTIONAL_TECHNICAL_FACTS,
     build_technical_facts,
     calculate_atr_pct,
     calculate_days_since_sma_cross,
@@ -259,3 +260,55 @@ def test_build_technical_facts_metric_ids_use_as_of_date_and_are_unique():
     metric_ids = [fact.metric_id for fact in facts]
     assert len(metric_ids) == len(set(metric_ids))
     assert all(metric_id.endswith(as_of_date.isoformat()) for metric_id in metric_ids)
+
+
+def test_optional_technical_facts_contains_event_conditional_facts():
+    assert OPTIONAL_TECHNICAL_FACTS == frozenset({"days_since_sma_cross", "days_to_earnings"})
+
+
+def test_build_technical_facts_uses_sma_cross_closes_without_changing_other_facts():
+    # 520-bar series: declines for 300 bars so SMA50 < SMA200, then rallies for 220 bars
+    # so the golden cross occurs ~150 bars ago (outside the 260-bar slice's 61-bar SMA200 window).
+    extended_closes = (
+        [Decimal("300") - Decimal(i) * Decimal("0.2") for i in range(300)]
+        + [Decimal("240") + Decimal(i) * Decimal("0.8") for i in range(220)]
+    )
+    start_date = date(2025, 1, 1)
+    all_bars = [
+        PriceBar(
+            security_id=1,
+            bar_date=start_date + timedelta(days=i),
+            open=close - Decimal("1"),
+            high=close + Decimal("1"),
+            low=close - Decimal("2"),
+            close=close,
+            volume=1000 + i,
+        )
+        for i, close in enumerate(extended_closes)
+    ]
+    recent_bars = all_bars[-260:]
+    as_of_date = recent_bars[-1].bar_date
+    expected_cross = calculate_days_since_sma_cross(extended_closes, short_window=50, long_window=200)
+    assert expected_cross is not None
+    assert expected_cross > 61
+
+    without_extended = build_technical_facts(
+        recent_bars,
+        next_earnings_date=date(2026, 3, 15),
+        as_of_date=as_of_date,
+    )
+    with_extended = build_technical_facts(
+        recent_bars,
+        next_earnings_date=date(2026, 3, 15),
+        as_of_date=as_of_date,
+        sma_cross_closes=extended_closes,
+    )
+
+    without_map = {fact.name: fact for fact in without_extended}
+    with_map = {fact.name: fact for fact in with_extended}
+    assert without_map["days_since_sma_cross"].value is None
+    assert with_map["days_since_sma_cross"].value == Decimal(expected_cross)
+    for name, fact in with_map.items():
+        if name == "days_since_sma_cross":
+            continue
+        assert fact == without_map[name]

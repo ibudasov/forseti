@@ -225,6 +225,70 @@ def test_prompt_includes_injection_guardrails_and_request_payload():
     assert "you may only downgrade, never promote" in prompt
     assert "within [-2, 0]" in prompt
     assert "adjustment 1 or 2" not in prompt
+    assert "Copy metric_id strings verbatim" in prompt
+    assert "cite BOTH relevant metric_ids AND supporting chunk_ids" in prompt
+    assert "coverage.source_types_missing" in prompt
+
+
+def test_assess_normalizes_trivial_missing_information_echoes_when_completed():
+    request = _request()
+    request = request.model_copy(
+        update={
+            "coverage": request.coverage.model_copy(
+                update={"source_types_missing": ["earnings_release", "filing_risk"]}
+            )
+        }
+    )
+    payload = json.loads(_response_json(request))
+    payload["missing_information"] = [
+        "Earnings release data",
+        "Filing risk data",
+        "Management did not provide FY27 capex guidance",
+    ]
+    analyst = FundamentalAnalyst(model_port=_FakeModel([json.dumps(payload)]), max_retries=0)
+
+    result = analyst.assess(request)
+
+    assert result.validation.accepted is True
+    assert result.response.status == "completed"
+    assert result.response.missing_information == ["Management did not provide FY27 capex guidance"]
+
+
+def test_assess_preserves_missing_information_when_status_is_insufficient_data():
+    request = _request()
+    request = request.model_copy(
+        update={
+            "coverage": request.coverage.model_copy(
+                update={"source_types_missing": ["earnings_release", "filing_risk"]}
+            )
+        }
+    )
+    payload = json.loads(_response_json(request))
+    payload["status"] = "insufficient_data"
+    payload["missing_information"] = ["Earnings release data", "Filing risk data"]
+    analyst = FundamentalAnalyst(model_port=_FakeModel([json.dumps(payload)]), max_retries=0)
+
+    result = analyst.assess(request)
+
+    assert result.validation.accepted is True
+    assert result.response.status == "insufficient_data"
+    assert result.response.missing_information == ["Earnings release data", "Filing risk data"]
+
+
+def test_validation_failure_retries_when_max_retries_positive():
+    request = _request()
+    bad_payload = json.loads(_response_json(request))
+    bad_payload["findings"][0]["metric_ids"] = ["revenue_growth_yoy"]
+    analyst = FundamentalAnalyst(
+        model_port=_FakeModel([json.dumps(bad_payload), _response_json(request)]),
+        max_retries=1,
+    )
+
+    result = analyst.assess(request)
+
+    assert result.validation.accepted is True
+    assert result.response.status == "completed"
+    assert result.response.findings[0].metric_ids == ["revenue_growth:2026-06-30"]
 
 
 def test_empty_evidence_short_circuits_to_insufficient_data():
