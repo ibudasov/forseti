@@ -18,26 +18,42 @@ def _news_document_id(source_type: SourceType, url: str) -> str:
     return f"{source_type.value}:{digest}"
 
 
+def _parse_published_at(content: dict, article: dict) -> datetime | None:
+    published_at_ts = content.get("pubDate")
+    if isinstance(published_at_ts, str) and published_at_ts:
+        try:
+            return datetime.fromisoformat(published_at_ts.replace("Z", "+00:00"))
+        except Exception:
+            return datetime.now(timezone.utc)
+    provider_ts = article.get("providerPublishTime")
+    if isinstance(provider_ts, (int, float)):
+        return datetime.fromtimestamp(provider_ts, tz=timezone.utc)
+    return None
+
+
 def _parse_yf_news(ticker: str, articles: list, source_type: SourceType) -> List[RawDocument]:
     documents: List[RawDocument] = []
     for article in articles:
-        content = article.get("content", {})
-        title = content.get("title", "")
-        body = content.get("body") or content.get("summary") or title
-        url = content.get("canonicalUrl", {}).get("url") or article.get("link", "")
+        if not isinstance(article, dict):
+            continue
+        raw_content = article.get("content")
+        content = raw_content if isinstance(raw_content, dict) else {}
+        title = content.get("title") or article.get("title") or ""
+        body = content.get("body") or content.get("summary") or article.get("summary") or title
+        canonical = content.get("canonicalUrl")
+        canonical_url = canonical.get("url") if isinstance(canonical, dict) else None
+        click_through = content.get("clickThroughUrl")
+        click_url = click_through.get("url") if isinstance(click_through, dict) else None
+        url = canonical_url or click_url or article.get("link") or ""
+        raw_provider = content.get("provider")
+        provider = raw_provider if isinstance(raw_provider, dict) else {}
         publisher = (
-            content.get("provider", {}).get("displayName")
-            or content.get("provider", {}).get("name")
+            provider.get("displayName")
+            or provider.get("name")
             or article.get("publisher")
             or "Yahoo Finance"
         )
-        published_at_ts = content.get("pubDate")
-        published_at: datetime | None = None
-        if published_at_ts:
-            try:
-                published_at = datetime.fromisoformat(published_at_ts.replace("Z", "+00:00"))
-            except Exception:
-                published_at = datetime.now(timezone.utc)
+        published_at = _parse_published_at(content, article)
 
         text = f"{title}\n\n{body}".strip()
         if text and url:
@@ -111,7 +127,7 @@ class SectorNewsIngestor:
         "nuclear": "CEG",
         "green_energy": "ENPH",
         "quantum": "IONQ",
-        "robotics": "IRBT",
+        "robotics": "ISRG",
         "space": "RKLB",
     }
 

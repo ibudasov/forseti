@@ -1130,6 +1130,63 @@ def test_technical_failing_model_port_leaves_deterministic_response_unchanged(mo
     assert degraded_step.output["reason"] == "assessment_invalid"
 
 
+def test_clean_insufficient_data_does_not_tag_assessment_invalid(monkeypatch):
+    monkeypatch.setattr(workflow_module, "build_technical_analysis_request", lambda *a, **k: _technical_request())
+    tech_insufficient = _technical_assessment(
+        accepted=False,
+        adjustment=0,
+        reason_codes=["insufficient_coverage"],
+        status="insufficient_data",
+    )
+    monkeypatch.setattr(workflow_module, "TechnicalAnalyst", lambda: _AnalystStub(tech_insufficient))
+
+    monkeypatch.setattr(workflow_module, "build_fundamental_analysis_request", lambda *a, **k: _request())
+    fund_insufficient = FundamentalAssessmentResult(
+        response=FundamentalAssessmentResponse(
+            run_id="run-1",
+            context_hash="ctx-1",
+            status="insufficient_data",
+            overall_signal="neutral",
+            proposed_score_adjustment=0,
+            findings=[],
+            contradictions=[],
+            material_red_flags=[],
+            evidence_coverage=0.0,
+            missing_information=["evidence:growth_sustainability"],
+            summary="Insufficient evidence.",
+        ),
+        validation=FundamentalAssessmentValidation(accepted=False, reason_codes=["insufficient_evidence"]),
+        raw_output="",
+        latency_ms=0.0,
+        token_usage={},
+        model_name="fake",
+        prompt_version="v1",
+    )
+    monkeypatch.setattr(workflow_module, "FundamentalAnalyst", lambda: _AnalystStub(fund_insufficient))
+
+    response = _blackboard_workflow(
+        monkeypatch,
+        baseline=_trade_response(checklist_score=8),
+        fundamental_mode="enforced",
+        technical_mode="enforced",
+    ).analyze("NVDA")
+
+    assert response.fundamental_agent_effect is not None
+    assert response.fundamental_agent_effect.reason_codes == ["insufficient_evidence"]
+    assert "assessment_invalid" not in response.fundamental_agent_effect.reason_codes
+
+    assert response.technical_agent_effect is not None
+    assert response.technical_agent_effect.reason_codes == ["insufficient_coverage"]
+    assert "assessment_invalid" not in response.technical_agent_effect.reason_codes
+
+    fund_step = [step for step in response.trace.steps if step.agent_name == "fundamental_analyst"][0]
+    tech_step = [step for step in response.trace.steps if step.agent_name == "technical_analyst"][0]
+    assert fund_step.status == "degraded"
+    assert fund_step.output["reason"] == "insufficient_evidence"
+    assert tech_step.status == "degraded"
+    assert tech_step.output["reason"] == "insufficient_coverage"
+
+
 class _AnalystStub:
     def __init__(self, result):
         self._result = result
@@ -1456,12 +1513,16 @@ def _technical_request() -> TechnicalAnalysisRequest:
 
 
 def _technical_assessment(
-    *, accepted: bool, adjustment: int, reason_codes: list[str] | None = None
+    *,
+    accepted: bool,
+    adjustment: int,
+    reason_codes: list[str] | None = None,
+    status: str = "completed",
 ) -> TechnicalAssessmentResult:
     response = TechnicalAssessmentResponse(
         run_id="run-1",
         context_hash="ctx-1",
-        status="completed",
+        status=status,
         overall_signal="negative" if adjustment < 0 else "neutral",
         trend_state="range",
         momentum_state="weakening" if adjustment < 0 else "stable",

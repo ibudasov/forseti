@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from app.db.models import SourceType
+from app.rag.ingestion.news import CompanyNewsIngestor, SectorNewsIngestor, _parse_yf_news
+
+
+def test_parse_yf_news_handles_none_nested_fields_without_crashing():
+    articles = [
+        None,
+        {
+            "content": {
+                "title": "AI chips beat expectations",
+                "summary": "Data center demand remained strong.",
+                "canonicalUrl": None,
+                "clickThroughUrl": None,
+                "provider": None,
+                "pubDate": None,
+            },
+            "link": "https://finance.yahoo.com/news/ai-chips-1",
+            "publisher": "Reuters",
+        },
+        {
+            "content": None,
+            "title": "Fallback top-level title",
+            "link": "https://finance.yahoo.com/news/fallback-2",
+            "providerPublishTime": 1700000000,
+        },
+    ]
+
+    docs = _parse_yf_news("NVDA", articles, SourceType.company_news)
+
+    assert len(docs) == 2
+    assert docs[0].source_url == "https://finance.yahoo.com/news/ai-chips-1"
+    assert docs[0].publisher == "Reuters"
+    assert "AI chips beat expectations" in docs[0].text
+    assert docs[1].source_url == "https://finance.yahoo.com/news/fallback-2"
+    assert docs[1].publisher == "Yahoo Finance"
+    assert docs[1].published_at is not None
+
+
+def test_robotics_sector_proxy_uses_healthy_ticker_and_handles_none_fields(monkeypatch):
+    assert SectorNewsIngestor.SECTOR_PROXY_TICKERS["robotics"] != "IRBT"
+    assert SectorNewsIngestor.SECTOR_PROXY_TICKERS["robotics"] == "ISRG"
+
+    captured_proxy: list[str] = []
+
+    class _FakeYFinance:
+        @staticmethod
+        def Ticker(symbol: str):
+            captured_proxy.append(symbol)
+            return SimpleNamespace(
+                news=[
+                    {
+                        "content": {
+                            "title": "Surgical robotics adoption grows",
+                            "canonicalUrl": {"url": "https://finance.yahoo.com/news/isrg-1"},
+                            "provider": None,
+                        }
+                    }
+                ]
+            )
+
+    monkeypatch.setitem(__import__("sys").modules, "yfinance", _FakeYFinance)
+
+    company_result = CompanyNewsIngestor().fetch("ISRG")
+    sector_result = SectorNewsIngestor("robotics").fetch("SYM")
+
+    assert len(company_result.documents) == 1
+    assert captured_proxy == ["ISRG", "ISRG"]
+    assert len(sector_result.documents) == 1
+    assert sector_result.documents[0].ticker == "SYM"
+    assert sector_result.coverage[0].detail == "sector_proxy:ISRG"

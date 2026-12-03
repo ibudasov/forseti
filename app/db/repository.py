@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, time, timezone
 from typing import Iterable, List, Optional
 
 import sqlalchemy as sa
@@ -266,16 +266,21 @@ def get_latest_technical_feature(
         return session.exec(stmt).first()
 
 
-def get_latest_fundamental(ticker: str, engine=None) -> Optional[Fundamental]:
+def get_latest_fundamental(
+    ticker: str,
+    engine=None,
+    as_of_date: Optional[date] = None,
+) -> Optional[Fundamental]:
     engine = engine or get_engine()
     ticker = _normalize_ticker(ticker)
     stmt = (
         select(Fundamental)
         .join(Security)
         .where(Security.ticker == ticker)
-        .order_by(Fundamental.as_of_date.desc())
-        .limit(1)
     )
+    if as_of_date is not None:
+        stmt = stmt.where(Fundamental.as_of_date <= as_of_date)
+    stmt = stmt.order_by(Fundamental.as_of_date.desc()).limit(1)
     with get_session(engine) as session:
         return session.exec(stmt).first()
 
@@ -487,7 +492,8 @@ def summarize_document_coverage(
     ticker: str,
     engine=None,
     *,
-    published_before: Optional[datetime] = None,
+    published_before: Optional[datetime | date] = None,
+    published_after: Optional[datetime | date] = None,
 ) -> list[dict[str, object]]:
     engine = engine or get_engine()
     normalized_ticker = _normalize_ticker(ticker)
@@ -503,9 +509,15 @@ def summarize_document_coverage(
         )
         .where(table.c.ticker == normalized_ticker)
     )
-    if published_before is not None:
+    if published_after is not None:
+        after_bound = _to_utc_bound(published_after, end_of_day=False)
         stmt = stmt.where(
-            sa.or_(table.c.published_at.is_(None), table.c.published_at <= published_before)
+            sa.or_(table.c.published_at.is_(None), table.c.published_at >= after_bound)
+        )
+    if published_before is not None:
+        before_bound = _to_utc_bound(published_before, end_of_day=True)
+        stmt = stmt.where(
+            sa.or_(table.c.published_at.is_(None), table.c.published_at <= before_bound)
         )
     stmt = (
         stmt.group_by(table.c.source_type, table.c.source_quality_tier)
@@ -514,6 +526,13 @@ def summarize_document_coverage(
     with get_session(engine) as session:
         rows = session.execute(stmt).fetchall()
     return [dict(row._mapping) for row in rows]
+
+
+def _to_utc_bound(value: datetime | date, *, end_of_day: bool) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    bound_time = time.max if end_of_day else time.min
+    return datetime.combine(value, bound_time, tzinfo=timezone.utc)
 
 
 def _authoritative_observations(

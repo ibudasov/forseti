@@ -150,6 +150,36 @@ def test_build_request_cites_next_earnings_date(db_engine):
     assert days_to_earnings_fact.value == Decimal("7")
 
 
+def test_healthy_trending_stock_without_cross_or_earnings_has_no_missing_required_facts(db_engine):
+    # Monotonically increasing bars never trigger an SMA-50/SMA-200 cross and have no EarningsEvent.
+    _seed_security_with_bars(db_engine, ticker="CTX8", bar_count=260)
+
+    request = build_technical_analysis_request(
+        "CTX8",
+        "run-a",
+        as_of=date(2026, 9, 8),
+        engine=db_engine,
+    )
+
+    assert request.coverage.required_facts_missing == []
+    assert next(f for f in request.facts if f.name == "days_since_sma_cross").value is None
+    assert next(f for f in request.facts if f.name == "days_to_earnings").value is None
+
+
+def test_200_to_219_bars_excludes_sma200_slope_from_required_facts_missing(db_engine):
+    _seed_security_with_bars(db_engine, ticker="CTX9", bar_count=210)
+
+    request = build_technical_analysis_request(
+        "CTX9",
+        "run-a",
+        as_of=date(2026, 9, 8),
+        engine=db_engine,
+    )
+
+    assert next(f for f in request.facts if f.name == "sma200_slope_20d_pct").value is None
+    assert request.coverage.required_facts_missing == []
+
+
 def _seed_security_with_bars(db_engine, *, ticker: str, bar_count: int) -> Security:
     with Session(db_engine) as session:
         security = Security(ticker=ticker, name=f"{ticker} Inc.", exchange="NASDAQ", sector_tag="ai")

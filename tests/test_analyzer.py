@@ -75,19 +75,19 @@ def _patch_analyzer_dependencies(
     monkeypatch.setattr("app.services.analyzer.get_security", lambda symbol, engine=None: security)
     monkeypatch.setattr(
         "app.services.analyzer.get_latest_bars",
-        lambda symbol, limit, engine=None: list(reversed(bars)),
+        lambda symbol, limit, engine=None, as_of_date=None: list(reversed(bars)),
     )
     monkeypatch.setattr(
         "app.services.analyzer.get_latest_technical_feature",
-        lambda symbol, engine=None: technical_feature,
+        lambda symbol, engine=None, as_of_date=None: technical_feature,
     )
     monkeypatch.setattr(
         "app.services.analyzer.get_latest_fundamental",
-        lambda symbol, engine=None: fundamental,
+        lambda symbol, engine=None, as_of_date=None: fundamental,
     )
     monkeypatch.setattr(
         "app.services.analyzer.get_latest_macro_daily",
-        lambda engine=None: SimpleNamespace(vix=vix) if vix is not None else None,
+        lambda engine=None, as_of_date=None: SimpleNamespace(vix=vix) if vix is not None else None,
     )
     monkeypatch.setattr(
         "app.services.analyzer.get_next_earnings_event",
@@ -234,3 +234,237 @@ def test_analyze_full_data_zero_score_explains_silent_no_trade(monkeypatch):
     assert response.diagnosis.debug_reason == (
         "checklist/score_below_watchlist: score 0/11, missing: none"
     )
+
+
+def test_analyze_passes_as_of_date_to_repository_queries(monkeypatch):
+    today = date(2026, 2, 15)
+    seen_as_of: dict[str, list[date | None]] = {
+        "bars": [],
+        "technical": [],
+        "fundamental": [],
+        "macro": [],
+    }
+    technical_feature = TechnicalFeature(
+        security_id=1,
+        as_of_date=today,
+        rsi_14=Decimal("55"),
+        sma_50=Decimal("95"),
+        sma_200=Decimal("90"),
+        volume_trend=Decimal("1.2"),
+    )
+    fundamental = Fundamental(
+        security_id=1,
+        as_of_date=date(2025, 12, 31),
+        revenue_growth=Decimal("0.2"),
+        fcf=Decimal("1000000"),
+        debt_to_equity=Decimal("0.5"),
+        eps_trend=Decimal("0.1"),
+        margins=Decimal("0.3"),
+        raw_payload={},
+    )
+    bars = _build_bars(250, latest_bar_date=today)
+
+    monkeypatch.setattr("app.services.analyzer.get_security", lambda symbol, engine=None: _active_security())
+    monkeypatch.setattr(
+        "app.services.analyzer.get_latest_bars",
+        lambda symbol, limit, engine=None, as_of_date=None: (
+            seen_as_of["bars"].append(as_of_date) or list(reversed(bars))
+        ),
+    )
+    monkeypatch.setattr(
+        "app.services.analyzer.get_latest_technical_feature",
+        lambda symbol, engine=None, as_of_date=None: (
+            seen_as_of["technical"].append(as_of_date) or technical_feature
+        ),
+    )
+    monkeypatch.setattr(
+        "app.services.analyzer.get_latest_fundamental",
+        lambda symbol, engine=None, as_of_date=None: (
+            seen_as_of["fundamental"].append(as_of_date) or fundamental
+        ),
+    )
+    monkeypatch.setattr(
+        "app.services.analyzer.get_latest_macro_daily",
+        lambda engine=None, as_of_date=None: (
+            seen_as_of["macro"].append(as_of_date) or SimpleNamespace(vix=Decimal("20"))
+        ),
+    )
+    monkeypatch.setattr("app.services.analyzer.get_next_earnings_event", lambda symbol, on_or_after, engine=None: None)
+
+    analyze("NVDA", today=today)
+
+    assert seen_as_of["bars"] == [today]
+    assert seen_as_of["technical"] == [today, today]
+    assert seen_as_of["fundamental"] == [today, today]
+    assert seen_as_of["macro"] == [today]
+
+
+def test_analyze_past_only_earnings_flags_no_upcoming_earnings(monkeypatch):
+    technical_feature = TechnicalFeature(
+        security_id=1,
+        as_of_date=date(2026, 1, 1),
+        rsi_14=Decimal("55"),
+        sma_50=Decimal("95"),
+        sma_200=Decimal("90"),
+        volume_trend=Decimal("1.2"),
+    )
+    fundamental = Fundamental(
+        security_id=1,
+        as_of_date=date(2025, 12, 31),
+        revenue_growth=Decimal("0.2"),
+        fcf=Decimal("1000000"),
+        debt_to_equity=Decimal("0.5"),
+        eps_trend=Decimal("0.1"),
+        margins=Decimal("0.3"),
+        raw_payload={},
+    )
+    past_earnings = EarningsEvent(
+        security_id=1,
+        report_date=date(2025, 11, 1),
+        confirmed=True,
+    )
+    _patch_analyzer_dependencies(
+        monkeypatch,
+        security=_active_security(),
+        bars=_build_bars(250),
+        technical_feature=technical_feature,
+        fundamental=fundamental,
+        vix=Decimal("20"),
+        earnings_event=past_earnings,
+    )
+
+    response = analyze("NVDA", today=date(2026, 1, 1))
+
+    assert "no_earnings_data" in response.warnings
+    assert response.diagnosis is not None
+    assert "earnings" in response.diagnosis.missing_data
+    assert "no_upcoming_earnings" in response.diagnosis.missing_data
+
+
+def test_analyze_surfaces_no_vix_and_missing_metric_without_mutating_warnings(monkeypatch):
+    technical_feature = TechnicalFeature(
+        security_id=1,
+        as_of_date=date(2026, 1, 1),
+        rsi_14=Decimal("55"),
+        sma_50=Decimal("95"),
+        sma_200=Decimal("90"),
+        volume_trend=Decimal("1.2"),
+    )
+    fundamental = Fundamental(
+        security_id=1,
+        as_of_date=date(2025, 12, 31),
+        revenue_growth=Decimal("0.2"),
+        fcf=None,
+        debt_to_equity=None,
+        eps_trend=Decimal("0.1"),
+        margins=None,
+        raw_payload={},
+    )
+    earnings_event = EarningsEvent(
+        security_id=1,
+        report_date=date(2026, 2, 1),
+        confirmed=True,
+    )
+    _patch_analyzer_dependencies(
+        monkeypatch,
+        security=_active_security(),
+        bars=_build_bars(250),
+        technical_feature=technical_feature,
+        fundamental=fundamental,
+        vix=None,
+        earnings_event=earnings_event,
+    )
+
+    response = analyze("NVDA", today=date(2026, 1, 1))
+
+    assert response.warnings == []
+    assert response.diagnosis is not None
+    assert response.diagnosis.stage == "checklist"
+    assert "no_vix" in response.diagnosis.missing_data
+    assert "missing_metric:fcf" in response.diagnosis.missing_data
+    assert "missing_metric:debt_to_equity" in response.diagnosis.missing_data
+    assert "missing_metric:vix_calm" in response.diagnosis.missing_data
+
+
+def test_analyze_veto_preserves_missing_data(monkeypatch):
+    technical_feature = TechnicalFeature(
+        security_id=1,
+        as_of_date=date(2026, 1, 1),
+        rsi_14=Decimal("75"),
+        sma_50=Decimal("95"),
+        sma_200=Decimal("90"),
+        volume_trend=Decimal("1.2"),
+    )
+    _patch_analyzer_dependencies(
+        monkeypatch,
+        security=_active_security(),
+        bars=_build_bars(250),
+        technical_feature=technical_feature,
+        fundamental=None,
+        vix=None,
+        earnings_event=None,
+    )
+
+    response = analyze("NVDA", today=date(2026, 1, 1))
+
+    assert response.diagnosis is not None
+    assert response.diagnosis.stage == "hard_veto"
+    assert "fundamentals" in response.diagnosis.missing_data
+    assert "earnings" in response.diagnosis.missing_data
+    assert "no_fundamental_snapshot" in response.diagnosis.missing_data
+    assert "no_vix" in response.diagnosis.missing_data
+
+
+def test_analyze_risk_downgrade_preserves_checklist_score_and_missing_data(monkeypatch):
+    bars = []
+    for index in range(250):
+        close_val = Decimal("100") + (Decimal(index) * Decimal("0.05"))
+        bars.append(
+            PriceBar(
+                security_id=1,
+                bar_date=date(2026, 1, 1) - timedelta(days=249 - index),
+                open=close_val,
+                high=close_val + Decimal("0.5"),
+                low=close_val - Decimal("2"),
+                close=close_val,
+                volume=1_000_000,
+            )
+        )
+    technical_feature = TechnicalFeature(
+        security_id=1,
+        as_of_date=date(2026, 1, 1),
+        rsi_14=Decimal("55"),
+        sma_50=Decimal("105"),
+        sma_200=Decimal("100"),
+        volume_trend=Decimal("1.5"),
+    )
+    fundamental = Fundamental(
+        security_id=1,
+        as_of_date=date(2025, 12, 31),
+        revenue_growth=Decimal("0.25"),
+        fcf=Decimal("1000000"),
+        debt_to_equity=Decimal("0.4"),
+        eps_trend=Decimal("0.2"),
+        margins=Decimal("0.3"),
+        raw_payload={},
+    )
+    _patch_analyzer_dependencies(
+        monkeypatch,
+        security=_active_security(),
+        bars=bars,
+        technical_feature=technical_feature,
+        fundamental=fundamental,
+        vix=None,
+        earnings_event=None,
+    )
+
+    response = analyze("NVDA", today=date(2026, 1, 1))
+
+    assert response.decision == "watchlist"
+    assert response.diagnosis is not None
+    assert response.diagnosis.stage == "risk_math"
+    assert response.diagnosis.rule_id == "risk_reward_below_min"
+    assert response.diagnosis.checklist_score == 10
+    assert "earnings" in response.diagnosis.missing_data
+    assert "no_vix" in response.diagnosis.missing_data
+    assert "missing_metric:vix_calm" in response.diagnosis.missing_data

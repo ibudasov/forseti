@@ -27,6 +27,7 @@ FACT_PRECISION = Decimal("0.0001")
 
 SMA50_SLOPE_LOOKBACK_DAYS = 10
 SMA200_SLOPE_LOOKBACK_DAYS = 20
+SMA200_SLOPE_MIN_BARS = SMA_LONG + SMA200_SLOPE_LOOKBACK_DAYS
 RSI_CHANGE_LOOKBACK_DAYS = 5
 DIVERGENCE_LOOKBACK_DAYS = 20
 RETURN_SHORT_LOOKBACK_DAYS = 20
@@ -34,8 +35,19 @@ RETURN_LONG_LOOKBACK_DAYS = 60
 UP_VOLUME_LOOKBACK_DAYS = 20
 HIGH_LOW_52W_LOOKBACK_DAYS = 252
 
+OPTIONAL_TECHNICAL_FACTS = frozenset({"days_since_sma_cross", "days_to_earnings"})
+
 _TRUE: Decimal = Decimal("1")
 _FALSE: Decimal = Decimal("0")
+
+
+def is_required_technical_fact(fact_name: str, *, bar_count: int) -> bool:
+    """Return True when ``fact_name`` is required for technical context coverage."""
+    if fact_name in OPTIONAL_TECHNICAL_FACTS:
+        return False
+    if fact_name == "sma200_slope_20d_pct" and bar_count < SMA200_SLOPE_MIN_BARS:
+        return False
+    return True
 
 
 def _quantize(value: Decimal) -> Decimal:

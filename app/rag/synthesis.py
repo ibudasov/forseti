@@ -160,10 +160,12 @@ def synthesize(
         logger.info(
             "Synthesis tokens — ticker=%s model=%s usage=%s", ticker, model_name, token_usage
         )
-        output = _parse_llm_json(ticker, raw_json, chunks, fail_loud=True)
+        output = _parse_llm_json(ticker, raw_json, chunks, fail_loud=fail_loud)
         output.model_name = model_name
         output.token_usage = token_usage
         return output
     except Exception as exc:
         logger.warning("Gemini synthesis failed for %s: %s", ticker, exc)
-        raise
+        if fail_loud:
+            raise
+        return _insufficient_output(ticker, chunks)

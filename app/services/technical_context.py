@@ -20,7 +20,7 @@ from app.db.repository import (
     get_next_earnings_event,
     get_security,
 )
-from app.domain.technical_facts import build_technical_facts
+from app.domain.technical_facts import build_technical_facts, is_required_technical_fact
 from app.domain.technicals import DeterministicTechnicalAnalysis, TechnicalMetricRef, analyze_technicals
 from app.ingestion.features import SMA_LONG, SMA_SHORT, compute_rsi, compute_sma
 from app.schemas.technicals import (
@@ -171,7 +171,11 @@ def _build_coverage(
 ) -> TechnicalContextCoverage:
     return TechnicalContextCoverage(
         bar_count=len(bars),
-        required_facts_missing=sorted(fact.name for fact in facts if fact.value is None),
+        required_facts_missing=sorted(
+            fact.name
+            for fact in facts
+            if fact.value is None and is_required_technical_fact(fact.name, bar_count=len(bars))
+        ),
         latest_bar_date=latest_bar.bar_date if latest_bar is not None else None,
         bars_stale=_is_stale(latest_bar, as_of_date=as_of_date),
         series_truncated=len(bars) > len(series),

@@ -75,10 +75,11 @@ def build_critique_request(
     fundamental_request: FundamentalAnalysisRequest | None = None,
     cross_domain_tension: CrossDomainTension | None = None,
     supplemental_evidence_chunks: Sequence[EvidenceChunkInput] = (),
+    known_metric_ids: Sequence[str] = (),
     snapshot_at: datetime | None = None,
     embedding_client: Optional[EmbeddingClient] = None,
 ) -> CritiqueRequest:
-    resolved_ticker, resolved_as_of_date, resolved_snapshot_at, base_chunks = (
+    resolved_ticker, resolved_as_of_date, resolved_snapshot_at, base_chunks, context_metric_ids = (
         _resolve_fundamental_context(
             ticker=ticker,
             run_id=run_id,
@@ -90,6 +91,12 @@ def build_critique_request(
         )
     )
     merged_chunks = _deduplicated_chunks(base_chunks, supplemental_evidence_chunks)
+    sorted_views = sorted(list(analyst_views), key=lambda view: view.agent_name)
+    resolved_metric_ids = _collect_known_metric_ids(
+        context_metric_ids=context_metric_ids,
+        analyst_views=sorted_views,
+        extra_metric_ids=known_metric_ids,
+    )
     request = CritiqueRequest(
         run_id=run_id,
         context_hash="pending",
@@ -97,7 +104,8 @@ def build_critique_request(
         as_of_date=resolved_as_of_date,
         snapshot_at=resolved_snapshot_at,
         draft=draft,
-        analyst_views=sorted(list(analyst_views), key=lambda view: view.agent_name),
+        analyst_views=sorted_views,
+        known_metric_ids=resolved_metric_ids,
         evidence_chunks=_cap_evidence_chunks(merged_chunks),
         deterministic_warnings=_deduplicated(deterministic_warnings),
         deterministic_diagnosis=deterministic_diagnosis,
@@ -119,13 +127,14 @@ def _resolve_fundamental_context(
     fundamental_request: FundamentalAnalysisRequest | None,
     snapshot_at: datetime | None,
     embedding_client: Optional[EmbeddingClient],
-) -> tuple[str, date, datetime, Sequence[EvidenceChunkInput]]:
+) -> tuple[str, date, datetime, Sequence[EvidenceChunkInput], list[str]]:
     if fundamental_request is not None:
         return (
             fundamental_request.ticker,
             fundamental_request.as_of_date,
             snapshot_at or fundamental_request.snapshot_at,
             fundamental_request.evidence_chunks,
+            _fundamental_metric_ids(fundamental_request),
         )
     builder_kwargs: dict[str, Any] = {
         "ticker": ticker,
@@ -138,7 +147,40 @@ def _resolve_fundamental_context(
     if embedding_client is not None:
         builder_kwargs["embedding_client"] = embedding_client
     context = build_fundamental_analysis_request(**builder_kwargs)
-    return context.ticker, context.as_of_date, context.snapshot_at, context.evidence_chunks
+    return (
+        context.ticker,
+        context.as_of_date,
+        context.snapshot_at,
+        context.evidence_chunks,
+        _fundamental_metric_ids(context),
+    )
+
+
+def _fundamental_metric_ids(context: FundamentalAnalysisRequest) -> list[str]:
+    metric_ids = {metric.metric_id for metric in context.deterministic_result.metrics}
+    metric_ids.update(
+        point.metric_id
+        for series in context.metric_series
+        for point in [*series.annual, *series.quarterly]
+    )
+    return sorted(metric_ids)
+
+
+def _collect_known_metric_ids(
+    *,
+    context_metric_ids: Sequence[str],
+    analyst_views: Sequence[AnalystView],
+    extra_metric_ids: Sequence[str],
+) -> list[str]:
+    metric_ids = set(context_metric_ids)
+    metric_ids.update(
+        metric_id
+        for view in analyst_views
+        for finding in view.findings
+        for metric_id in finding.metric_ids
+    )
+    metric_ids.update(metric_id for metric_id in extra_metric_ids if metric_id.strip())
+    return sorted(metric_ids)
 
 
 def _deduplicated_chunks(

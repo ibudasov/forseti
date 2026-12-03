@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 import copy
+from datetime import date
 import json
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from sqlmodel import Session, select
 
 from app.db.models import Recommendation, SectorTag, Security
 from app.main import app, get_analysis_engine
+from app.schemas.analyze import AnalyzeResponse, DecisionDiagnosis
 from app.schemas.universe import UniverseResponse
 from scripts.export_conversational_openapi import (
     DEFAULT_OUTPUT_PATH,
@@ -271,3 +273,55 @@ class TestConversationalOpenAPISnapshot:
         with pytest.raises(ValueError, match="Dangling component"):
             build_filtered_openapi_spec(raw_spec)
         assert "UniverseResponse" in app.openapi()["components"]["schemas"]
+
+
+class TestScreeningVerboseFieldsAndSchema:
+    def test_screening_verbose_populates_reasons_and_time_stop_at_only_when_verbose(
+        self,
+        db_client,
+        db_engine,
+        monkeypatch,
+    ):
+        with Session(db_engine) as session:
+            session.add(Security(ticker="NVDA", name="NVIDIA", exchange="NASDAQ", sector_tag=SectorTag.ai))
+            session.commit()
+
+        def fake_analyze(symbol, engine=None, today=None):
+            return AnalyzeResponse(
+                ticker=symbol,
+                decision="trade",
+                time_stop_at=date(2026, 4, 15),
+                entry_range=(100.0, 104.0),
+                stop_loss=95.0,
+                take_profit=(115.0, 120.0),
+                risk_reward=2.0,
+                position_size_eur=500.0,
+                confidence=0.9,
+                reasons=["revenue_growth: 0.25 > 0.15 min", "close_vs_sma50: 102.00 > sma_50: 95.00"],
+                warnings=[],
+                engine_version="v1.rules.0",
+                trace_id="",
+                diagnosis=DecisionDiagnosis(
+                    stage="checklist",
+                    rule_id="checklist_passed",
+                    detail="score 10/11, missing: none",
+                    checklist_score=10,
+                    missing_data=[],
+                    debug_reason="checklist/checklist_passed: score 10/11, missing: none",
+                ),
+            )
+
+        monkeypatch.setattr("app.services.analyzer.analyze", fake_analyze)
+
+        compact = db_client.get("/screening").json()["items"][0]
+        assert compact["diagnosis"] is None
+        assert compact["reasons"] is None
+        assert compact["time_stop_at"] is None
+
+        verbose = db_client.get("/screening?verbose=true").json()["items"][0]
+        assert verbose["diagnosis"] is not None
+        assert verbose["reasons"] == [
+            "revenue_growth: 0.25 > 0.15 min",
+            "close_vs_sma50: 102.00 > sma_50: 95.00",
+        ]
+        assert verbose["time_stop_at"] == "2026-04-15"

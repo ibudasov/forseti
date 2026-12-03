@@ -100,3 +100,25 @@ def test_settings_ignores_synthesizer_contract_in_env(monkeypatch, contract):
         PIPELINE_MODE="agentic",
     )
     validate_runtime_settings(cloud_settings)
+
+
+def test_earnings_fallback_enabled_defaults_to_true(monkeypatch):
+    monkeypatch.delenv("EARNINGS_FALLBACK_ENABLED", raising=False)
+    settings = Settings(_env_file=None)
+    assert settings.EARNINGS_FALLBACK_ENABLED is True
+
+
+def test_earnings_fallback_enabled_reads_env_override(monkeypatch):
+    monkeypatch.setenv("EARNINGS_FALLBACK_ENABLED", "false")
+    settings = Settings(_env_file=None)
+    assert settings.EARNINGS_FALLBACK_ENABLED is False
+
+
+def test_alpha_vantage_api_key_reads_from_dotenv_when_env_unset(monkeypatch, tmp_path):
+    monkeypatch.delenv("ALPHA_VANTAGE_API_KEY", raising=False)
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("ALPHA_VANTAGE_API_KEY=from-dotenv-key\n", encoding="utf-8")
+
+    settings = Settings(_env_file=dotenv)
+
+    assert settings.ALPHA_VANTAGE_API_KEY == "from-dotenv-key"

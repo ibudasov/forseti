@@ -1,20 +1,35 @@
 """Tests for the deterministic evaluation engine."""
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
 
 from app.db.models import (
+    DocumentChunk,
     EarningsEvent,
     Fundamental,
     PriceBar,
+    SectorTag,
+    Security,
+    SourceQualityTier,
+    SourceType,
     TechnicalFeature,
 )
+from app.db.repository import (
+    get_latest_fundamental,
+    summarize_document_coverage,
+    upsert_document_chunks,
+    upsert_fundamental,
+)
 from app.services.analyzer import analyze
-from app.services.checklist import evaluate_checklist, to_fundamental_snapshot
+from app.services.checklist import (
+    evaluate_checklist,
+    evaluate_checklist_with_diagnostics,
+    to_fundamental_snapshot,
+)
 from app.services.risk import calculate_risk_levels, RiskConfig
 from app.services.vetoes import check_vetoes
 
@@ -286,19 +301,19 @@ class TestChecklist:
         )
         monkeypatch.setattr(
             "app.services.analyzer.get_latest_bars",
-            lambda symbol, limit, engine=None: list(reversed(bars)),
+            lambda symbol, limit, engine=None, as_of_date=None: list(reversed(bars)),
         )
         monkeypatch.setattr(
             "app.services.analyzer.get_latest_technical_feature",
-            lambda symbol, engine=None: technical_feature,
+            lambda symbol, engine=None, as_of_date=None: technical_feature,
         )
         monkeypatch.setattr(
             "app.services.analyzer.get_latest_fundamental",
-            lambda symbol, engine=None: fundamental,
+            lambda symbol, engine=None, as_of_date=None: fundamental,
         )
         monkeypatch.setattr(
             "app.services.analyzer.get_latest_macro_daily",
-            lambda engine=None: SimpleNamespace(vix=Decimal("20")),
+            lambda engine=None, as_of_date=None: SimpleNamespace(vix=Decimal("20")),
         )
         monkeypatch.setattr(
             "app.services.analyzer.get_next_earnings_event",
@@ -318,6 +333,132 @@ class TestChecklist:
         if response.decision == "trade":
             assert response.time_stop_at is not None
         assert any("close_vs_sma50" in reason for reason in response.reasons)
+
+    def test_snapshot_derives_currency_from_expanded_shared_gaap_tags(self):
+        fundamental = Fundamental(
+            security_id=1,
+            as_of_date=date(2026, 1, 1),
+            revenue_growth=Decimal("0.18"),
+            fcf=None,
+            debt_to_equity=None,
+            eps_trend=None,
+            margins=None,
+            raw_payload={
+                "facts": {
+                    "us-gaap": {
+                        "RegulatedAndUnregulatedOperatingRevenue": {
+                            "units": {
+                                "EUR": [
+                                    {"end": "2026-01-01", "val": 100, "form": "10-K", "fp": "FY"},
+                                ]
+                            }
+                        }
+                    }
+                }
+            },
+        )
+
+        snapshot = to_fundamental_snapshot(fundamental)
+
+        assert snapshot.currency == "EUR"
+
+    def test_evaluate_checklist_with_diagnostics_surfaces_missing_metrics(self):
+        score, results, missing = evaluate_checklist_with_diagnostics(
+            latest_bar=None,
+            fundamental=None,
+            technical_feature=None,
+            vix_close=None,
+        )
+
+        assert score == 0
+        assert results == []
+        assert "no_fundamental_snapshot" in missing
+        assert "no_vix" in missing
+        assert "missing_metric:fcf" in missing
+        assert "missing_metric:vix_calm" in missing
+
+
+class TestPointInTimeRepository:
+    def test_get_latest_fundamental_filters_as_of_date(self, db_engine):
+        from sqlmodel import Session
+
+        with Session(db_engine) as session:
+            security = Security(
+                ticker="PITF",
+                name="Point In Time Corp",
+                exchange="NASDAQ",
+                sector_tag=SectorTag.ai,
+            )
+            session.add(security)
+            session.commit()
+            session.refresh(security)
+            security_id = security.id
+
+        upsert_fundamental(
+            Fundamental(
+                security_id=security_id,
+                as_of_date=date(2025, 12, 31),
+                revenue_growth=Decimal("0.20"),
+                raw_payload={},
+            ),
+            engine=db_engine,
+        )
+        upsert_fundamental(
+            Fundamental(
+                security_id=security_id,
+                as_of_date=date(2026, 3, 31),
+                revenue_growth=Decimal("0.40"),
+                raw_payload={},
+            ),
+            engine=db_engine,
+        )
+
+        as_of_jan = get_latest_fundamental("PITF", engine=db_engine, as_of_date=date(2026, 1, 15))
+        latest = get_latest_fundamental("PITF", engine=db_engine)
+
+        assert as_of_jan is not None
+        assert as_of_jan.as_of_date == date(2025, 12, 31)
+        assert latest is not None
+        assert latest.as_of_date == date(2026, 3, 31)
+
+    def test_summarize_document_coverage_respects_published_after_window(self, db_engine):
+        stale = DocumentChunk(
+            ticker="WIND",
+            source_type=SourceType.company_news,
+            document_id="doc-stale",
+            source_url="https://example.com/stale",
+            publisher="Test",
+            title="Stale",
+            source_quality_tier=SourceQualityTier.secondary_reputable,
+            source_hash="a" * 64,
+            published_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            chunk_index=0,
+            text="Old news",
+        )
+        fresh = DocumentChunk(
+            ticker="WIND",
+            source_type=SourceType.filing_mda,
+            document_id="doc-fresh",
+            source_url="https://example.com/fresh",
+            publisher="SEC",
+            title="Fresh",
+            source_quality_tier=SourceQualityTier.primary_regulatory,
+            source_hash="b" * 64,
+            published_at=datetime(2026, 2, 1, tzinfo=timezone.utc),
+            chunk_index=0,
+            text="Recent filing",
+        )
+        upsert_document_chunks([stale, fresh], engine=db_engine)
+
+        rows = summarize_document_coverage(
+            "WIND",
+            engine=db_engine,
+            published_after=date(2025, 3, 1),
+            published_before=date(2026, 3, 1),
+        )
+
+        assert [row["source_type"] for row in rows] == ["filing_mda"]
+        assert rows[0]["chunk_count"] == 1
 
 
 class TestRiskMath:

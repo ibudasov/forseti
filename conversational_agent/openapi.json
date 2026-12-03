@@ -1323,6 +1323,20 @@
             ],
             "title": "Position Size Eur"
           },
+          "reasons": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasons"
+          },
           "risk_reward": {
             "anyOf": [
               {
@@ -1381,6 +1395,18 @@
           "ticker": {
             "title": "Ticker",
             "type": "string"
+          },
+          "time_stop_at": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Stop At"
           },
           "warnings": {
             "items": {

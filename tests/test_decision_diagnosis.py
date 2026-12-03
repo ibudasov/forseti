@@ -58,3 +58,37 @@ def test_debug_reason_is_single_line_and_capped():
     diagnosis = from_unknown_security("A\n" + "x" * 500)
     assert "\n" not in diagnosis.debug_reason
     assert len(diagnosis.debug_reason) <= 200
+
+
+def test_veto_preserves_missing_data_and_optional_checklist_score():
+    veto = from_veto(
+        SimpleNamespace(rule_id="rsi_overbought", detail="rsi_14: 75.00 > 70 max"),
+        warnings=["no_fundamentals", "no_earnings_data"],
+        checklist_score=4,
+        extra_missing_data=["no_vix", "no_upcoming_earnings"],
+    )
+    assert veto.stage == "hard_veto"
+    assert veto.checklist_score == 4
+    assert veto.missing_data == ["fundamentals", "earnings", "no_vix", "no_upcoming_earnings"]
+
+
+def test_risk_downgrade_preserves_checklist_score_and_missing_data():
+    downgrade = from_risk_downgrade(
+        SimpleNamespace(reason="risk_reward_below_min", detail="risk_reward: 1.10 < 1.50 min"),
+        warnings=["no_earnings_data"],
+        checklist_score=9,
+        extra_missing_data=["no_vix", "missing_metric:vix_calm"],
+    )
+    assert downgrade.stage == "risk_math"
+    assert downgrade.checklist_score == 9
+    assert downgrade.missing_data == ["earnings", "no_vix", "missing_metric:vix_calm"]
+
+
+def test_extra_missing_data_deduplicates_mapped_gate_warnings():
+    diagnosis = from_checklist(
+        2,
+        [],
+        ["no_technical_features"],
+        extra_missing_data=["no_technical_features", "no_vix", "no_vix"],
+    )
+    assert diagnosis.missing_data == ["technical_features", "no_vix"]

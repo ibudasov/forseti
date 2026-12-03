@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+import re
 from typing import Sequence
 
 from app.schemas.analyze import AnalyzeResponse, DecisionDiagnosis
@@ -12,6 +13,7 @@ from app.services.decision_synthesizer import build_decision_synthesis_request
 
 _DECISION_RANK = {"no_trade": 0, "watchlist": 1, "trade": 2}
 _BLOCKING_DIAGNOSIS_STAGES = frozenset({"risk_math", "hard_veto", "data_gate"})
+_REASON_RULE_PREFIX = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 def build_synthesis_request(
@@ -27,6 +29,7 @@ def build_synthesis_request(
     revision_targets: Sequence[CritiqueRevisionTarget] = (),
     cross_domain_tension: CrossDomainTension | None = None,
     supplemental_evidence_chunks: Sequence[EvidenceChunkInput] = (),
+    known_metric_ids: Sequence[str] = (),
 ) -> DecisionSynthesisRequest:
     """Freeze the current deterministic response and analyst views for one synthesis call.
 
@@ -49,7 +52,13 @@ def build_synthesis_request(
         warnings=response.warnings,
         diagnosis=response.diagnosis,
         analyst_views=list(analyst_views),
-        known_metric_ids=_known_metric_ids(analyst_views),
+        known_metric_ids=_known_metric_ids(
+            analyst_views,
+            response=response,
+            as_of_date=as_of_date,
+            critic_objections=critic_objections,
+            extra_metric_ids=known_metric_ids,
+        ),
         known_chunk_ids=_known_chunk_ids(analyst_views, supplemental_evidence_chunks),
         known_warning_codes=_known_warning_codes(response.warnings, response.diagnosis),
         critic_findings=list(critic_findings),
@@ -68,8 +77,49 @@ def _decisions_up_to(decision: str) -> list[str]:
     return [name for name, rank in _DECISION_RANK.items() if rank <= ceiling]
 
 
-def _known_metric_ids(analyst_views: Sequence[AnalystView]) -> list[str]:
-    return sorted({metric_id for view in analyst_views for finding in view.findings for metric_id in finding.metric_ids})
+def _known_metric_ids(
+    analyst_views: Sequence[AnalystView],
+    *,
+    response: AnalyzeResponse | None = None,
+    as_of_date: date | None = None,
+    critic_objections: Sequence[CritiqueObjection] = (),
+    extra_metric_ids: Sequence[str] = (),
+) -> list[str]:
+    metric_ids = {
+        metric_id
+        for view in analyst_views
+        for finding in view.findings
+        for metric_id in finding.metric_ids
+    }
+    metric_ids.update(
+        metric_id
+        for objection in critic_objections
+        for metric_id in objection.metric_ids
+    )
+    metric_ids.update(metric_id for metric_id in extra_metric_ids if metric_id.strip())
+    if response is not None:
+        metric_ids.update(_deterministic_metric_ids(response, as_of_date=as_of_date))
+    return sorted(metric_ids)
+
+
+def _deterministic_metric_ids(response: AnalyzeResponse, *, as_of_date: date | None) -> set[str]:
+    metric_ids: set[str] = set()
+    for reason in response.reasons:
+        if ":" not in reason:
+            continue
+        prefix = reason.split(":", maxsplit=1)[0].strip()
+        if _REASON_RULE_PREFIX.match(prefix):
+            metric_ids.add(prefix)
+    diagnosis = response.diagnosis
+    if diagnosis is not None:
+        if diagnosis.rule_id.strip():
+            metric_ids.add(diagnosis.rule_id.strip())
+            metric_ids.add(f"diagnosis:{diagnosis.rule_id.strip()}")
+        if diagnosis.checklist_score is not None:
+            metric_ids.add("checklist_score")
+            if as_of_date is not None:
+                metric_ids.add(f"checklist_score:{as_of_date.isoformat()}")
+    return metric_ids
 
 
 def _known_chunk_ids(

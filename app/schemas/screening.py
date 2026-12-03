@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -23,6 +23,8 @@ class ScreeningItem(BaseModel):
     checklist_score: Optional[int] = None
     debug_reason: Optional[str] = None
     diagnosis: Optional[DecisionDiagnosis] = None
+    reasons: Optional[list[str]] = None
+    time_stop_at: Optional[date] = None
 
 
 class ScreeningResponse(BaseModel):

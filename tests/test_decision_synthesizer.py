@@ -314,3 +314,134 @@ def test_revision_routing_fields_preserve_baseline_context_hash_and_render_promp
     assert "Structured critic revision routing" in prompt
     assert "model:1->key_reasons:add_citations" in prompt
     assert "Objection [model:1]" in prompt
+
+
+def test_synthesis_validates_thesis_and_excludes_domain_identifiers_and_dates():
+    from app.schemas.analyze import AnalyzeResponse, DecisionDiagnosis
+    from app.services.synthesis_context import build_synthesis_request
+
+    det_response = AnalyzeResponse(
+        ticker="NVDA",
+        decision="trade",
+        confidence=0.75,
+        reasons=[
+            "revenue_growth: revenue_growth: 0.32 > 0.15 min",
+            "rsi_healthy: rsi_14: 55.00 in [45, 65]",
+        ],
+        warnings=[],
+        entry_range=(100.0, 102.0),
+        stop_loss=95.0,
+        take_profit=(110.0, 115.0),
+        risk_reward=2.5,
+        position_size_eur=500.0,
+        engine_version="v1.rules.0",
+        trace_id="trace-1",
+        diagnosis=DecisionDiagnosis(
+            stage="checklist",
+            rule_id="checklist_passed",
+            detail="score 8/11, missing: none",
+            checklist_score=8,
+            debug_reason="checklist/checklist_passed: score 8/11, missing: none",
+        ),
+    )
+    request = build_synthesis_request(
+        run_id="run-synth-grounding",
+        response=det_response,
+        analyst_views=[],
+        as_of_date=date(2026, 9, 8),
+        snapshot_at=datetime(2026, 9, 8, tzinfo=timezone.utc),
+    )
+    assert "revenue_growth" in request.known_metric_ids
+    assert "checklist_score" in request.known_metric_ids
+
+    valid_memo = json.dumps(
+        {
+            "schema_version": "1.0",
+            "run_id": request.run_id,
+            "context_hash": request.context_hash,
+            "proposed_decision": "trade",
+            "confidence": 0.75,
+            "thesis": (
+                "Checklist score 8/11 supports a trade above the 50-day SMA with RSI-14 at 55.00 "
+                "per the 2026 10-K as of 2026-09-08."
+            ),
+            "key_reasons": [
+                {
+                    "claim": "Revenue growth of 0.32 exceeds the 0.15 minimum threshold in the 10-K.",
+                    "metric_ids": ["revenue_growth"],
+                    "chunk_ids": [],
+                    "warning_codes": [],
+                }
+            ],
+            "key_risks": [],
+            "what_would_change": [],
+        }
+    )
+    ok_res = DecisionSynthesizer(model_port=_FakeModel([valid_memo]), max_retries=0).synthesize(request)
+    assert ok_res.validation.accepted is True
+    assert ok_res.used_fallback is False
+
+    bad_thesis_memo = json.loads(valid_memo)
+    bad_thesis_memo["thesis"] = "Target upside reaches 999.00 above the 50-day SMA in 2026."
+    bad_res = DecisionSynthesizer(
+        model_port=_FakeModel([json.dumps(bad_thesis_memo)]), max_retries=0
+    ).synthesize(request)
+    assert bad_res.used_fallback is True
+    assert "unsupported_numeric_claim" in bad_res.validation.reason_codes
+
+
+def test_synthesizer_excludes_year_ranges_year_months_and_plural_forms():
+    from app.schemas.analyze import AnalyzeResponse, DecisionDiagnosis
+    from app.services.synthesis_context import build_synthesis_request
+
+    det_response = AnalyzeResponse(
+        ticker="NVDA",
+        decision="trade",
+        confidence=0.75,
+        reasons=["revenue_growth: revenue_growth: 0.32 > 0.15 min"],
+        warnings=[],
+        entry_range=(100.0, 102.0),
+        stop_loss=95.0,
+        take_profit=(110.0, 115.0),
+        risk_reward=2.5,
+        position_size_eur=500.0,
+        engine_version="v1.rules.0",
+        trace_id="trace-1",
+        diagnosis=DecisionDiagnosis(
+            stage="checklist",
+            rule_id="checklist_passed",
+            detail="score 8/11, missing: none",
+            checklist_score=8,
+            debug_reason="checklist/checklist_passed: score 8/11, missing: none",
+        ),
+    )
+    request = build_synthesis_request(
+        run_id="run-synth-year-range",
+        response=det_response,
+        analyst_views=[],
+        as_of_date=date(2026, 9, 8),
+        snapshot_at=datetime(2026, 9, 8, tzinfo=timezone.utc),
+    )
+    memo = json.dumps(
+        {
+            "schema_version": "1.0",
+            "run_id": request.run_id,
+            "context_hash": request.context_hash,
+            "proposed_decision": "trade",
+            "confidence": 0.75,
+            "thesis": "Checklist score 8/11 reflects 2025-2026 growth in recent 10-Ks through 2026-05.",
+            "key_reasons": [
+                {
+                    "claim": "Across 2025-2026 and 2026-05, recent 10-Ks confirm 0.32 growth over 0.15.",
+                    "metric_ids": ["revenue_growth"],
+                    "chunk_ids": [],
+                    "warning_codes": [],
+                }
+            ],
+            "key_risks": [],
+            "what_would_change": [],
+        }
+    )
+    result = DecisionSynthesizer(model_port=_FakeModel([memo]), max_retries=0).synthesize(request)
+    assert result.validation.accepted is True
+    assert result.used_fallback is False

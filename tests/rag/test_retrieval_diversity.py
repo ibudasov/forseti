@@ -83,3 +83,40 @@ def test_retrieve_diverse_embeds_once_and_queries_each_source_type(monkeypatch):
         SourceType.company_news,
         SourceType.company_news,
     ]
+
+
+def test_retrieve_diverse_uses_365_day_window_relative_to_published_before(monkeypatch):
+    client = _CountingEmbeddingClient()
+    captured_windows: list[tuple[datetime | None, datetime | None]] = []
+
+    def fake_similarity_search(
+        *,
+        ticker,
+        query_embedding,
+        top_k,
+        source_types,
+        quality_tiers,
+        published_after,
+        published_before,
+        engine,
+    ):
+        del ticker, query_embedding, top_k, source_types, quality_tiers, engine
+        captured_windows.append((published_after, published_before))
+        return []
+
+    monkeypatch.setattr(retrieval, "similarity_search", fake_similarity_search)
+    snapshot = datetime(2026, 9, 8, 23, 59, 59, tzinfo=timezone.utc)
+
+    retrieval.retrieve_diverse(
+        ticker="PLTR",
+        question="What are the main risks?",
+        embedding_client=client,
+        source_types=[SourceType.filing_mda, SourceType.company_news],
+        published_before=snapshot,
+    )
+
+    assert len(captured_windows) == 2
+    for published_after, published_before in captured_windows:
+        assert published_before == snapshot
+        assert published_after is not None
+        assert (published_before - published_after).days == retrieval.DEFAULT_DATE_WINDOW_DAYS == 365
