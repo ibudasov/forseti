@@ -7,7 +7,7 @@ import pytest
 import requests
 
 from app.db.models import SourceType
-from app.rag.ingestion.edgar import CompanyInfo, SECEdgarIngestor
+from app.rag.ingestion.edgar import CompanyInfo, SECEdgarIngestor, _normalize_html, _select_exhibit_candidates
 
 _FIXTURE_DIR = Path("/app/tests/fixtures/rag")
 
@@ -873,3 +873,381 @@ def test_fetch_returns_extraction_failed_when_only_non_202_8k_mentions_exhibit_9
     assert [doc for doc in result.documents if doc.source_type == SourceType.earnings_release] == []
     statuses = {cov.source_type: cov.status for cov in result.coverage}
     assert statuses[SourceType.earnings_release] == "extraction_failed"
+
+
+def test_normalize_html_preserves_inline_words_and_separates_table_cells():
+    raw = (
+        "<html><body>"
+        "<table><tr><td>Item 1.</td><td>Business</td><td>4</td></tr></table>"
+        "<p><span>ITEM 1. BUSIN</span><span>ESS</span></p>"
+        "<p><font>Item&#160;1A:\u200b R</font><font>isk\ufeff Factors</font></p>"
+        "</body></html>"
+    )
+    normalized = _normalize_html(raw)
+    assert "Item 1. Business 4" in normalized
+    assert "ITEM 1. BUSINESS" in normalized
+    assert "Item 1A: Risk Factors" in normalized
+    assert "BUSIN ESS" not in normalized
+    assert "R isk" not in normalized
+
+
+def test_fetch_extracts_msft_style_split_span_10k_over_toc_stub(monkeypatch):
+    filings = {
+        "form": ["10-K"],
+        "accessionNumber": ["0001-msft-10k"],
+        "primaryDocument": ["msft-10k.htm"],
+        "filingDate": ["2026-07-29"],
+        "reportDate": ["2026-06-30"],
+    }
+    html = """
+    <html><body>
+      <table>
+        <tr><td>ITEM 1. BUSINESS</td><td>3</td></tr>
+        <tr><td>ITEM 1A. RISK FACTORS</td><td>15</td></tr>
+      </table>
+      <p><span>ITEM 1. BUSIN</span><span>ESS</span></p>
+      <p>We develop and license productivity, cloud computing, and enterprise AI platforms globally.</p>
+      <p><span>ITEM 1A. RIS</span><span>K FACTORS</span></p>
+      <p>Intense competition in cloud infrastructure and cybersecurity threats could adversely impact margins.</p>
+      <p><span>ITEM 1B. UNRESOL</span><span>VED STAFF COMMENTS</span></p>
+      <p>None.</p>
+      <p><span>ITEM 7. MANAGEMENT'S DISCUSSION AND ANALYSIS</span></p>
+      <p>Intelligent Cloud revenue rose 22 percent year over year on strong Azure consumption growth.</p>
+      <p><span>ITEM 7A. QUANTITATIVE AND QUALITATIVE DISCLOSURES ABOUT MARKET RISK</span></p>
+    </body></html>
+    """
+    ingestor = _stub_ingestor(monkeypatch, filings, {"0001-msft-10k": html})
+
+    result = ingestor.fetch("MSFT")
+    docs_by_type = {doc.source_type: doc.text for doc in result.documents}
+
+    assert "productivity, cloud computing, and enterprise AI platforms" in docs_by_type[SourceType.filing_business]
+    assert len(docs_by_type[SourceType.filing_business]) > 60
+    assert "cybersecurity threats could adversely impact margins" in docs_by_type[SourceType.filing_risk]
+    assert "Intelligent Cloud revenue rose 22 percent" in docs_by_type[SourceType.filing_mda]
+
+
+def test_fetch_extracts_ter_style_split_font_10k(monkeypatch):
+    filings = {
+        "form": ["10-K"],
+        "accessionNumber": ["0001-ter-10k"],
+        "primaryDocument": ["ter-10k.htm"],
+        "filingDate": ["2026-02-19"],
+        "reportDate": ["2025-12-31"],
+    }
+    html = """
+    <html><body>
+      <div><font>Item 1: B</font><font>usiness</font></div>
+      <div>Teradyne designs automated test equipment for semiconductors and industrial robotics systems.</div>
+      <div><font>Item 1A: R</font><font>isk Factors</font></div>
+      <div>Cyclical semiconductor capital spending and customer concentration could cause revenue volatility.</div>
+      <div><font>Item 1B: Unresolved Staff Comments</font></div>
+    </body></html>
+    """
+    ingestor = _stub_ingestor(monkeypatch, filings, {"0001-ter-10k": html})
+
+    result = ingestor.fetch("TER")
+    docs_by_type = {doc.source_type: doc.text for doc in result.documents}
+
+    assert "automated test equipment for semiconductors" in docs_by_type[SourceType.filing_business]
+    assert "Cyclical semiconductor capital spending" in docs_by_type[SourceType.filing_risk]
+
+
+def test_fetch_extracts_pl_style_10k_business_past_item15_amendment(monkeypatch):
+    filings = {
+        "form": ["10-K/A", "10-K"],
+        "accessionNumber": ["0002-pl-10ka", "0001-pl-10k"],
+        "primaryDocument": ["pl-20260131.htm", "pl-20260131.htm"],
+        "filingDate": ["2026-06-05", "2026-03-23"],
+        "reportDate": ["2026-01-31", "2026-01-31"],
+    }
+    html_by_acc = {
+        "0002-pl-10ka": (
+            "<html><body><p>Explanatory Note: Amending Part IV Item 15 only to file Exhibit 97.1.</p>"
+            "<p>Item 15. Exhibits, Financial Statement Schedules</p></body></html>"
+        ),
+        "0001-pl-10k": (
+            "<html><body>"
+            "<table><tr><td>Item 1. Business</td><td>4</td></tr>"
+            "<tr><td>Item 1A. Risk Factors</td><td>12</td></tr></table>"
+            "<p><span>Item 1. B</span><span>usiness</span></p>"
+            "<p>Planet operates daily Earth observation satellite fleets delivering geospatial analytics worldwide.</p>"
+            "<p><span>Item 1A. Risk Factors</span></p>"
+            "<p>Satellite launch delays or orbital anomalies could impair imaging capacity and customer renewals.</p>"
+            "<p><span>Item 1B. Unre</span><span>solved Staff Comments</span></p>"
+            "</body></html>"
+        ),
+    }
+    ingestor = _stub_ingestor(monkeypatch, filings, html_by_acc)
+
+    result = ingestor.fetch("PL")
+    by_type = {doc.source_type: doc for doc in result.documents}
+
+    assert by_type[SourceType.filing_business].accession_number == "0001-pl-10k"
+    assert "daily Earth observation satellite fleets" in by_type[SourceType.filing_business].text
+    assert by_type[SourceType.filing_risk].accession_number == "0001-pl-10k"
+
+
+def test_fetch_splits_table_cell_heading_and_rejects_toc_only_rows(monkeypatch):
+    filings = {
+        "form": ["10-K"],
+        "accessionNumber": ["0001-cells"],
+        "primaryDocument": ["cells.htm"],
+        "filingDate": ["2026-03-01"],
+        "reportDate": ["2025-12-31"],
+    }
+    html = """
+    <html><body>
+      <table>
+        <tr><td>Item 1.</td><td>Business</td></tr>
+      </table>
+      <p>Enterprise infrastructure software enables automated observability and workload orchestration across clouds.</p>
+      <table>
+        <tr><td>Item 1A.</td><td>Risk Factors</td></tr>
+      </table>
+      <p>Macroeconomic slowdowns could lengthen enterprise procurement cycles and compress renewal rates.</p>
+      <table>
+        <tr><td>Item 2.</td><td>Properties</td></tr>
+      </table>
+    </body></html>
+    """
+    ingestor = _stub_ingestor(monkeypatch, filings, {"0001-cells": html})
+    result = ingestor.fetch("TEST")
+    docs = {doc.source_type: doc.text for doc in result.documents}
+    assert "automated observability and workload orchestration" in docs[SourceType.filing_business]
+    assert "lengthen enterprise procurement cycles" in docs[SourceType.filing_risk]
+
+
+def _fetch_8k_exhibit(
+    monkeypatch,
+    *,
+    ticker: str,
+    primary_doc: str,
+    cover_html: str,
+    index_items: list[dict],
+    exhibit_bodies: dict[str, str],
+):
+    filings = {
+        "form": ["8-K"],
+        "accessionNumber": ["0001-26-000991"],
+        "primaryDocument": [primary_doc],
+        "filingDate": ["2026-11-10"],
+        "reportDate": ["2026-09-30"],
+        "items": [["2.02", "9.01"]],
+    }
+    ingestor = _stub_ingestor(monkeypatch, filings, {"0001-26-000991": cover_html})
+    monkeypatch.setattr(
+        ingestor,
+        "_fetch_accession_index",
+        lambda cik, accession: {"directory": {"item": index_items}},
+    )
+    monkeypatch.setattr(
+        ingestor,
+        "_fetch_exhibit_html",
+        lambda cik, accession, doc: exhibit_bodies.get(doc),
+    )
+    return ingestor.fetch(ticker)
+
+
+@pytest.mark.parametrize(
+    ("ticker", "primary_doc", "cover_html", "index_items", "expected_doc", "expected_phrase"),
+    [
+        (
+            "RGTI",
+            "rgti-20261110x8k.htm",
+            "<html><body><p>Item 2.02 Results of Operations. See Exhibit 99.1.</p></body></html>",
+            [{"name": "rgti-20261110x8k.htm"}, {"name": "rgti-ex99d1.htm"}],
+            "rgti-ex99d1.htm",
+            "Rigetti Reports Third Quarter Quantum Computing Revenue",
+        ),
+        (
+            "NVDA",
+            "nvda-20261117.htm",
+            (
+                "<html><body><p>Item 2.02 Results of Operations.</p><table>"
+                "<tr><td>99.1</td><td><a href=\"q3fy27pr.htm\">Press Release, dated </a>"
+                "<a href=\"q3fy27pr.htm\">November 17, 2026</a></td></tr>"
+                "<tr><td>99.2</td><td><a href=\"q3fy27cfocommentary.htm\">CFO Commentary</a></td></tr>"
+                "<tr><td>99.3</td><td><a href=\"supplementalfinancialinfor.htm\">"
+                "Supplemental Financial Information</a></td></tr>"
+                "</table></body></html>"
+            ),
+            [
+                {"name": "nvda-20261117.htm"},
+                {"name": "q3fy27cfocommentary.htm"},
+                {"name": "supplementalfinancialinfor.htm"},
+                {"name": "q3fy27pr.htm"},
+            ],
+            "q3fy27pr.htm",
+            "NVIDIA Announces Record Third Quarter Data Center Revenue",
+        ),
+        (
+            "AMD",
+            "amd-20261103.htm",
+            (
+                "<html><body><p>Item 2.02 Results of Operations.</p><table>"
+                "<tr><td>99.1</td><td><a href=\"q32026991.htm\">Press Release dated November 3, 2026</a></td></tr>"
+                "<tr><td>99.2</td><td><a href=\"amdq32026earningsslidesf.htm\">"
+                "Third Quarter 2026 Financial Results Presentation</a></td></tr>"
+                "</table></body></html>"
+            ),
+            [
+                {"name": "amd-20261103.htm"},
+                {"name": "amdq32026earningsslidesf.htm"},
+                {"name": "q32026991.htm"},
+            ],
+            "q32026991.htm",
+            "AMD Reports Third Quarter Financial Results and Record EPYC Sales",
+        ),
+        (
+            "NOC",
+            "noc-20261020.htm",
+            (
+                "<html><body><p>Item 2.02 Results of Operations.</p><table>"
+                "<tr><td>99.1</td><td><a href=\"noc-09302026xearningsrelea.htm\">"
+                "Earnings Release dated October 20, 2026 (furnished)</a></td></tr>"
+                "</table></body></html>"
+            ),
+            [{"name": "noc-20261020.htm"}, {"name": "noc-09302026xearningsrelea.htm"}],
+            "noc-09302026xearningsrelea.htm",
+            "Northrop Grumman Reports Third Quarter Aerospace and Defense Backlog",
+        ),
+        (
+            "VST",
+            "vistra-20261106.htm",
+            (
+                "<html><body><p>Item 2.02 Results of Operations.</p><table>"
+                "<tr><td>99.1</td><td><a href=\"vistra-20260930xearningsre.htm\">"
+                "News release dated November 6, 2026</a></td></tr>"
+                "</table></body></html>"
+            ),
+            [{"name": "vistra-20261106.htm"}, {"name": "vistra-20260930xearningsre.htm"}],
+            "vistra-20260930xearningsre.htm",
+            "Vistra Reports Strong Third Quarter Retail and Generation EBITDA",
+        ),
+    ],
+)
+def test_fetch_selects_real_world_exhibit_99_1_layouts(
+    monkeypatch,
+    ticker,
+    primary_doc,
+    cover_html,
+    index_items,
+    expected_doc,
+    expected_phrase,
+):
+    exhibit_bodies = {
+        item["name"]: f"<html><body><p>Filler text for {item['name']} in this quarterly filing.</p></body></html>"
+        for item in index_items
+        if item["name"] != primary_doc
+    }
+    exhibit_bodies[expected_doc] = f"<html><body><h1>{expected_phrase}</h1><p>Operating income expanded.</p></body></html>"
+
+    result = _fetch_8k_exhibit(
+        monkeypatch,
+        ticker=ticker,
+        primary_doc=primary_doc,
+        cover_html=cover_html,
+        index_items=index_items,
+        exhibit_bodies=exhibit_bodies,
+    )
+
+    earnings_docs = [doc for doc in result.documents if doc.source_type == SourceType.earnings_release]
+    assert len(earnings_docs) == 1
+    assert earnings_docs[0].source_url.endswith(f"/{expected_doc}")
+    assert expected_phrase in earnings_docs[0].text
+
+
+def test_select_exhibit_candidates_supports_release_href_and_truncated_filename_fallbacks():
+    amd_no_99_cover = (
+        "<html><body><table>"
+        "<tr><td><a href=\"q32026991.htm\">Press Release dated November 3, 2026</a></td></tr>"
+        "<tr><td><a href=\"amdq32026earningsslidesf.htm\">Financial Results Presentation</a></td></tr>"
+        "</table></body></html>"
+    )
+    candidates = _select_exhibit_candidates(
+        {
+            "directory": {
+                "item": [
+                    {"name": "amd-8k.htm"},
+                    {"name": "amdq32026earningsslidesf.htm"},
+                    {"name": "q32026991.htm"},
+                ]
+            }
+        },
+        "amd-8k.htm",
+        filing_html=amd_no_99_cover,
+    )
+    assert candidates == ["q32026991.htm"]
+
+    truncated_candidates = _select_exhibit_candidates(
+        {
+            "directory": {
+                "item": [
+                    {"name": "cover.htm"},
+                    {"name": "noc-09302026xearningsrelea.htm"},
+                    {"name": "vistra-20260930xearningsre.htm"},
+                ]
+            }
+        },
+        "cover.htm",
+        filing_html="",
+    )
+    assert truncated_candidates == [
+        "noc-09302026xearningsrelea.htm",
+        "vistra-20260930xearningsre.htm",
+    ]
+
+
+def test_select_exhibit_candidates_rejects_non_99_1_exhibits_and_99_2_press_release_rows():
+    cover_html = (
+        "<html><body><table>"
+        "<tr><td>99.2</td><td><a href=\"supp_release.htm\">Press Release Supplement</a></td></tr>"
+        "<tr><td>99.3</td><td><a href=\"ex99d2.htm\">News Release Slides</a></td></tr>"
+        "<tr><td>99.10</td><td><a href=\"ex99_10.htm\">Earnings Release Table</a></td></tr>"
+        "</table></body></html>"
+    )
+    candidates = _select_exhibit_candidates(
+        {
+            "directory": {
+                "item": [
+                    {"name": "cover.htm"},
+                    {"name": "supp_release.htm"},
+                    {"name": "ex99d2.htm"},
+                    {"name": "ex99-2.htm"},
+                    {"name": "ex99_10.htm"},
+                    {"name": "ex99d10.htm"},
+                ]
+            }
+        },
+        "cover.htm",
+        filing_html=cover_html,
+    )
+    assert candidates == []
+
+
+def test_select_exhibit_candidates_rejects_non_99_1_named_press_releases_and_zero_padded_99_rows():
+    cover_html = (
+        "<html><body><table>"
+        "<tr><td>99.2</td><td><a href=\"ex99_2_press_release.htm\">Press Release Supplement</a></td></tr>"
+        "<tr><td>99.02</td><td><a href=\"supp_99_02.htm\">Press Release Supplement</a></td></tr>"
+        "<tr><td>Ex. 99-2</td><td><a href=\"supp_99_d2.htm\">Press Release Supplement</a></td></tr>"
+        "</table></body></html>"
+    )
+    candidates = _select_exhibit_candidates(
+        {
+            "directory": {
+                "item": [
+                    {"name": "cover.htm"},
+                    {"name": "ex99_2_press_release.htm", "type": "EX-99.2"},
+                    {"name": "ex99d2_earnings_release.htm"},
+                    {"name": "ex99_10_news_release.htm"},
+                    {"name": "supp_99_02.htm"},
+                    {"name": "supp_99_d2.htm"},
+                ]
+            }
+        },
+        "cover.htm",
+        filing_html=cover_html,
+    )
+    assert candidates == []

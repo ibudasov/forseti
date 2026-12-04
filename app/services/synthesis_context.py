@@ -60,7 +60,11 @@ def build_synthesis_request(
             extra_metric_ids=known_metric_ids,
         ),
         known_chunk_ids=_known_chunk_ids(analyst_views, supplemental_evidence_chunks),
-        known_warning_codes=_known_warning_codes(response.warnings, response.diagnosis),
+        known_warning_codes=_known_warning_codes(
+            response.warnings,
+            response.diagnosis,
+            critic_objections=critic_objections,
+        ),
         critic_findings=list(critic_findings),
         critic_objections=list(critic_objections),
         revision_objection_ids=list(revision_objection_ids),
@@ -139,6 +143,8 @@ def _known_chunk_ids(
 def _known_warning_codes(
     warnings: Sequence[str],
     diagnosis: DecisionDiagnosis | None = None,
+    *,
+    critic_objections: Sequence[CritiqueObjection] = (),
 ) -> list[str]:
     codes = {warning.split(":", maxsplit=1)[0] for warning in warnings if warning.strip()}
     if (
@@ -147,4 +153,9 @@ def _known_warning_codes(
         and diagnosis.rule_id.strip()
     ):
         codes.add(diagnosis.rule_id.strip())
+    for objection in critic_objections:
+        for code in objection.warning_codes:
+            stripped = code.strip()
+            if stripped:
+                codes.add(stripped)
     return sorted(codes)
