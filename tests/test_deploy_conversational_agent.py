@@ -302,6 +302,8 @@ def test_deploy_creates_new_agent_engine_when_none_exists(monkeypatch):
         "FORSETI_API_AUTH_MODE": "gcp_id_token",
         "CONVERSATIONAL_AGENT_MODEL": "gemini-2.5-flash-lite",
         "GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY": "true",
+        "ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS": "false",
+        "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "NO_CONTENT",
     }
 
 

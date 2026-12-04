@@ -270,6 +270,8 @@ def build_runtime_env_vars(config: DeployConfig) -> dict[str, str]:
         "FORSETI_API_AUTH_MODE": config.auth_mode,
         "CONVERSATIONAL_AGENT_MODEL": config.model,
         "GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY": "true",
+        "ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS": "false",
+        "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "NO_CONTENT",
     }
 
 
