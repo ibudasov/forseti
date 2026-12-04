@@ -33,6 +33,7 @@ from app.services.context_hash import compute_context_hash
 
 # Frozen constants for the technical context builder.
 HISTORY_BARS_LOADED = 260
+SMA_CROSS_HISTORY_BARS = 520
 SERIES_WINDOW = 60
 STALE_PRICE_DATA_THRESHOLD_DAYS = 7
 
@@ -52,9 +53,10 @@ def build_technical_analysis_request(
     if security is None:
         raise ValueError(f"Unknown ticker: {normalized_ticker}")
 
-    bars = list(
-        reversed(get_latest_bars(normalized_ticker, HISTORY_BARS_LOADED, engine=engine, as_of_date=as_of_date))
+    all_bars = list(
+        reversed(get_latest_bars(normalized_ticker, SMA_CROSS_HISTORY_BARS, engine=engine, as_of_date=as_of_date))
     )
+    bars = all_bars[-HISTORY_BARS_LOADED:]
     technical_feature = get_latest_technical_feature(normalized_ticker, engine=engine, as_of_date=as_of_date)
     macro_daily = get_latest_macro_daily(engine=engine, as_of_date=as_of_date)
     vix_close = Decimal(str(macro_daily.vix)) if macro_daily is not None and macro_daily.vix is not None else None
@@ -73,6 +75,7 @@ def build_technical_analysis_request(
             bars,
             next_earnings_date=next_earnings.report_date if next_earnings is not None else None,
             as_of_date=as_of_date,
+            sma_cross_closes=[float(bar.close) for bar in all_bars],
         ),
     )
     series = _build_series(bars)
@@ -200,6 +203,7 @@ def _sector_value(sector_tag) -> str:
 
 __all__ = [
     "HISTORY_BARS_LOADED",
+    "SMA_CROSS_HISTORY_BARS",
     "SERIES_WINDOW",
     "STALE_PRICE_DATA_THRESHOLD_DAYS",
     "build_technical_analysis_request",

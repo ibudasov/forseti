@@ -96,14 +96,14 @@ Understanding where each error, warning, or diagnostic note originates requires 
 1. **EDGAR 8-K Masking & Missing Exhibit 99.1 (`earnings_release`)**
    - **Root Cause**: `SECEdgarIngestor` inspected only the single newest `8-K`/`8-K/A`/`6-K` (so routine non-earnings 8-Ks masked Item 2.02 filings) and fetched only `primaryDocument` (which for Item 2.02 8-Ks is typically a short cover sheet referencing Exhibit 99.1).
    - **Hardening Implemented** (`app/rag/ingestion/edgar.py`):
-     - `_extract_earnings_releases`, `_try_extract_earnings_candidate`, `_parse_items` (`_ITEM_CODE_RE` item-code normalization), and `_is_item_2_02_filing` scan up to `_MAX_EARNINGS_FILINGS_TO_SCAN = 15` recent `8-K`/`8-K/A`/`6-K` filings specifically for Item 2.02.
-     - When an Item 2.02 filing references Exhibit 99.1 (`_REFERENCES_EX99_1_RE`), `_try_extract_exhibit_99_1` inspects `index.json` (`EDGAR_FILING_INDEX_URL`, `_select_exhibit_99_1_filename` with `_EX99_1_FILENAME_RE` using `(?![0-9])` so underscore-suffixed `ex99_1_*.htm` files match cleanly), extracts the standalone Exhibit 99.1 press release bypassing the 8-K cover-sheet regex, and stores the Exhibit 99.1 URL as `source_url`.
+     - `_extract_group_sections(..., prioritize_item_202=True)`, `_prioritize_item_202_filings`, `_parse_items` (`_ITEM_CODE_RE` item-code normalization), and `_should_try_exhibit_99_1` prioritize Item 2.02 filings and scan up to `_MAX_EARNINGS_FILINGS_TO_SCAN = 15` recent `8-K`/`8-K/A`/`6-K` filings.
+     - When an Item 2.02 filing is matched (`_should_try_exhibit_99_1`), `_extract_exhibit_99_1` inspects `index.json` (`EDGAR_INDEX_JSON_URL`, `_select_exhibit_candidates` with `_EXHIBIT_99_1_NAME_RE` and `_is_safe_exhibit_filename` SSRF/path guards so underscore-suffixed `ex99_1_*.htm` files match cleanly), extracts the standalone Exhibit 99.1 press release bypassing the 8-K cover-sheet regex, and stores the Exhibit 99.1 URL as `source_url`.
 
 2. **EDGAR Amendment Masking (`10-K/A`, `10-Q/A`) & Brittle Section Extraction / SEC Rate Limiting**
    - **Root Cause**: Newer `10-K/A` or `10-Q/A` amendments (often containing only an explanatory note) masked the underlying `10-K`/`10-Q`; `10-Q` Item 1A regex collided with Part I Item 2 MD&A or failed when Part II Item 2 was absent; MD&A regexes missed `&` vs `and` or matched ToC stubs; and SEC HTTP calls lacked rate-limiting and retry backoff.
    - **Hardening Implemented** (`app/rag/ingestion/edgar.py`):
-     - `_periodic_candidates` + `_extract_periodic_sections` fall back from `/A` amendments through the canonical `10-K`/`10-Q` until all requested sections are extracted.
-     - Hardened `_SECTION_PATTERNS` for `10-Q` Part II Item 1A, `10-K`/`10-Q` MD&A (`(?:and|&)`), and `_is_substantive_section_body` ToC filtering.
+     - `_extract_group_sections` scans recent filings across amendments and underlying `10-K`/`10-Q` forms until all requested sections are extracted.
+     - Hardened `_SECTION_PATTERNS` / `_SINGLE_LINE_PATTERNS` for `10-Q` Part II Item 1A, `10-K` Item 1A (`Item 1C` boundary), `10-K`/`10-Q` MD&A (`(?:and|&)`), wrapped cross-reference normalization in `_normalize_html`, and `_is_substantive_section_body` ToC filtering.
      - Added `_throttle`, `_retry_delay` (honoring `Retry-After` + exponential backoff), and `_get_with_retry` for HTTP `429`/`500`/`502`/`503` and transient network errors.
 
 3. **News Ingestion Crash on Explicit `None` & Stale Proxy**

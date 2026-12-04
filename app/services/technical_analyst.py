@@ -21,6 +21,7 @@ from typing import Any, Protocol
 
 from pydantic import ValidationError
 
+from app.domain.technical_facts import OPTIONAL_TECHNICAL_FACTS
 from app.schemas.technicals import (
     TechnicalAnalysisRequest,
     TechnicalAssessmentResponse,
@@ -164,7 +165,7 @@ class TechnicalAnalyst:
         prompt = build_technical_analyst_prompt(request)
         started_at = time.monotonic()
         token_usage: dict[str, int] = {}
-        last_error = "model_failure"
+        last_reason_codes = ["model_failure"]
         raw_output = ""
         for attempt in range(self.max_retries + 1):
             try:
@@ -173,46 +174,38 @@ class TechnicalAnalyst:
                 token_usage = model_output.token_usage
                 response = _parse_response(raw_output)
             except RetryableModelError as exc:
-                last_error = f"provider_error:{exc}"
+                last_reason_codes = [f"provider_error:{exc}"]
                 if attempt < self.max_retries:
                     continue
                 break
             except (json.JSONDecodeError, ValidationError, ValueError) as exc:
-                last_error = _format_parse_error(exc)
+                last_reason_codes = [_format_parse_error(exc)]
                 if attempt < self.max_retries:
                     continue
                 break
 
             validation = validate_technical_assessment(response, request)
-            latency_ms = (time.monotonic() - started_at) * 1000
-            if not validation.accepted:
-                logger.info(
-                    "technical_assessment_rejected run_id=%s reasons=%s",
-                    request.run_id,
-                    validation.reason_codes,
-                )
-                return _fallback_result(
-                    request,
-                    reason_codes=validation.reason_codes,
-                    raw_output=raw_output,
-                    latency_ms=latency_ms,
+            if validation.accepted:
+                return TechnicalAssessmentResult(
+                    response=response,
+                    validation=validation,
+                    raw_output=_sanitize_raw_output(raw_output),
+                    latency_ms=(time.monotonic() - started_at) * 1000,
                     token_usage=token_usage,
                     model_name=self.model_port.model_name,
+                    prompt_version=PROMPT_VERSION,
                 )
-            return TechnicalAssessmentResult(
-                response=response,
-                validation=validation,
-                raw_output=_sanitize_raw_output(raw_output),
-                latency_ms=latency_ms,
-                token_usage=token_usage,
-                model_name=self.model_port.model_name,
-                prompt_version=PROMPT_VERSION,
+            logger.info(
+                "technical_assessment_rejected run_id=%s reasons=%s",
+                request.run_id,
+                validation.reason_codes,
             )
+            last_reason_codes = validation.reason_codes
 
         latency_ms = (time.monotonic() - started_at) * 1000
         return _fallback_result(
             request,
-            reason_codes=[last_error],
+            reason_codes=last_reason_codes,
             raw_output=raw_output,
             latency_ms=latency_ms,
             token_usage=token_usage,
@@ -221,7 +214,10 @@ class TechnicalAnalyst:
 
 
 def _coverage_insufficient(request: TechnicalAnalysisRequest) -> bool:
-    return bool(request.coverage.required_facts_missing) or request.coverage.bars_stale
+    missing_required = any(
+        name not in OPTIONAL_TECHNICAL_FACTS for name in request.coverage.required_facts_missing
+    )
+    return missing_required or request.coverage.bars_stale
 
 
 def build_technical_analyst_prompt(request: TechnicalAnalysisRequest) -> str:
@@ -231,6 +227,7 @@ def build_technical_analyst_prompt(request: TechnicalAnalysisRequest) -> str:
         "Read the provided TechnicalAnalysisRequest and return JSON only.\n"
         "Never output markdown, prose outside JSON, tool calls, or extra keys.\n"
         "Never compute new indicator values; only reference facts by metric_id from the request.\n"
+        "Copy metric_id strings verbatim from request.facts (never invent IDs, drop the date suffix, or use bare names).\n"
         "Every number you write in a claim must equal the value of one of that finding's cited facts.\n"
         f"Keep proposed_score_adjustment within [{request.allowed_adjustment_min}, {request.allowed_adjustment_max}]; "
         "it is downgrade-only.\n"
@@ -240,6 +237,9 @@ def build_technical_analyst_prompt(request: TechnicalAnalysisRequest) -> str:
         "Never include decision labels, entry or exit levels, stop-loss, take-profit, position size, "
         "risk/reward, time stops, or confidence.\n"
         "Status rules: insufficient_data and failed must always use proposed_score_adjustment 0.\n"
+        "Event-conditional facts (days_since_sma_cross, days_to_earnings) may have value: null when no crossover "
+        "occurred in the lookback window or no upcoming earnings date is scheduled; this is NOT missing price "
+        "coverage and must not cause insufficient_data or clutter missing_information.\n"
         "A negative adjustment requires at least one risk_flag or a medium/high-materiality negative finding.\n"
         "Finding IDs must be unique across findings, contradictions, and risk_flags.\n\n"
         "Valid examples:\n"
@@ -479,7 +479,11 @@ def _fallback_result(
 
 
 def _missing_information(request: TechnicalAnalysisRequest) -> list[str]:
-    missing = [f"fact:{fact_name}" for fact_name in request.coverage.required_facts_missing]
+    missing = [
+        f"fact:{fact_name}"
+        for fact_name in request.coverage.required_facts_missing
+        if fact_name not in OPTIONAL_TECHNICAL_FACTS
+    ]
     if request.coverage.bars_stale:
         missing.append("bars_stale")
     return missing

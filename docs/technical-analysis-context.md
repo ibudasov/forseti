@@ -37,7 +37,7 @@ Every derived fact below is a pure function of the bar series (plus, for `days_t
 | `sma50_slope_10d_pct` | `(sma_50_t - sma_50_t-10) / sma_50_t-10`, both SMA50 values recomputed over the series | fewer than 60 bars |
 | `sma200_slope_20d_pct` | `(sma_200_t - sma_200_t-20) / sma_200_t-20`, both SMA200 values recomputed over the series | fewer than 220 bars |
 | `sma50_above_sma200` | boolean: `sma_50 > sma_200` (encoded as `1`/`0`, `unit="bool"`) | either SMA is unavailable |
-| `days_since_sma_cross` | bars since the last sign change of `(sma_50 - sma_200)`, scanning backward over every loaded bar | not enough history to compute both SMAs at the latest bar, or no sign change found anywhere in the loaded history |
+| `days_since_sma_cross` | bars since the last sign change of `(sma_50 - sma_200)`, scanning backward across up to `SMA_CROSS_HISTORY_BARS` (`520`) loaded bars | not enough history to compute both SMAs at the latest bar, or no sign change found anywhere in the loaded lookback window (event-conditional; in `OPTIONAL_TECHNICAL_FACTS`) |
 | `rsi_14_5d_change` | `rsi_14_t - rsi_14_t-5`, both RSI values recomputed from the series via `compute_rsi` (Wilder RSI-14) | fewer than 5 bars since the comparison point, or RSI undefined at either point |
 | `rsi_price_divergence_20d` | boolean (encoded as `1`/`0`): price makes a new 20-bar high (`close_t == max(close window)`) **XOR** RSI makes a new 20-bar high (`rsi_14_t == max(rsi window)`). Exactly one of the two disagreeing is a divergence | fewer than 20 bars, or RSI cannot be computed for every bar in the 20-bar window |
 | `atr_14` | average true range over the last 14 bars (`app.services.risk.calculate_atr`, the public name for the former `_calculate_atr`; behaviour unchanged) | fewer than 14 bars |
@@ -52,7 +52,7 @@ Every derived fact below is a pure function of the bar series (plus, for `days_t
 | `up_volume_ratio_20d` | `sum(volume on up days) / sum(volume)` over the last 20 bars, where an "up day" is `close_i > close_{i-1}`; needs 21 bars to classify all 20 days | fewer than 21 bars, or the 20-bar total volume is `0` |
 | `return_20d_pct` | `(close_t - close_t-20) / close_t-20` | fewer than 21 bars, or `close_t-20 == 0` |
 | `return_60d_pct` | `(close_t - close_t-60) / close_t-60` | fewer than 61 bars, or `close_t-60 == 0` |
-| `days_to_earnings` | `(next_earnings_report_date - as_of_date).days`, i.e. **calendar** days (not trading days) from the context's as-of date to the next confirmed earnings report | no known upcoming earnings event |
+| `days_to_earnings` | `(next_earnings_report_date - as_of_date).days`, i.e. **calendar** days (not trading days) from the context's as-of date to the next confirmed earnings report | no known upcoming earnings event (event-conditional; in `OPTIONAL_TECHNICAL_FACTS`) |
 
 ## Series window
 
@@ -75,7 +75,7 @@ A future-dated row never influences the computed facts, series, or coverage for 
 
 ## Deterministic budgets
 
-- Bars loaded per request: `HISTORY_BARS_LOADED = 260`
+- Bars loaded per request: `HISTORY_BARS_LOADED = 260` for standard derived facts, `series`, and `coverage.bar_count`; a single `get_latest_bars` query loads up to `SMA_CROSS_HISTORY_BARS = 520` bars (~2 trading years) so `days_since_sma_cross` can look further back before slicing the latest `HISTORY_BARS_LOADED` bars for all other calculations
 - Series window: `SERIES_WINDOW = 60`
 - Stale price data threshold: `STALE_PRICE_DATA_THRESHOLD_DAYS = 7` (days between `as_of_date` and the latest bar before `coverage.bars_stale` flips `true`)
 - Lookbacks: `SMA50_SLOPE_LOOKBACK_DAYS = 10`, `SMA200_SLOPE_LOOKBACK_DAYS = 20`, `RSI_CHANGE_LOOKBACK_DAYS = 5`, `DIVERGENCE_LOOKBACK_DAYS = 20`, `RETURN_SHORT_LOOKBACK_DAYS = 20`, `RETURN_LONG_LOOKBACK_DAYS = 60`, `UP_VOLUME_LOOKBACK_DAYS = 20`, `HIGH_LOW_52W_LOOKBACK_DAYS = 252` (all in `app/domain/technical_facts.py`); `ATR_PERIOD = 14`, `SWING_LOW_LOOKBACK = 20`, `SWING_HIGH_LOOKBACK = 60` (in `app/services/risk.py`)
@@ -83,7 +83,9 @@ A future-dated row never influences the computed facts, series, or coverage for 
 
 ## Missing-data semantics
 
-- Every derived fact has a documented `None` rule above; a missing fact never invents a value — it sets `value=None` and the fact's `name` appears in `coverage.required_facts_missing`.
+- Every derived fact has a documented `None` rule above; a missing fact never invents a value — it sets `value=None`.
+- Core facts with `value=None` populate `coverage.required_facts_missing`, which causes `TechnicalAnalyst` to short-circuit with `insufficient_coverage`.
+- Event-conditional facts in `OPTIONAL_TECHNICAL_FACTS` (`frozenset({"days_since_sma_cross", "days_to_earnings"})`, defined in `app/domain/technical_facts.py`) may legitimately have `value=None` when no crossover occurred in the `SMA_CROSS_HISTORY_BARS` lookback window or no upcoming earnings event is scheduled. They are excluded from `coverage.required_facts_missing` and filtered out by `TechnicalAnalyst._coverage_insufficient` so they do not trigger false `insufficient_coverage` or `insufficient_data` fallbacks.
 - A missing `TechnicalFeature` row means `sma_50`, `sma_200`, `rsi_14` and `volume_trend` are entirely absent from `facts` (not present with `value=None`), matching TA-1's own omission rule; this still produces a valid request with the TA-1 baseline's rules reported as `unknown` and a `no_technical_features` warning.
 - A missing `MacroDaily`/VIX row means `vix_close` is absent from `facts`, with a `no_vix` warning on the baseline.
 - `coverage.bars_stale` is explicit and does not itself invent a negative signal; it only flags that the latest bar is more than `STALE_PRICE_DATA_THRESHOLD_DAYS` days behind `as_of_date`.

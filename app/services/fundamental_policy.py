@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Literal
+import re
+from typing import Literal, Sequence
 
 from app.schemas.analyze import AnalyzeResponse
 from app.schemas.fundamentals import (
@@ -79,7 +80,11 @@ def apply_fundamental_policy(
         assessment_status=assessment_result.response.status,
         overall_signal=assessment_result.response.overall_signal,
         reason_codes=_deduplicated(reason_codes),
-        missing_information=list(assessment_result.response.missing_information),
+        missing_information=normalize_missing_information(
+            assessment_result.response.missing_information,
+            status=assessment_result.response.status,
+            source_types_missing=request.coverage.source_types_missing,
+        ),
         source_types_missing=list(request.coverage.source_types_missing),
         raw_adjustment=raw_adjustment,
         applied_adjustment=applied_adjustment,
@@ -141,6 +146,44 @@ def _clamp_score(score: int, maximum_score: int) -> int:
 
 def _is_clean_insufficient_data(assessment_status: str, reason_codes: list[str]) -> bool:
     return assessment_status == "insufficient_data" and set(reason_codes) <= {"insufficient_evidence"}
+
+
+_LABEL_SEPARATOR_RE = re.compile(r"[_/\-]+")
+_WHITESPACE_RE = re.compile(r"\s+")
+_LEADING_STATUS_RE = re.compile(r"^(?:missing|no)\s+")
+_TRAILING_STATUS_RE = re.compile(
+    r"(?:\s+(?:data|available|unavailable|provided|present|found|reported|missing|not))+$"
+)
+
+
+def normalize_missing_information(
+    missing_information: Sequence[str],
+    *,
+    status: str,
+    source_types_missing: Sequence[str],
+) -> list[str]:
+    if status != "completed" or not source_types_missing:
+        return list(missing_information)
+    missing_source_labels = {
+        label
+        for source_type in source_types_missing
+        if (label := _normalize_missing_label(source_type))
+    }
+    if not missing_source_labels:
+        return list(missing_information)
+    return [
+        entry
+        for entry in missing_information
+        if _normalize_missing_label(entry) not in missing_source_labels
+    ]
+
+
+def _normalize_missing_label(value: str) -> str:
+    normalized = _LABEL_SEPARATOR_RE.sub(" ", value.strip().lower().rstrip("."))
+    normalized = normalized.replace("&", "")
+    normalized = _WHITESPACE_RE.sub(" ", normalized).strip()
+    normalized = _LEADING_STATUS_RE.sub("", normalized)
+    return _TRAILING_STATUS_RE.sub("", normalized).strip()
 
 
 def _deduplicated(reason_codes: list[str]) -> list[str]:

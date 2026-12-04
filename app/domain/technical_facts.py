@@ -35,7 +35,7 @@ RETURN_LONG_LOOKBACK_DAYS = 60
 UP_VOLUME_LOOKBACK_DAYS = 20
 HIGH_LOW_52W_LOOKBACK_DAYS = 252
 
-OPTIONAL_TECHNICAL_FACTS = frozenset({"days_since_sma_cross", "days_to_earnings"})
+OPTIONAL_TECHNICAL_FACTS: frozenset[str] = frozenset({"days_since_sma_cross", "days_to_earnings"})
 
 _TRUE: Decimal = Decimal("1")
 _FALSE: Decimal = Decimal("0")
@@ -238,11 +238,13 @@ def build_technical_facts(
     *,
     next_earnings_date: Optional[date],
     as_of_date: date,
+    sma_cross_closes: Optional[Sequence[Decimal | float]] = None,
 ) -> List[TechnicalFact]:
     """Build every citable derived fact for a single technical context snapshot.
 
     ``bars`` must be ascending (oldest first) and already filtered to
-    ``as_of_date`` by the caller.
+    ``as_of_date`` by the caller. ``sma_cross_closes``, when provided, supplies
+    an extended chronological close sequence solely for ``days_since_sma_cross``.
 
     ``close``, ``sma_50``, ``sma_200``, ``rsi_14``, ``volume_trend`` and
     ``vix_close`` are *not* produced here: they are already cited by the
@@ -253,6 +255,9 @@ def build_technical_facts(
     """
     bars = list(bars)
     closes = [Decimal(str(bar.close)) for bar in bars]
+    cross_closes: Sequence[Decimal] = (
+        _coerce_decimal_closes(sma_cross_closes) if sma_cross_closes is not None else closes
+    )
     highs = [Decimal(str(bar.high)) for bar in bars]
     lows = [Decimal(str(bar.low)) for bar in bars]
     volumes = [bar.volume for bar in bars]
@@ -294,7 +299,7 @@ def build_technical_facts(
         ),
         "days_since_sma_cross": (
             _int_to_decimal(
-                calculate_days_since_sma_cross(closes, short_window=SMA_SHORT, long_window=SMA_LONG)
+                calculate_days_since_sma_cross(cross_closes, short_window=SMA_SHORT, long_window=SMA_LONG)
             ),
             "days",
             "bars since the last sign change of (sma_50 - sma_200)",
@@ -370,6 +375,10 @@ def build_technical_facts(
         )
         for name, (value, unit, derivation) in values_by_name.items()
     ]
+
+
+def _coerce_decimal_closes(values: Sequence[Decimal | float]) -> List[Decimal]:
+    return [value if isinstance(value, Decimal) else Decimal(str(value)) for value in values]
 
 
 def _int_to_decimal(value: Optional[int]) -> Optional[Decimal]:

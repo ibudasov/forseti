@@ -15,6 +15,7 @@ from app.schemas.fundamentals import (
     FundamentalAssessmentResult,
     FundamentalAssessmentValidation,
 )
+from app.services.fundamental_policy import normalize_missing_information
 from app.services.llm_schema import gemini_token_usage, inline_response_schema, strict_parse_json
 from app.settings import get_settings
 
@@ -121,7 +122,7 @@ class FundamentalAnalyst:
 
         started_at = time.monotonic()
         token_usage: dict[str, int] = {}
-        last_error = "model_failure"
+        reason_codes = ["model_failure"]
         raw_output = ""
         for attempt in range(self.max_retries + 1):
             try:
@@ -130,42 +131,38 @@ class FundamentalAnalyst:
                 token_usage = model_output.token_usage
                 response = _normalize_citations(_parse_response(raw_output))
             except RetryableModelError as exc:
-                last_error = f"provider_error:{exc}"
+                reason_codes = [f"provider_error:{exc}"]
                 if attempt < self.max_retries:
                     continue
                 break
             except (json.JSONDecodeError, ValidationError, ValueError) as exc:
-                last_error = _format_parse_error(exc)
+                reason_codes = [_format_parse_error(exc)]
                 if attempt < self.max_retries:
                     continue
                 break
 
             validation = validate_fundamental_assessment(response, request)
-            latency_ms = (time.monotonic() - started_at) * 1000
-            if not validation.accepted:
-                logger.info("fundamental_assessment_rejected run_id=%s reasons=%s", request.run_id, validation.reason_codes)
-                return _fallback_result(
-                    request,
-                    reason_codes=validation.reason_codes,
-                    raw_output=raw_output,
+            if validation.accepted:
+                latency_ms = (time.monotonic() - started_at) * 1000
+                normalized_response = _normalize_response_missing_information(response, request)
+                return FundamentalAssessmentResult(
+                    response=normalized_response,
+                    validation=validation,
+                    raw_output=_sanitize_raw_output(raw_output),
                     latency_ms=latency_ms,
                     token_usage=token_usage,
                     model_name=self.model_port.model_name,
+                    prompt_version=PROMPT_VERSION,
                 )
-            return FundamentalAssessmentResult(
-                response=response,
-                validation=validation,
-                raw_output=_sanitize_raw_output(raw_output),
-                latency_ms=latency_ms,
-                token_usage=token_usage,
-                model_name=self.model_port.model_name,
-                prompt_version=PROMPT_VERSION,
-            )
+            reason_codes = validation.reason_codes
+            logger.info("fundamental_assessment_rejected run_id=%s reasons=%s", request.run_id, reason_codes)
+            if attempt < self.max_retries:
+                continue
 
         latency_ms = (time.monotonic() - started_at) * 1000
         return _fallback_result(
             request,
-            reason_codes=[last_error],
+            reason_codes=reason_codes,
             raw_output=raw_output,
             latency_ms=latency_ms,
             token_usage=token_usage,
@@ -183,14 +180,20 @@ def build_fundamental_analyst_prompt(request: FundamentalAnalysisRequest) -> str
         "Deterministic rules set the ceiling: you may only downgrade, never promote.\n"
         "Positive evidence may be described, but must use adjustment 0.\n"
         "Every medium/high-materiality claim must cite at least one metric_id or chunk_id from the request.\n"
+        "Copy metric_id strings verbatim from deterministic_result.metrics or metric_series; never invent IDs, "
+        'combine fields, or cite bare metric_name strings such as "revenue_growth_yoy".\n'
+        "When evidence_chunks in the request corroborate or qualify a finding, cite BOTH relevant metric_ids "
+        "AND supporting chunk_ids (not only metric_ids).\n"
         "Negative statements without evidence are not red flags.\n"
         f"Keep proposed_score_adjustment within [{request.allowed_adjustment_min}, {request.allowed_adjustment_max}].\n"
         "Never include technical signals, decision labels, entry/exit levels, stop-loss, take-profit, "
         "position size, risk/reward, time stops, or confidence.\n"
         "Status rules: insufficient_data and failed must always use proposed_score_adjustment 0.\n"
         "Finding IDs must be unique across findings, contradictions, and material_red_flags.\n"
-        "Use missing_information only for material financial or analytical data gaps that limit the "
-        "assessment; do not simply copy coverage.source_types_missing labels into missing_information.\n\n"
+        "missing_information MUST only report gaps that materially prevent evaluating core financial performance "
+        "or major risks; do not list missing auxiliary coverage.source_types_missing categories (such as "
+        '"earnings_release" or "filing_risk") when evidence_chunks and metrics already support a completed '
+        "assessment. Return [] when available filings and metrics support the assessment.\n\n"
         "Valid examples:\n"
         "- positive incremental evidence -> completed, positive, adjustment 0 with citations.\n"
         "- one material concern -> completed, negative, adjustment -1 with citations.\n"
@@ -253,6 +256,20 @@ def validate_fundamental_assessment(
         accepted=not reason_codes,
         reason_codes=_deduplicated(reason_codes),
     )
+
+
+def _normalize_response_missing_information(
+    response: FundamentalAssessmentResponse,
+    request: FundamentalAnalysisRequest,
+) -> FundamentalAssessmentResponse:
+    normalized = normalize_missing_information(
+        response.missing_information,
+        status=response.status,
+        source_types_missing=request.coverage.source_types_missing,
+    )
+    if normalized == response.missing_information:
+        return response
+    return response.model_copy(update={"missing_information": normalized})
 
 
 def _all_findings(response: FundamentalAssessmentResponse) -> list[CitedFinding]:
