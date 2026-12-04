@@ -5,7 +5,7 @@ import io
 import json
 import logging
 from datetime import date
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 
@@ -128,6 +128,91 @@ def _active_tickers(engine=None, ticker: Optional[str] = None) -> dict[str, int]
     return {security.ticker: security.id for security in active_securities}
 
 
+def _coerce_report_date(value: Any) -> Optional[date]:
+    if value is None or str(value).strip().lower() in {"", "nat", "nan", "none"}:
+        return None
+    if hasattr(value, "date") and callable(value.date):
+        try:
+            coerced = value.date()
+            return coerced if isinstance(coerced, date) else None
+        except (TypeError, ValueError):
+            return None
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value.strip()[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def _first_valid_report_date(raw_value: Any) -> Optional[date]:
+    if hasattr(raw_value, "tolist") and not isinstance(raw_value, (str, bytes)):
+        candidates = raw_value.tolist()
+    elif isinstance(raw_value, (list, tuple)):
+        candidates = raw_value
+    else:
+        return _coerce_report_date(raw_value)
+
+    for candidate in candidates:
+        parsed = _coerce_report_date(candidate)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _extract_calendar_report_date(calendar: Any) -> Optional[date]:
+    if calendar is None:
+        return None
+    raw_value: Any = None
+    if hasattr(calendar, "get") and not hasattr(calendar, "iloc"):
+        raw_value = calendar.get("Earnings Date")
+    elif hasattr(calendar, "index") and hasattr(calendar, "loc"):
+        if "Earnings Date" in calendar.index:
+            raw_value = calendar.loc["Earnings Date"]
+        elif "Earnings Date" in getattr(calendar, "columns", ()):
+            raw_value = calendar["Earnings Date"]
+    return _first_valid_report_date(raw_value)
+
+
+def _extract_earnings_dates_fallback(ticker_obj: Any, *, today: Optional[date] = None) -> Optional[date]:
+    get_earnings_dates = getattr(ticker_obj, "get_earnings_dates", None)
+    if callable(get_earnings_dates):
+        frame = get_earnings_dates(limit=8)
+    else:
+        frame = getattr(ticker_obj, "earnings_dates", None)
+    if frame is None or getattr(frame, "empty", False):
+        return None
+    index = getattr(frame, "index", None)
+    if index is None:
+        return None
+    cutoff = today or date.today()
+    upcoming = [
+        parsed
+        for item in index
+        if (parsed := _coerce_report_date(item)) is not None and parsed >= cutoff
+    ]
+    return min(upcoming) if upcoming else None
+
+
+def _fetch_yfinance_earnings_date(ticker: str, yf_module: Any) -> Optional[date]:
+    ticker_obj = yf_module.Ticker(ticker)
+    try:
+        report_date = _extract_calendar_report_date(ticker_obj.calendar)
+    except Exception:
+        logger.warning("earnings_fallback_calendar_failed: ticker=%s", ticker, exc_info=True)
+        report_date = None
+    if report_date is not None:
+        return report_date
+
+    try:
+        return _extract_earnings_dates_fallback(ticker_obj)
+    except Exception:
+        logger.warning("earnings_fallback_dates_failed: ticker=%s", ticker, exc_info=True)
+        return None
+
+
 def _fallback_earnings_events(active_tickers: dict[str, int]) -> list[EarningsEvent]:
     try:
         import yfinance as yf
@@ -138,22 +223,17 @@ def _fallback_earnings_events(active_tickers: dict[str, int]) -> list[EarningsEv
     events: list[EarningsEvent] = []
     for ticker, security_id in active_tickers.items():
         try:
-            calendar = yf.Ticker(ticker).calendar
-            if calendar is None:
+            report_date = _fetch_yfinance_earnings_date(ticker, yf)
+            if report_date is None:
+                logger.warning("earnings_fallback_missing_date: ticker=%s", ticker)
                 continue
-            report_date = calendar.get("Earnings Date") if hasattr(calendar, "get") else None
-            if hasattr(report_date, "iloc"):
-                report_date = report_date.iloc[0] if len(report_date) else None
-            elif isinstance(report_date, (list, tuple)):
-                report_date = report_date[0] if report_date else None
-            if report_date is not None:
-                events.append(
-                    EarningsEvent(
-                        security_id=security_id,
-                        report_date=report_date.date() if hasattr(report_date, "date") else report_date,
-                        confirmed=False,
-                    )
+            events.append(
+                EarningsEvent(
+                    security_id=security_id,
+                    report_date=report_date,
+                    confirmed=False,
                 )
+            )
         except Exception:
             logger.exception("earnings_fallback_failed: ticker=%s", ticker)
     return events
@@ -181,21 +261,70 @@ def _merge_fallback_events(
     return [*events, *_fallback_earnings_events(missing_tickers)]
 
 
+def _missing_tickers(events: list[EarningsEvent], active_tickers: dict[str, int]) -> list[str]:
+    covered_ids = {event.security_id for event in events}
+    return [
+        symbol
+        for symbol, security_id in active_tickers.items()
+        if security_id not in covered_ids
+    ]
+
+
+def _persist_and_summarize(
+    events: list[EarningsEvent],
+    active_tickers: dict[str, int],
+    *,
+    engine=None,
+) -> tuple[int, list[str]]:
+    upsert_earnings_events(events, engine=engine)
+    failed_tickers = _missing_tickers(events, active_tickers)
+    if failed_tickers:
+        logger.warning(
+            "earnings_partial_ingestion: rows=%s failed_tickers=%s",
+            len(events),
+            failed_tickers,
+        )
+    else:
+        logger.info("earnings_ingested: rows=%s", len(events))
+    return len(events), failed_tickers
+
+
+def _ingest_without_api_key(
+    settings: Any,
+    *,
+    fallback_enabled: bool,
+    engine=None,
+    ticker: Optional[str] = None,
+) -> tuple[int, list[str]]:
+    if not fallback_enabled:
+        logger.error(
+            "%s: set ALPHA_VANTAGE_API_KEY in .env or enable EARNINGS_FALLBACK_ENABLED",
+            MISSING_API_KEY_MARKER,
+        )
+    else:
+        logger.info("earnings_alpha_vantage_skipped: reason=missing_api_key using_yahoo_fallback=true")
+        active_tickers = _active_tickers(engine=engine, ticker=ticker)
+        events = _fallback_earnings_events(active_tickers)
+        if events:
+            return _persist_and_summarize(events, active_tickers, engine=engine)
+        logger.error("%s: yahoo fallback returned no earnings events", MISSING_API_KEY_MARKER)
+
+    if getattr(settings, "INGEST_ALLOW_MISSING_SOURCES", False):
+        return 0, []
+    return 0, [MISSING_API_KEY_MARKER]
+
+
 def ingest_earnings(engine=None, ticker: Optional[str] = None) -> tuple[int, list[str]]:
     settings = get_settings()
     fallback_enabled = bool(getattr(settings, "EARNINGS_FALLBACK_ENABLED", False))
     api_key = normalize_api_key(settings.ALPHA_VANTAGE_API_KEY)
     if api_key is None:
-        logger.error("%s: set ALPHA_VANTAGE_API_KEY in .env", MISSING_API_KEY_MARKER)
-        if fallback_enabled:
-            active_tickers = _active_tickers(engine=engine, ticker=ticker)
-            events = _fallback_earnings_events(active_tickers)
-            if events:
-                upsert_earnings_events(events, engine=engine)
-                return len(events), []
-        if getattr(get_settings(), "INGEST_ALLOW_MISSING_SOURCES", False):
-            return 0, []
-        return 0, [MISSING_API_KEY_MARKER]
+        return _ingest_without_api_key(
+            settings,
+            fallback_enabled=fallback_enabled,
+            engine=engine,
+            ticker=ticker,
+        )
 
     active_tickers = _active_tickers(engine=engine, ticker=ticker)
     try:
@@ -204,12 +333,13 @@ def ingest_earnings(engine=None, ticker: Optional[str] = None) -> tuple[int, lis
             active_tickers,
         )
     except Exception:
-        logger.exception("earnings_ingestion_failed")
         if fallback_enabled:
+            logger.warning("earnings_primary_source_failed: using_yahoo_fallback=true", exc_info=True)
             events = _fallback_earnings_events(active_tickers)
             if events:
-                upsert_earnings_events(events, engine=engine)
-                return len(events), []
+                return _persist_and_summarize(events, active_tickers, engine=engine)
+        else:
+            logger.exception("earnings_ingestion_failed")
         return 0, [SOURCE_FAILURE_MARKER]
 
     events = _merge_fallback_events(events, active_tickers, fallback_enabled=fallback_enabled)
@@ -217,6 +347,4 @@ def ingest_earnings(engine=None, ticker: Optional[str] = None) -> tuple[int, lis
         logger.error("earnings_ingestion_failed: reason=no_rows_matched active_tickers=%s", len(active_tickers))
         return 0, [SOURCE_FAILURE_MARKER]
 
-    upsert_earnings_events(events, engine=engine)
-    logger.info("earnings_ingested: rows=%s", len(events))
-    return len(events), []
+    return _persist_and_summarize(events, active_tickers, engine=engine)

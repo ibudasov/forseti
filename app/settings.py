@@ -69,7 +69,7 @@ class Settings(BaseSettings):
         validation_alias="REPORT_DIR",
     )
     EARNINGS_FALLBACK_ENABLED: bool = Field(
-        default=False,
+        default=True,
         validation_alias="EARNINGS_FALLBACK_ENABLED",
     )
     INGEST_PRICE_PERIOD: str = Field(default="2y", validation_alias="INGEST_PRICE_PERIOD")

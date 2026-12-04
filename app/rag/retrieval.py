@@ -11,7 +11,8 @@ from app.rag.embedding import EmbeddingClient
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_DATE_WINDOW_DAYS = 365
+DEFAULT_DATE_WINDOW_DAYS = 365
+_DEFAULT_DATE_WINDOW_DAYS = DEFAULT_DATE_WINDOW_DAYS
 _SECTOR_FALLBACK_SOURCE_TYPES = [SourceType.sector_news]
 
 

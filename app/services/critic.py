@@ -119,39 +119,29 @@ class Critic:
         last_error = "provider_error"
 
         for attempt in range(self.max_retries + 1):
-            try:
-                model_output = self.model_port.generate(prompt)
-                raw_output = model_output.text
-                token_usage = model_output.token_usage
-                response = _parse_response(raw_output)
-            except RetryableModelError as exc:
-                last_error = _provider_error_code(exc)
+            parsed, raw_output, token_usage, error_code, diagnostics = self._generate_once(
+                prompt,
+                request.run_id,
+            )
+            if parsed is None:
+                last_error = error_code
+                validation_diagnostics = diagnostics
                 if attempt < self.max_retries:
                     continue
                 break
-            except ValidationError as exc:
-                last_error = _format_parse_error(exc)
-                validation_diagnostics = _validation_error_diagnostics(exc)
-                logger.warning(
-                    "critic_schema_validation_failed run_id=%s diagnostics=%s",
-                    request.run_id,
-                    validation_diagnostics,
-                )
-                break
-            except (json.JSONDecodeError, ValueError) as exc:
-                last_error = _format_parse_error(exc)
-                break
 
-            validation = validate_critique(response, request)
-            latency_ms = (time.monotonic() - started_at) * 1000
+            validation = validate_critique(parsed, request)
             if not validation.accepted:
                 logger.info(
                     "critique_rejected run_id=%s reasons=%s",
                     request.run_id,
                     validation.reason_codes,
                 )
+                if attempt < self.max_retries:
+                    continue
+            latency_ms = (time.monotonic() - started_at) * 1000
             return CritiqueResult(
-                response=response,
+                response=parsed,
                 validation=validation,
                 raw_output=_sanitize_raw_output(raw_output),
                 latency_ms=latency_ms,
@@ -170,6 +160,31 @@ class Critic:
             model_name=self.model_port.model_name,
             validation_diagnostics=validation_diagnostics,
         )
+
+    def _generate_once(
+        self,
+        prompt: str,
+        run_id: str,
+    ) -> tuple[CritiqueResponse | None, str, dict[str, int], str, list[str]]:
+        raw_output = ""
+        token_usage: dict[str, int] = {}
+        try:
+            model_output = self.model_port.generate(prompt)
+            raw_output = model_output.text
+            token_usage = model_output.token_usage
+            return _parse_response(raw_output), raw_output, token_usage, "", []
+        except RetryableModelError as exc:
+            return None, raw_output, token_usage, _provider_error_code(exc), []
+        except ValidationError as exc:
+            diagnostics = _validation_error_diagnostics(exc)
+            logger.warning(
+                "critic_schema_validation_failed run_id=%s diagnostics=%s",
+                run_id,
+                diagnostics,
+            )
+            return None, raw_output, token_usage, _format_parse_error(exc), diagnostics
+        except (json.JSONDecodeError, ValueError) as exc:
+            return None, raw_output, token_usage, _format_parse_error(exc), []
 
 
 def build_critic_prompt(request: CritiqueRequest) -> str:
@@ -426,12 +441,13 @@ def _render_cross_domain_tension(request: CritiqueRequest) -> str:
 
 
 def _available_metric_ids(request: CritiqueRequest) -> list[str]:
-    metric_ids = {
+    metric_ids = set(request.known_metric_ids)
+    metric_ids.update(
         metric_id
         for view in request.analyst_views
         for finding in view.findings
         for metric_id in finding.metric_ids
-    }
+    )
     return sorted(metric_ids)
 
 

@@ -21,7 +21,7 @@ from app.domain.fundamentals import (
     analyze_fundamentals,
 )
 from app.rag.embedding import EmbeddingClient, build_configured_embedding_client
-from app.rag.retrieval import retrieve_diverse
+from app.rag.retrieval import DEFAULT_DATE_WINDOW_DAYS, retrieve_diverse
 from app.settings import get_settings
 from app.schemas.fundamentals import (
     EvidenceChunkInput,
@@ -471,7 +471,11 @@ def _build_coverage(
     snapshot_at: datetime,
     stored_source_types: Sequence[str] = (),
 ) -> FundamentalContextCoverage:
-    metrics_in_request = {series.metric_name for series in metric_series}
+    metrics_in_request = {series.metric_name for series in metric_series} | {
+        metric.metric_id.split(":", 1)[0]
+        for metric in deterministic_result.metrics
+        if metric.value is not None
+    }
     required_metrics = list(FUNDAMENTAL_METRIC_DEFINITIONS)
     present_required_metrics = {
         metric_name
@@ -584,6 +588,7 @@ def _stored_source_types(
     rows = summarize_document_coverage(
         ticker,
         engine=engine,
+        published_after=snapshot_at - timedelta(days=DEFAULT_DATE_WINDOW_DAYS),
         published_before=snapshot_at,
     )
     return sorted(

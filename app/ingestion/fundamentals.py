@@ -26,24 +26,65 @@ _COMPANY_FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 _REVENUE_TAGS = (
     "Revenues",
     "RevenueFromContractWithCustomerExcludingAssessedTax",
+    "RevenueFromContractWithCustomerIncludingAssessedTax",
+    "RegulatedAndUnregulatedOperatingRevenue",
+    "RegulatedOperatingRevenue",
     "SalesRevenueNet",
+    "SalesRevenueServicesNet",
+    "SalesRevenueGoodsNet",
+    "ElectricUtilityRevenue",
 )
 _GROSS_PROFIT_TAGS = ("GrossProfit",)
 _OPERATING_INCOME_TAGS = ("OperatingIncomeLoss",)
-_NET_INCOME_TAGS = ("NetIncomeLoss",)
-_OPERATING_CASH_FLOW_TAGS = ("NetCashProvidedByUsedInOperatingActivities",)
-_CAPEX_TAGS = ("PaymentsToAcquirePropertyPlantAndEquipment",)
-_DILUTED_EPS_TAGS = ("EarningsPerShareDiluted",)
-_CASH_AND_EQUIVALENTS_TAGS = ("CashAndCashEquivalentsAtCarryingValue",)
-_STOCKHOLDERS_EQUITY_TAGS = ("StockholdersEquity",)
+_NET_INCOME_TAGS = (
+    "NetIncomeLoss",
+    "ProfitLoss",
+    "NetIncomeLossAvailableToCommonStockholdersBasic",
+)
+_OPERATING_CASH_FLOW_TAGS = (
+    "NetCashProvidedByUsedInOperatingActivities",
+    "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
+)
+_CAPEX_TAGS = (
+    "PaymentsToAcquirePropertyPlantAndEquipment",
+    "PaymentsToAcquireProductiveAssets",
+    "PaymentsForCapitalImprovements",
+)
+_DILUTED_EPS_TAGS = (
+    "EarningsPerShareDiluted",
+    "IncomeLossFromContinuingOperationsPerDilutedShare",
+)
+_CASH_AND_EQUIVALENTS_TAGS = (
+    "CashAndCashEquivalentsAtCarryingValue",
+    "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+)
+_STOCKHOLDERS_EQUITY_TAGS = (
+    "StockholdersEquity",
+    "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+)
 _DILUTED_SHARES_TAGS = ("WeightedAverageNumberOfDilutedSharesOutstanding",)
 _DEBT_COMPONENT_TAGS = (
     "LongTermDebtNoncurrent",
     "LongTermDebt",
+    "LongTermDebtAndCapitalLeaseObligations",
     "DebtCurrent",
     "LongTermDebtCurrent",
+    "LongTermDebtAndCapitalLeaseObligationsCurrent",
+    "ShortTermBorrowings",
 )
 _LIABILITIES_FALLBACK_TAGS = ("Liabilities",)
+
+MONETARY_UNIT_TAGS_BY_METRIC: dict[str, tuple[str, ...]] = {
+    "fcf": _OPERATING_CASH_FLOW_TAGS + _CAPEX_TAGS,
+    "revenue_growth": _REVENUE_TAGS,
+    "debt_to_equity": (
+        _DEBT_COMPONENT_TAGS
+        + _LIABILITIES_FALLBACK_TAGS
+        + _STOCKHOLDERS_EQUITY_TAGS
+    ),
+    "eps_trend": (),
+    "margins": _NET_INCOME_TAGS + _REVENUE_TAGS,
+}
 
 _DIRECT_DURATION_METRICS = (
     ("revenue", _REVENUE_TAGS),
@@ -183,22 +224,27 @@ def project_latest_fundamental(
     payload: dict[str, Any],
     observations: list[FundamentalObservation],
 ) -> Optional[Fundamental]:
-    latest_annual_period = _latest_annual_period_end(observations)
-    if latest_annual_period is None:
+    target_period = _latest_annual_period_end(observations)
+    fiscal_periods = {"FY"}
+    if target_period is None:
+        target_period = _latest_quarterly_period_end(observations)
+        fiscal_periods = {"Q1", "Q2", "Q3", "Q4"}
+    if target_period is None:
         return None
 
-    annual_observations_by_metric = _annual_observations_for_period(
+    observations_by_metric = _observations_for_period(
         observations,
-        period_end=latest_annual_period,
+        period_end=target_period,
+        fiscal_periods=fiscal_periods,
     )
     return Fundamental(
         security_id=security_id,
-        as_of_date=latest_annual_period,
-        revenue_growth=_observation_value(annual_observations_by_metric.get("revenue_growth_yoy")),
-        fcf=_observation_value(annual_observations_by_metric.get("free_cash_flow")),
-        debt_to_equity=_observation_value(annual_observations_by_metric.get("debt_to_equity")),
-        eps_trend=_observation_value(annual_observations_by_metric.get("diluted_eps_growth_delta")),
-        margins=_observation_value(annual_observations_by_metric.get("net_margin")),
+        as_of_date=target_period,
+        revenue_growth=_observation_value(observations_by_metric.get("revenue_growth_yoy")),
+        fcf=_observation_value(observations_by_metric.get("free_cash_flow")),
+        debt_to_equity=_observation_value(observations_by_metric.get("debt_to_equity")),
+        eps_trend=_observation_value(observations_by_metric.get("diluted_eps_growth_delta")),
+        margins=_observation_value(observations_by_metric.get("net_margin")),
         raw_payload=payload,
     )
 
@@ -390,7 +436,7 @@ def _reported_duration_metric_seeds(
     metric_name: str,
     tags: tuple[str, ...],
 ) -> list[ObservationSeed]:
-    rows = _authoritative_raw_rows(payload, tags)
+    rows = _authoritative_raw_rows(payload, tags, split_quarterly_duration=True)
     observations: list[ObservationSeed] = []
 
     annual_rows = [
@@ -467,12 +513,21 @@ class RawFactRow:
 _COMPARATIVE_YEAR_MIN_DAYS = 300
 
 
-def _authoritative_raw_rows(payload: dict[str, Any], tags: tuple[str, ...]) -> list[RawFactRow]:
+def _authoritative_raw_rows(
+    payload: dict[str, Any],
+    tags: tuple[str, ...],
+    *,
+    split_quarterly_duration: bool = False,
+) -> list[RawFactRow]:
     rows: list[RawFactRow] = []
     for tag in tags:
         rows.extend(_raw_rows_for_tag(payload, tag))
     normalized_rows = _normalize_comparative_fiscal_years(rows)
-    return _select_authoritative_raw_rows(normalized_rows)
+    return _select_authoritative_raw_rows(
+        normalized_rows,
+        tags=tags,
+        split_quarterly_duration=split_quarterly_duration,
+    )
 
 
 def _normalize_comparative_fiscal_years(rows: list[RawFactRow]) -> list[RawFactRow]:
@@ -582,22 +637,45 @@ def _is_quarterly_form(form_type: str) -> bool:
     return form_type in {"10-Q", "10-Q/A"}
 
 
-def _select_authoritative_raw_rows(rows: list[RawFactRow]) -> list[RawFactRow]:
-    winners: dict[tuple[str | None, int | None, str, date], RawFactRow] = {}
+def _raw_row_dedupe_key(
+    row: RawFactRow,
+    split_quarterly_duration: bool,
+) -> tuple[str | None, int | None, str, date, bool]:
+    is_standalone = (
+        split_quarterly_duration
+        and row.fiscal_period in {"Q1", "Q2", "Q3"}
+        and _is_standalone_quarter(row)
+    )
+    return (row.unit, row.fiscal_year, row.fiscal_period, row.period_end, is_standalone)
+
+
+def _select_authoritative_raw_rows(
+    rows: list[RawFactRow],
+    *,
+    tags: tuple[str, ...] = (),
+    split_quarterly_duration: bool = False,
+) -> list[RawFactRow]:
+    tag_priority = {tag: len(tags) - index for index, tag in enumerate(tags)}
+    winners: dict[tuple[str | None, int | None, str, date, bool], RawFactRow] = {}
     for row in rows:
-        key = (row.unit, row.fiscal_year, row.fiscal_period, row.period_end)
+        key = _raw_row_dedupe_key(row, split_quarterly_duration)
         current = winners.get(key)
-        if current is None or _raw_row_sort_key(row) > _raw_row_sort_key(current):
+        if current is None or _raw_row_sort_key(row, tag_priority) > _raw_row_sort_key(current, tag_priority):
             winners[key] = row
     return list(winners.values())
 
 
-def _raw_row_sort_key(row: RawFactRow) -> tuple[date, str, str, int]:
+def _raw_row_sort_key(
+    row: RawFactRow,
+    tag_priority: dict[str, int] | None = None,
+) -> tuple[date, str, int, int, str]:
+    priority = tag_priority.get(row.source_concept, 0) if tag_priority is not None else 0
     return (
         row.filed_at or date.min,
         row.accession_number or "",
-        row.source_url,
         (row.period_end - row.period_start).days,
+        priority,
+        row.source_url,
     )
 
 
@@ -629,6 +707,181 @@ def _reported_rows_to_seeds(
     ]
 
 
+_STANDALONE_QUARTER_MIN_DAYS = 60
+_STANDALONE_QUARTER_MAX_DAYS = 125
+_YTD_Q2_MIN_DAYS = 140
+_YTD_Q2_MAX_DAYS = 220
+_YTD_Q3_MIN_DAYS = 230
+_YTD_Q3_MAX_DAYS = 310
+_ANNUAL_MIN_DAYS = 300
+_PERIOD_START_ALIGNMENT_DAYS = 7
+
+
+def _is_standalone_quarter(row: RawFactRow) -> bool:
+    days = (row.period_end - row.period_start).days
+    return _STANDALONE_QUARTER_MIN_DAYS <= days <= _STANDALONE_QUARTER_MAX_DAYS
+
+
+def _is_aligned_ytd_pair(
+    previous: RawFactRow,
+    current: RawFactRow,
+    *,
+    min_days: int,
+    max_days: int | None,
+) -> bool:
+    if not _same_series(previous, current):
+        return False
+    if abs((current.period_start - previous.period_start).days) > _PERIOD_START_ALIGNMENT_DAYS:
+        return False
+    increment_days = (current.period_end - previous.period_end).days
+    if not (_STANDALONE_QUARTER_MIN_DAYS <= increment_days <= _STANDALONE_QUARTER_MAX_DAYS):
+        return False
+    current_days = (current.period_end - current.period_start).days
+    return current_days >= min_days and (max_days is None or current_days <= max_days)
+
+
+def _standalone_seeds_cover_fy(
+    annual: RawFactRow,
+    quarters: tuple[ObservationSeed | None, ObservationSeed | None, ObservationSeed | None],
+) -> bool:
+    if None in quarters or (annual.period_end - annual.period_start).days < _ANNUAL_MIN_DAYS:
+        return False
+    q1, q2, q3 = quarters
+    assert q1 is not None and q2 is not None and q3 is not None
+    starts_aligned = (
+        abs((q1.period_start - annual.period_start).days) <= _PERIOD_START_ALIGNMENT_DAYS
+        and abs((q2.period_start - (q1.period_end + timedelta(days=1))).days) <= _PERIOD_START_ALIGNMENT_DAYS
+        and abs((q3.period_start - (q2.period_end + timedelta(days=1))).days) <= _PERIOD_START_ALIGNMENT_DAYS
+    )
+    q4_days = (annual.period_end - q3.period_end).days
+    return starts_aligned and _STANDALONE_QUARTER_MIN_DAYS <= q4_days <= _STANDALONE_QUARTER_MAX_DAYS
+
+
+def _derive_q4_from_standalone_seeds(
+    metric_name: str,
+    annual: RawFactRow,
+    quarters: tuple[ObservationSeed | None, ObservationSeed | None, ObservationSeed | None],
+) -> ObservationSeed | None:
+    if not _standalone_seeds_cover_fy(annual, quarters):
+        return None
+    q1, q2, q3 = quarters
+    assert q1 is not None and q2 is not None and q3 is not None
+    return ObservationSeed(
+        metric_name=metric_name,
+        value=annual.value - (q1.value + q2.value + q3.value),
+        unit=annual.unit,
+        period_start=q3.period_end + timedelta(days=1),
+        period_end=annual.period_end,
+        fiscal_year=annual.fiscal_year,
+        fiscal_period="Q4",
+        form_type=annual.form_type,
+        filed_at=annual.filed_at,
+        accession_number=annual.accession_number,
+        source_concept=annual.source_concept,
+        source_url=annual.source_url,
+        is_derived=True,
+        derivation=(
+            f"{metric_name} Q4 derived from {_raw_row_key(annual)} - "
+            f"({_seed_key(q1)} + {_seed_key(q2)} + {_seed_key(q3)})"
+        ),
+    )
+
+
+def _split_quarterly_buckets(
+    rows: list[RawFactRow],
+) -> tuple[dict[str, RawFactRow], dict[str, RawFactRow]]:
+    standalone: dict[str, RawFactRow] = {}
+    ytd: dict[str, RawFactRow] = {}
+    for row in rows:
+        target = standalone if _is_standalone_quarter(row) else ytd
+        target[row.fiscal_period] = row
+    return standalone, ytd
+
+
+def _derive_interim_quarter_seed(
+    metric_name: str,
+    fiscal_period: Literal["Q2", "Q3"],
+    standalone_row: RawFactRow | None,
+    ytd_row: RawFactRow | None,
+    previous_ytd_row: RawFactRow | None,
+    cik: str | None,
+    *,
+    min_ytd_days: int,
+    max_ytd_days: int,
+) -> ObservationSeed | None:
+    if standalone_row is not None:
+        return _reported_rows_to_seeds(metric_name, [standalone_row], is_derived=False, derivation=None)[0]
+    if (
+        ytd_row is not None
+        and previous_ytd_row is not None
+        and _is_aligned_ytd_pair(previous_ytd_row, ytd_row, min_days=min_ytd_days, max_days=max_ytd_days)
+    ):
+        return _subtract_rows(metric_name, fiscal_period, ytd_row, previous_ytd_row, cik)
+    return None
+
+
+def _derive_q4_duration_seeds(
+    metric_name: str,
+    standalone_seeds: tuple[ObservationSeed | None, ObservationSeed | None, ObservationSeed | None],
+    q3_ytd: RawFactRow | None,
+    annual_by_year: dict[tuple[int | None, str | None, str], RawFactRow],
+    cik: str | None,
+) -> list[ObservationSeed]:
+    anchor = q3_ytd or standalone_seeds[2]
+    if anchor is None:
+        return []
+    annual = annual_by_year.get((anchor.fiscal_year, anchor.unit, anchor.source_concept))
+    if annual is None:
+        return []
+    if q3_ytd is not None and _is_aligned_ytd_pair(q3_ytd, annual, min_days=_ANNUAL_MIN_DAYS, max_days=None):
+        return [_subtract_rows(metric_name, "Q4", annual, q3_ytd, cik)]
+    q4_seed = _derive_q4_from_standalone_seeds(metric_name, annual, standalone_seeds)
+    return [q4_seed] if q4_seed is not None else []
+
+
+def _derive_year_quarterly_duration_seeds(
+    metric_name: str,
+    rows: list[RawFactRow],
+    annual_by_year: dict[tuple[int | None, str | None, str], RawFactRow],
+    cik: str | None,
+) -> list[ObservationSeed]:
+    standalone, ytd = _split_quarterly_buckets(rows)
+    q1_row = standalone.get("Q1")
+    q1_seed = (
+        _reported_rows_to_seeds(metric_name, [q1_row], is_derived=False, derivation=None)[0]
+        if q1_row is not None
+        else None
+    )
+    q2_seed = _derive_interim_quarter_seed(
+        metric_name,
+        "Q2",
+        standalone.get("Q2"),
+        ytd.get("Q2"),
+        q1_row,
+        cik,
+        min_ytd_days=_YTD_Q2_MIN_DAYS,
+        max_ytd_days=_YTD_Q2_MAX_DAYS,
+    )
+    q3_seed = _derive_interim_quarter_seed(
+        metric_name,
+        "Q3",
+        standalone.get("Q3"),
+        ytd.get("Q3"),
+        ytd.get("Q2"),
+        cik,
+        min_ytd_days=_YTD_Q3_MIN_DAYS,
+        max_ytd_days=_YTD_Q3_MAX_DAYS,
+    )
+    q4_seeds = _derive_q4_duration_seeds(
+        metric_name,
+        (q1_seed, q2_seed, q3_seed),
+        ytd.get("Q3"),
+        annual_by_year,
+        cik,
+    )
+    return [seed for seed in (q1_seed, q2_seed, q3_seed, *q4_seeds) if seed is not None]
+
+
 def _derive_quarterly_duration_seeds(
     metric_name: str,
     annual_rows: list[RawFactRow],
@@ -643,20 +896,14 @@ def _derive_quarterly_duration_seeds(
     observations: list[ObservationSeed] = []
 
     for rows in grouped_quarterly.values():
-        quarter_by_period = {row.fiscal_period: row for row in rows}
-        q1 = quarter_by_period.get("Q1")
-        q2 = quarter_by_period.get("Q2")
-        q3 = quarter_by_period.get("Q3")
-        if q1 is not None:
-            observations.extend(_reported_rows_to_seeds(metric_name, [q1], is_derived=False, derivation=None))
-        if q1 is not None and q2 is not None and _same_series(q1, q2):
-            observations.append(_subtract_rows(metric_name, "Q2", q2, q1, cik))
-        if q2 is not None and q3 is not None and _same_series(q2, q3):
-            observations.append(_subtract_rows(metric_name, "Q3", q3, q2, cik))
-        if q3 is not None:
-            annual = annual_by_year.get((q3.fiscal_year, q3.unit, q3.source_concept))
-            if annual is not None:
-                observations.append(_subtract_rows(metric_name, "Q4", annual, q3, cik))
+        observations.extend(
+            _derive_year_quarterly_duration_seeds(
+                metric_name,
+                rows,
+                annual_by_year,
+                cik,
+            )
+        )
     return observations
 
 
@@ -820,10 +1067,19 @@ def _select_debt_components(rows: list[RawFactRow]) -> list[RawFactRow]:
         ("LongTermDebt", "DebtCurrent"),
         ("LongTermDebtNoncurrent", "LongTermDebtCurrent"),
         ("LongTermDebt", "LongTermDebtCurrent"),
+        ("LongTermDebtNoncurrent", "ShortTermBorrowings"),
+        ("LongTermDebt", "ShortTermBorrowings"),
+        ("LongTermDebtAndCapitalLeaseObligations", "DebtCurrent"),
+        ("LongTermDebtAndCapitalLeaseObligations", "LongTermDebtAndCapitalLeaseObligationsCurrent"),
+        ("LongTermDebtAndCapitalLeaseObligations", "LongTermDebtCurrent"),
+        ("LongTermDebtAndCapitalLeaseObligations", "ShortTermBorrowings"),
+        ("LongTermDebtAndCapitalLeaseObligations",),
         ("LongTermDebt",),
         ("LongTermDebtNoncurrent",),
         ("DebtCurrent",),
         ("LongTermDebtCurrent",),
+        ("LongTermDebtAndCapitalLeaseObligationsCurrent",),
+        ("ShortTermBorrowings",),
     )
     for concept_set in preferred_concept_sets:
         if all(concept in rows_by_concept for concept in concept_set):
@@ -1090,14 +1346,28 @@ def _latest_annual_period_end(
     return max(annual_periods)
 
 
-def _annual_observations_for_period(
+def _latest_quarterly_period_end(
+    observations: list[FundamentalObservation],
+) -> date | None:
+    quarterly_periods = [
+        observation.period_end
+        for observation in observations
+        if observation.fiscal_period in {"Q1", "Q2", "Q3", "Q4"}
+    ]
+    if not quarterly_periods:
+        return None
+    return max(quarterly_periods)
+
+
+def _observations_for_period(
     observations: list[FundamentalObservation],
     *,
     period_end: date,
+    fiscal_periods: set[str],
 ) -> dict[str, FundamentalObservation]:
     winners: dict[str, FundamentalObservation] = {}
     for observation in observations:
-        if observation.fiscal_period != "FY" or observation.period_end != period_end:
+        if observation.fiscal_period not in fiscal_periods or observation.period_end != period_end:
             continue
         current = winners.get(observation.metric_name)
         if current is None or _persisted_observation_sort_key(observation) > _persisted_observation_sort_key(current):

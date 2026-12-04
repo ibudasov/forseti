@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
+import sys
+from types import SimpleNamespace
 
 import httpx
+import pandas as pd
 import pytest
 from sqlmodel import Session, select
 
@@ -11,6 +14,7 @@ from app.ingestion.earnings import (
     MISSING_API_KEY_MARKER,
     SOURCE_FAILURE_MARKER,
     EarningsSourceError,
+    _fallback_earnings_events,
     fetch_earnings_calendar_csv,
     ingest_earnings,
     mask_api_key,
@@ -265,3 +269,118 @@ class TestEarningsIngestion:
     def _stored_events(db_engine):
         with Session(db_engine) as session:
             return session.exec(select(EarningsEvent)).all()
+
+    def test_ingest_earnings_reports_uncovered_tickers_on_partial_fallback_without_api_key(self, db_engine, monkeypatch):
+        self._stub_settings(monkeypatch, "", fallback_enabled=True)
+        self._seed_securities(db_engine, "NVDA", "MSFT")
+        monkeypatch.setattr(
+            "app.ingestion.earnings._fallback_earnings_events",
+            lambda tickers: [
+                EarningsEvent(
+                    security_id=tickers["NVDA"],
+                    report_date=date(2026, 11, 25),
+                    confirmed=False,
+                )
+            ],
+        )
+
+        rows, failed = ingest_earnings(engine=db_engine)
+
+        assert rows == 1
+        assert failed == ["MSFT"]
+        assert len(self._stored_events(db_engine)) == 1
+
+    def test_ingest_earnings_reports_uncovered_tickers_on_partial_fallback_after_primary_failure(
+        self, db_engine, monkeypatch
+    ):
+        self._stub_settings(monkeypatch, "REALKEY123", fallback_enabled=True)
+        self._seed_securities(db_engine, "NVDA", "MSFT")
+        monkeypatch.setattr(
+            "app.ingestion.earnings.fetch_earnings_calendar_csv",
+            lambda _: '{"Information": "This is a premium endpoint"}',
+        )
+        monkeypatch.setattr(
+            "app.ingestion.earnings._fallback_earnings_events",
+            lambda tickers: [
+                EarningsEvent(
+                    security_id=tickers["NVDA"],
+                    report_date=date(2026, 11, 25),
+                    confirmed=False,
+                )
+            ],
+        )
+
+        rows, failed = ingest_earnings(engine=db_engine)
+
+        assert rows == 1
+        assert failed == ["MSFT"]
+        assert len(self._stored_events(db_engine)) == 1
+
+    def test_ingest_earnings_reports_uncovered_tickers_after_merge_fallback(self, db_engine, monkeypatch):
+        self._stub_settings(monkeypatch, "REALKEY123", fallback_enabled=True)
+        self._seed_securities(db_engine, "NVDA", "MSFT", "OKLO")
+        monkeypatch.setattr(
+            "app.ingestion.earnings.fetch_earnings_calendar_csv",
+            lambda _: "symbol,reportDate\nNVDA,2026-09-01\n",
+        )
+        monkeypatch.setattr(
+            "app.ingestion.earnings._fallback_earnings_events",
+            lambda tickers: [
+                EarningsEvent(
+                    security_id=tickers["MSFT"],
+                    report_date=date(2026, 10, 28),
+                    confirmed=False,
+                )
+            ],
+        )
+
+        rows, failed = ingest_earnings(engine=db_engine)
+
+        assert rows == 2
+        assert failed == ["OKLO"]
+        assert len(self._stored_events(db_engine)) == 2
+
+
+class TestYahooEarningsFallbackResilience:
+    def test_fallback_handles_calendar_variants_earnings_dates_and_per_ticker_errors(self, monkeypatch):
+        future_date = date(2099, 5, 15)
+
+        class FakeTicker:
+            def __init__(self, symbol: str):
+                self.symbol = symbol
+
+            @property
+            def calendar(self):
+                if self.symbol == "STRDATE":
+                    return {"Earnings Date": [None, "2026-11-12T00:00:00"]}
+                if self.symbol == "DFCAL":
+                    return pd.DataFrame({"Value": [pd.Timestamp("2026-12-01")]}, index=["Earnings Date"])
+                if self.symbol == "ERRCAL":
+                    raise RuntimeError("calendar broken")
+                return {}
+
+            def get_earnings_dates(self, limit: int = 8):
+                assert limit == 8
+                if self.symbol == "ERRCAL":
+                    return pd.DataFrame(
+                        {"EPS Estimate": [1.0, 1.2]},
+                        index=pd.DatetimeIndex([datetime(2020, 1, 1), datetime(2099, 5, 15)]),
+                    )
+                if self.symbol == "EMPTY":
+                    return pd.DataFrame(
+                        {"EPS Estimate": [1.0]},
+                        index=pd.DatetimeIndex([datetime(2020, 1, 1)]),
+                    )
+                return pd.DataFrame()
+
+        fake_yf = SimpleNamespace(Ticker=FakeTicker)
+        monkeypatch.setitem(sys.modules, "yfinance", fake_yf)
+
+        events = _fallback_earnings_events({"STRDATE": 1, "DFCAL": 2, "ERRCAL": 3, "EMPTY": 4})
+
+        by_id = {event.security_id: event.report_date for event in events}
+        assert by_id == {
+            1: date(2026, 11, 12),
+            2: date(2026, 12, 1),
+            3: future_date,
+        }

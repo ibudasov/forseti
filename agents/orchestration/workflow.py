@@ -1514,9 +1514,15 @@ class AgenticAnalysisWorkflow:
                 },
             )
         else:
+            reason = (
+                "insufficient_evidence"
+                if fund_res.response.status == "insufficient_data"
+                and set(fund_res.validation.reason_codes) <= {"insufficient_evidence"}
+                else "assessment_invalid"
+            )
             trace_recorder.record_degraded(
                 FUNDAMENTAL_ANALYST_NAME,
-                "assessment_invalid",
+                reason,
                 detail=",".join(fund_res.validation.reason_codes),
                 latency_ms=assessment_latency_ms,
                 token_usage=fund_res.token_usage,
@@ -1553,9 +1559,15 @@ class AgenticAnalysisWorkflow:
                 },
             )
         else:
+            reason = (
+                "insufficient_coverage"
+                if tech_res.response.status == "insufficient_data"
+                and set(tech_res.validation.reason_codes) <= {"insufficient_coverage"}
+                else "assessment_invalid"
+            )
             trace_recorder.record_degraded(
                 TECHNICAL_ANALYST_NAME,
-                "assessment_invalid",
+                reason,
                 detail=",".join(tech_res.validation.reason_codes),
                 latency_ms=assessment_latency_ms,
                 token_usage=tech_res.token_usage,

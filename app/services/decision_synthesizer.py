@@ -51,6 +51,17 @@ FORBIDDEN_RESPONSE_FIELDS = frozenset(
 )
 _DECISION_RANK = {"no_trade": 0, "watchlist": 1, "trade": 2}
 _NUMBER_PATTERN = re.compile(r"(?<![\w.])[-+]?\d+(?:,\d{3})*(?:\.\d+)?%?")
+_DOMAIN_IDENTIFIER_PATTERN = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}\b"
+    r"|\b(?:19|20)\d{2}\s*[-–/]\s*(?:19|20)?\d{2,4}\b"
+    r"|\b(?:10-[KQ]|8-K|20-F|6-K)(?:/A)?(?:'?s)?\b"
+    r"|\b(?:RSI|SMA|EMA|ATR|MACD|ADX|CCI|OBV)-\d+\b"
+    r"|\b(?:SMA|EMA)\s+(?:9|12|20|26|50|100|200)\b(?!\.\d|%)"
+    r"|\b(?:RSI|ATR)\s+14\b(?!\.\d|%)"
+    r"|\b\d+-(?:day|week|month|year|bar|quarter|period)s?\b"
+    r"|(?<![\w.,-])(?:19|20)\d{2}(?!\.\d)(?![\w%])",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -467,7 +478,7 @@ def _has_unsupported_numeric_claim(
         source_text = _item_source_text(item, known_source_text)
         if not _numbers_are_supported(item.claim, source_text):
             return True
-    return not _numbers_are_supported(response.thesis, _thesis_source_text(request))
+    return not _numbers_are_supported(response.thesis, _full_request_context_text(request))
 
 
 def _item_source_text(
@@ -492,29 +503,41 @@ def _item_source_text(
     return " ".join([*metric_texts, *chunk_texts, *warning_texts])
 
 
-def _thesis_source_text(request: DecisionSynthesisRequest) -> str:
-    parts = [
-        *(finding.claim for view in request.analyst_views for finding in view.findings),
-        *(chunk.text for chunk in request.supplemental_evidence_chunks),
-        *request.warnings,
-        *request.reasons,
-    ]
-    return " ".join(parts)
-
-
 def _numbers_are_supported(claim: str, source_text: str) -> bool:
-    source_numbers = {
-        _normalized_number(match.group(0))
-        for match in _NUMBER_PATTERN.finditer(source_text)
-    }
+    source_numbers = {value for value in _extract_numeric_claims(source_text) if value is not None}
     return all(
-        _normalized_number(match.group(0)) in source_numbers
-        for match in _NUMBER_PATTERN.finditer(claim)
+        value in source_numbers
+        for value in _extract_numeric_claims(claim)
+        if value is not None
     )
+
+
+def _extract_numeric_claims(text: str) -> list[float | None]:
+    cleaned = _DOMAIN_IDENTIFIER_PATTERN.sub(" ", text)
+    return [_normalized_number(match.group(0)) for match in _NUMBER_PATTERN.finditer(cleaned)]
 
 
 def _normalized_number(raw: str) -> float | None:
     return _parse_number(raw.rstrip("%"))
+
+
+def _full_request_context_text(request: DecisionSynthesisRequest) -> str:
+    parts: list[str] = [
+        *request.reasons,
+        *request.warnings,
+        *request.critic_findings,
+    ]
+    if request.diagnosis is not None:
+        parts.extend(_diagnosis_source_texts(request))
+    for view in request.analyst_views:
+        if view.summary:
+            parts.append(view.summary)
+        parts.extend(finding.claim for finding in view.findings)
+    parts.extend(objection.claim for objection in request.critic_objections)
+    parts.extend(chunk.text for chunk in request.supplemental_evidence_chunks)
+    if request.entry_range is not None:
+        parts.append(render_risk_block(request))
+    return " ".join(part for part in parts if part)
 
 
 def _source_text_by_citation(request: DecisionSynthesisRequest) -> dict[tuple[str, str], list[str]]:
@@ -530,7 +553,69 @@ def _source_text_by_citation(request: DecisionSynthesisRequest) -> dict[tuple[st
     for warning in request.warnings:
         code = warning.split(":", maxsplit=1)[0]
         sources.setdefault(("warning", code), []).append(warning)
+    _add_reason_sources(sources, request)
+    _add_diagnosis_sources(sources, request)
+    _add_critic_objection_sources(sources, request)
     return sources
+
+
+def _add_reason_sources(
+    sources: dict[tuple[str, str], list[str]],
+    request: DecisionSynthesisRequest,
+) -> None:
+    for reason in request.reasons:
+        if ":" in reason:
+            prefix = reason.split(":", maxsplit=1)[0].strip()
+            if prefix:
+                sources.setdefault(("warning", prefix), []).append(reason)
+                sources.setdefault(("metric", prefix), []).append(reason)
+        for metric_id in request.known_metric_ids:
+            metric_key = metric_id.split(":", maxsplit=1)[0].strip()
+            if metric_key and metric_key in reason:
+                sources.setdefault(("metric", metric_id), []).append(reason)
+
+
+def _add_diagnosis_sources(
+    sources: dict[tuple[str, str], list[str]],
+    request: DecisionSynthesisRequest,
+) -> None:
+    diagnosis = request.diagnosis
+    if diagnosis is None:
+        return
+    diag_texts = _diagnosis_source_texts(request)
+    rule_id = diagnosis.rule_id.strip()
+    if rule_id:
+        sources.setdefault(("warning", rule_id), []).extend(diag_texts)
+        sources.setdefault(("metric", rule_id), []).extend(diag_texts)
+        sources.setdefault(("metric", f"diagnosis:{rule_id}"), []).extend(diag_texts)
+    if diagnosis.checklist_score is not None:
+        sources.setdefault(("metric", "checklist_score"), []).extend(diag_texts)
+        sources.setdefault(("metric", f"checklist_score:{request.as_of_date.isoformat()}"), []).extend(
+            diag_texts
+        )
+
+
+def _diagnosis_source_texts(request: DecisionSynthesisRequest) -> list[str]:
+    diagnosis = request.diagnosis
+    if diagnosis is None:
+        return []
+    texts = [diagnosis.detail, diagnosis.debug_reason]
+    if diagnosis.checklist_score is not None:
+        texts.append(f"{diagnosis.checklist_score}/{diagnosis.checklist_max}")
+    return [text for text in texts if text]
+
+
+def _add_critic_objection_sources(
+    sources: dict[tuple[str, str], list[str]],
+    request: DecisionSynthesisRequest,
+) -> None:
+    for objection in request.critic_objections:
+        for metric_id in objection.metric_ids:
+            sources.setdefault(("metric", metric_id), []).append(objection.claim)
+        for chunk_id in objection.chunk_ids:
+            sources.setdefault(("chunk", str(chunk_id)), []).append(objection.claim)
+        for code in objection.warning_codes:
+            sources.setdefault(("warning", code), []).append(objection.claim)
 
 
 def _warning_citation(warning: str, request: DecisionSynthesisRequest) -> dict[str, list[str]]:

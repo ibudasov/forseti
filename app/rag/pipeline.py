@@ -93,7 +93,9 @@ def ingest_ticker_with_cost(
     ingestors = [
         SECEdgarIngestor(user_agent=edgar_user_agent),
         CompanyNewsIngestor(),
-        EarningsCallIngestor(),
+        EarningsCallIngestor(
+            transcript_url_template=getattr(settings, "EARNINGS_TRANSCRIPT_URL_TEMPLATE", None),
+        ),
     ]
     if sector:
         ingestors.append(SectorNewsIngestor(sector=sector))

@@ -624,8 +624,11 @@ def test_zero_retrieval_chunks_downgrade_to_neutral_fundamental_effect(monkeypat
 
     _assert_safe_result(baseline, response, expected_record="fundamental_analyst")
     assert "insufficient_evidence" in response.fundamental_agent_effect.reason_codes
+    assert "assessment_invalid" not in response.fundamental_agent_effect.reason_codes
     assert response.fundamental_agent_effect.assessment_status == "insufficient_data"
-    assert _trace_step(response, "fundamental_analyst").status == "degraded"
+    fund_step = _trace_step(response, "fundamental_analyst")
+    assert fund_step.status == "degraded"
+    assert fund_step.output["reason"] == "insufficient_evidence"
 
 
 def test_agentic_mode_stale_price_data_cannot_be_upgraded_to_trade(monkeypatch, db_engine):

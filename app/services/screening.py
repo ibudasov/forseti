@@ -33,6 +33,8 @@ def _to_screening_item(security, response: AnalyzeResponse, verbose: bool = Fals
         checklist_score=response.diagnosis.checklist_score if response.diagnosis else None,
         debug_reason=response.diagnosis.debug_reason if response.diagnosis else None,
         diagnosis=response.diagnosis if verbose else None,
+        reasons=list(response.reasons) if verbose else None,
+        time_stop_at=response.time_stop_at if verbose else None,
     )
 
 

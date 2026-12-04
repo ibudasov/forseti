@@ -303,6 +303,97 @@ def test_empty_evidence_short_circuits_to_insufficient_data():
     assert result.response.proposed_score_adjustment == 0
 
 
+def test_failed_fallback_distinguishes_provider_and_json_errors_from_missing_information():
+    base = _request()
+    coverage_with_gaps = base.coverage.model_copy(
+        update={
+            "required_metrics_missing": ["fcf"],
+            "question_coverage": [
+                EvidenceQuestionCoverage(
+                    question_id="growth_sustainability",
+                    chunk_ids=[10],
+                    source_types=["filing_business"],
+                    truncated=False,
+                ),
+                EvidenceQuestionCoverage(
+                    question_id="margin_drivers",
+                    chunk_ids=[],
+                    source_types=[],
+                    truncated=False,
+                ),
+            ],
+        }
+    )
+    request = base.model_copy(update={"coverage": coverage_with_gaps})
+
+    err_result = FundamentalAnalyst(
+        model_port=_FakeModel([RetryableModelError("timeout")]), max_retries=0
+    ).assess(request)
+    assert err_result.response.status == "failed"
+    assert err_result.response.missing_information == []
+
+    json_result = FundamentalAnalyst(model_port=_FakeModel(["not json"]), max_retries=0).assess(request)
+    assert json_result.response.status == "failed"
+    assert json_result.response.missing_information == []
+
+    empty_req = base.model_copy(update={"evidence_chunks": [], "coverage": coverage_with_gaps})
+    insuff_result = FundamentalAnalyst(model_port=_FakeModel([]), max_retries=0).assess(empty_req)
+    assert insuff_result.response.status == "insufficient_data"
+    assert insuff_result.response.missing_information == ["metric:fcf", "evidence:margin_drivers"]
+
+
+def test_repeated_citations_are_deduplicated_before_policy_validation():
+    from app.schemas.analyze import AnalyzeResponse
+    from app.services.fundamental_policy import apply_fundamental_policy
+
+    request = _request()
+    payload = json.loads(_response_json(request))
+    payload["findings"] = [
+        {
+            "finding_id": "growth-1",
+            "category": "growth_quality",
+            "direction": "positive",
+            "materiality": "high",
+            "claim": "Recurring demand supports sustainable growth.",
+            "metric_ids": ["revenue_growth:2026-06-30", "revenue_growth:2026-06-30"],
+            "chunk_ids": [10, 10],
+        },
+        {
+            "finding_id": "growth-2",
+            "category": "profitability",
+            "direction": "positive",
+            "materiality": "medium",
+            "claim": "Same evidence also notes durable operating leverage.",
+            "metric_ids": ["revenue_growth:2026-06-30"],
+            "chunk_ids": [10],
+        },
+    ]
+    analyst = FundamentalAnalyst(model_port=_FakeModel([json.dumps(payload)]), max_retries=0)
+    result = analyst.assess(request)
+
+    assert result.validation.accepted is True
+    assert len(result.response.findings) == 1
+    assert result.response.findings[0].metric_ids == ["revenue_growth:2026-06-30"]
+    assert result.response.findings[0].chunk_ids == [10]
+
+    effect = apply_fundamental_policy(
+        mode="enforced",
+        deterministic_response=AnalyzeResponse(
+            ticker="NVDA",
+            decision="watchlist",
+            confidence=0.5,
+            reasons=["baseline"],
+            warnings=[],
+            engine_version="v1.rules.0",
+            trace_id="trace-1",
+        ),
+        request=request,
+        assessment_result=result,
+    )
+    assert effect.accepted is True
+    assert "duplicate_evidence_detected" not in effect.reason_codes
+
+
 def _request(*, evidence_chunks: list[EvidenceChunkInput] | None = None) -> FundamentalAnalysisRequest:
     metric_point = MetricSeriesPoint(
         metric_id="revenue:Q2:2026-06-30:USD:rev-1",

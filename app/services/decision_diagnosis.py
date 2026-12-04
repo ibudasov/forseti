@@ -42,8 +42,25 @@ def _build(stage: str, rule_id: str, detail: str, **kwargs):
     )
 
 
-def _missing_data(warnings: Iterable[str]) -> list[str]:
-    return [_MISSING_DATA_NAMES[warning] for warning in MISSING_DATA_WARNINGS if warning in warnings]
+def _missing_data(
+    warnings: Iterable[str],
+    extra_missing_data: Iterable[str] = (),
+) -> list[str]:
+    warning_set = set(warnings)
+    items: list[str] = []
+    seen: set[str] = set()
+    for warning in MISSING_DATA_WARNINGS:
+        if warning in warning_set:
+            mapped = _MISSING_DATA_NAMES[warning]
+            if mapped not in seen:
+                seen.add(mapped)
+                items.append(mapped)
+    for entry in extra_missing_data:
+        normalized = _MISSING_DATA_NAMES.get(entry, entry)
+        if normalized not in seen:
+            seen.add(normalized)
+            items.append(normalized)
+    return items
 
 
 def from_unknown_security(symbol: str):
@@ -54,6 +71,7 @@ def from_data_gate(
     gate_reasons: Iterable[str],
     warnings: Iterable[str],
     rule_id: Optional[str] = None,
+    extra_missing_data: Iterable[str] = (),
 ):
     reason = next(iter(gate_reasons), "data_gate: data requirements not met")
     resolved_rule_id, _, detail = reason.partition(":")
@@ -61,22 +79,39 @@ def from_data_gate(
         "data_gate",
         rule_id or resolved_rule_id,
         detail.strip() or reason,
-        missing_data=_missing_data(warnings),
+        missing_data=_missing_data(warnings, extra_missing_data=extra_missing_data),
     )
 
 
-def from_veto(veto):
-    return _build("hard_veto", veto.rule_id, veto.detail)
+def from_veto(
+    veto,
+    warnings: Iterable[str] = (),
+    *,
+    checklist_score: Optional[int] = None,
+    extra_missing_data: Iterable[str] = (),
+):
+    return _build(
+        "hard_veto",
+        veto.rule_id,
+        veto.detail,
+        checklist_score=checklist_score,
+        missing_data=_missing_data(warnings, extra_missing_data=extra_missing_data),
+    )
 
 
-def from_checklist(score: int, checklist_results, warnings: Iterable[str]):
+def from_checklist(
+    score: int,
+    checklist_results,
+    warnings: Iterable[str],
+    extra_missing_data: Iterable[str] = (),
+):
     if score < 5:
         rule_id = "score_below_watchlist"
     elif score < 8:
         rule_id = "score_below_trade"
     else:
         rule_id = "checklist_passed"
-    missing = _missing_data(warnings)
+    missing = _missing_data(warnings, extra_missing_data=extra_missing_data)
     missing_text = ", ".join(missing) if missing else "none"
     detail = f"score {score}/{MAX_SCORE}, missing: {missing_text}"
     return _build(
@@ -88,5 +123,17 @@ def from_checklist(score: int, checklist_results, warnings: Iterable[str]):
     )
 
 
-def from_risk_downgrade(risk_downgrade):
-    return _build("risk_math", risk_downgrade.reason, risk_downgrade.detail)
+def from_risk_downgrade(
+    risk_downgrade,
+    warnings: Iterable[str] = (),
+    *,
+    checklist_score: Optional[int] = None,
+    extra_missing_data: Iterable[str] = (),
+):
+    return _build(
+        "risk_math",
+        risk_downgrade.reason,
+        risk_downgrade.detail,
+        checklist_score=checklist_score,
+        missing_data=_missing_data(warnings, extra_missing_data=extra_missing_data),
+    )

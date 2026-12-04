@@ -129,7 +129,7 @@ class FundamentalAnalyst:
                 model_output = self.model_port.generate(prompt)
                 raw_output = model_output.text
                 token_usage = model_output.token_usage
-                response = _parse_response(raw_output)
+                response = _normalize_citations(_parse_response(raw_output))
             except RetryableModelError as exc:
                 reason_codes = [f"provider_error:{exc}"]
                 if attempt < self.max_retries:
@@ -293,17 +293,18 @@ def _fallback_result(
     token_usage: dict[str, int],
     model_name: str,
 ) -> FundamentalAssessmentResult:
+    is_insufficient_data = "insufficient_evidence" in reason_codes
     response = FundamentalAssessmentResponse(
         run_id=request.run_id,
         context_hash=request.context_hash,
-        status="failed" if "insufficient_evidence" not in reason_codes else "insufficient_data",
+        status="insufficient_data" if is_insufficient_data else "failed",
         overall_signal="neutral",
         proposed_score_adjustment=0,
         findings=[],
         contradictions=[],
         material_red_flags=[],
         evidence_coverage=0.0 if not request.evidence_chunks else _coverage_ratio(request),
-        missing_information=_missing_information(request),
+        missing_information=_missing_information(request) if is_insufficient_data else [],
         summary="Fundamental Analyst returned a neutral fallback.",
     )
     return FundamentalAssessmentResult(
@@ -333,6 +334,37 @@ def _missing_information(request: FundamentalAnalysisRequest) -> list[str]:
         if not question.chunk_ids:
             missing.append(f"evidence:{question.question_id}")
     return missing
+
+
+def _normalize_citations(response: FundamentalAssessmentResponse) -> FundamentalAssessmentResponse:
+    seen_signatures: set[tuple[tuple[str, ...], tuple[int, ...]]] = set()
+    red_flags = _deduplicate_finding_bucket(response.material_red_flags, seen_signatures)
+    contradictions = _deduplicate_finding_bucket(response.contradictions, seen_signatures)
+    findings = _deduplicate_finding_bucket(response.findings, seen_signatures)
+    return response.model_copy(
+        update={
+            "findings": findings,
+            "contradictions": contradictions,
+            "material_red_flags": red_flags,
+        }
+    )
+
+
+def _deduplicate_finding_bucket(
+    bucket: list[CitedFinding],
+    seen_signatures: set[tuple[tuple[str, ...], tuple[int, ...]]],
+) -> list[CitedFinding]:
+    cleaned: list[CitedFinding] = []
+    for finding in bucket:
+        metric_ids = _deduplicated(finding.metric_ids)
+        chunk_ids = list(dict.fromkeys(finding.chunk_ids))
+        signature = (tuple(sorted(metric_ids)), tuple(sorted(chunk_ids)))
+        if signature != ((), ()):
+            if signature in seen_signatures:
+                continue
+            seen_signatures.add(signature)
+        cleaned.append(finding.model_copy(update={"metric_ids": metric_ids, "chunk_ids": chunk_ids}))
+    return cleaned
 
 
 def _deduplicated(reason_codes: list[str]) -> list[str]:

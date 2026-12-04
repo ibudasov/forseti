@@ -1014,3 +1014,385 @@ class TestTickerEndpoint:
         body = response.json()
         for absent_field in ("engine_version", "trace_id", "decision"):
             assert absent_field not in body
+
+
+def _seed_bars_from_dicts(session: Session, security_id: int, bar_dicts: list[dict[str, object]]) -> None:
+    from datetime import date
+    from decimal import Decimal
+
+    session.add_all(
+        [
+            PriceBar(
+                security_id=security_id,
+                bar_date=date.fromisoformat(str(bar["bar_date"])),
+                open=Decimal(str(bar["open"])),
+                high=Decimal(str(bar["high"])),
+                low=Decimal(str(bar["low"])),
+                close=Decimal(str(bar["close"])),
+                volume=int(bar["volume"]),
+            )
+            for bar in bar_dicts
+        ]
+    )
+
+
+def _extract_prompt_json(prompt: str, marker: str) -> dict:
+    import json
+
+    _, _, tail = prompt.partition(marker)
+    return json.loads(tail.strip())
+
+
+class TestScreeningRealDbEndToEnd:
+    @staticmethod
+    def _seed_screening_universe(db_engine, today):
+        from datetime import timedelta
+        from decimal import Decimal
+
+        from app.db.models import EarningsEvent, Fundamental, TechnicalFeature
+        from tests.fixtures.golden.price_series import build_trade_ready_series, build_uptrend_series
+
+        trade_bars = build_trade_ready_series(bars=260, end_date=today)
+        riskd_bars = build_uptrend_series(bars=260, end_date=today)
+        short_bars = build_uptrend_series(bars=10, end_date=today)
+
+        with Session(db_engine) as session:
+            trde = Security(ticker="TRDE", name="Trade Ready", exchange="NASDAQ", sector_tag="ai")
+            riskd = Security(ticker="RISKD", name="Risk Downgraded", exchange="NASDAQ", sector_tag="ai")
+            short = Security(ticker="SHORT", name="Short History", exchange="NASDAQ", sector_tag="ai")
+            session.add_all([trde, riskd, short])
+            session.commit()
+            for sec in (trde, riskd, short):
+                session.refresh(sec)
+
+            _seed_bars_from_dicts(session, trde.id, trade_bars)
+            _seed_bars_from_dicts(session, riskd.id, riskd_bars)
+            _seed_bars_from_dicts(session, short.id, short_bars)
+
+            trde_close = Decimal(str(trade_bars[-1]["close"]))
+            riskd_close = Decimal(str(riskd_bars[-1]["close"]))
+            session.add_all(
+                [
+                    TechnicalFeature(
+                        security_id=trde.id,
+                        as_of_date=today,
+                        rsi_14=Decimal("55.0"),
+                        sma_50=trde_close - Decimal("5.0"),
+                        sma_200=trde_close - Decimal("15.0"),
+                        volume_trend=Decimal("1.2"),
+                    ),
+                    TechnicalFeature(
+                        security_id=riskd.id,
+                        as_of_date=today,
+                        rsi_14=Decimal("55.0"),
+                        sma_50=riskd_close - Decimal("5.0"),
+                        sma_200=riskd_close - Decimal("15.0"),
+                        volume_trend=Decimal("1.2"),
+                    ),
+                    Fundamental(
+                        security_id=trde.id,
+                        as_of_date=today - timedelta(days=30),
+                        revenue_growth=Decimal("0.30"),
+                        fcf=Decimal("5000000000"),
+                        debt_to_equity=Decimal("0.40"),
+                        eps_trend=Decimal("0.20"),
+                        margins=Decimal("0.25"),
+                        raw_payload={},
+                    ),
+                    Fundamental(
+                        security_id=riskd.id,
+                        as_of_date=today - timedelta(days=30),
+                        revenue_growth=Decimal("0.30"),
+                        fcf=Decimal("5000000000"),
+                        debt_to_equity=Decimal("0.40"),
+                        eps_trend=None,
+                        margins=Decimal("0.25"),
+                        raw_payload={},
+                    ),
+                    EarningsEvent(
+                        security_id=trde.id,
+                        report_date=today + timedelta(days=30),
+                        confirmed=True,
+                    ),
+                    EarningsEvent(
+                        security_id=riskd.id,
+                        report_date=today - timedelta(days=20),
+                        confirmed=True,
+                    ),
+                ]
+            )
+            session.commit()
+
+    def test_get_screening_real_db_verbose_false_vs_true(self, db_client, db_engine):
+        from datetime import datetime, timezone
+
+        today = datetime.now(timezone.utc).date()
+        self._seed_screening_universe(db_engine, today)
+
+        brief_response = db_client.get("/screening")
+        assert brief_response.status_code == 200
+        brief_body = brief_response.json()
+        assert brief_body["summary"] == {"total": 3, "trade": 1, "watchlist": 2, "no_trade": 0, "errors": 0}
+        assert [item["ticker"] for item in brief_body["items"]] == ["TRDE", "RISKD", "SHORT"]
+        for item in brief_body["items"]:
+            assert item["diagnosis"] is None
+            assert item["reasons"] is None
+            assert item["time_stop_at"] is None
+        brief_by_ticker = {item["ticker"]: item for item in brief_body["items"]}
+        assert brief_by_ticker["SHORT"]["warnings"] == ["insufficient_price_data"]
+
+        analyze_short = db_client.post("/analyze", json={"ticker": "SHORT", "as_of_date": today.isoformat()})
+        assert analyze_short.status_code == 200
+        assert analyze_short.json()["warnings"] == ["insufficient_price_data"]
+
+        verbose_response = db_client.get("/screening?verbose=true")
+        assert verbose_response.status_code == 200
+        by_ticker = {item["ticker"]: item for item in verbose_response.json()["items"]}
+
+        trde = by_ticker["TRDE"]
+        assert trde["decision"] == "trade"
+        assert trde["time_stop_at"] is not None
+        assert trde["reasons"]
+        assert trde["diagnosis"]["stage"] == "checklist"
+        assert trde["diagnosis"]["rule_id"] == "checklist_passed"
+        assert trde["diagnosis"]["checklist_score"] == 10
+        assert "no_vix" in trde["diagnosis"]["missing_data"]
+
+        riskd = by_ticker["RISKD"]
+        assert riskd["decision"] == "watchlist"
+        assert riskd["time_stop_at"] is None
+        assert any(reason.startswith("risk_reward_below_min:") for reason in riskd["reasons"])
+        assert riskd["diagnosis"]["stage"] == "risk_math"
+        assert riskd["diagnosis"]["rule_id"] == "risk_reward_below_min"
+        assert riskd["diagnosis"]["checklist_score"] == 9
+        assert riskd["checklist_score"] == 9
+        assert {
+            "no_vix",
+            "missing_metric:eps_trend",
+            "no_upcoming_earnings",
+        } <= set(riskd["diagnosis"]["missing_data"])
+
+        short = by_ticker["SHORT"]
+        assert short["decision"] == "watchlist"
+        assert short["warnings"] == ["insufficient_price_data"]
+        assert short["time_stop_at"] is None
+        assert short["reasons"] == ["insufficient_price_data: fewer than 200 price bars available"]
+        assert short["diagnosis"]["stage"] == "data_gate"
+        assert short["diagnosis"]["rule_id"] == "insufficient_price_data"
+
+
+class TestAgenticAnalyzeHardeningIntegration:
+    @staticmethod
+    def _configure_fake_synth(monkeypatch) -> None:
+        import json
+
+        from app.services.decision_synthesizer import GeminiDecisionSynthesizerModel, ModelOutput as SynthOutput
+
+        def fake_synth_generate(self, prompt: str) -> SynthOutput:
+            req = _extract_prompt_json(prompt, "DecisionSynthesisRequest:")
+            payload = {
+                "schema_version": "1.0",
+                "run_id": req["run_id"],
+                "context_hash": req["context_hash"],
+                "proposed_decision": req["baseline_decision"],
+                "confidence": req["baseline_confidence"],
+                "thesis": f"Deterministic baseline {req['baseline_decision']} holds.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            }
+            return SynthOutput(text=json.dumps(payload), token_usage={"total_token_count": 5})
+
+        monkeypatch.setattr(GeminiDecisionSynthesizerModel, "generate", fake_synth_generate)
+
+    def test_post_analyze_trending_stock_without_cross_or_earnings_avoids_insufficient_coverage(
+        self,
+        db_client,
+        db_engine,
+        monkeypatch,
+    ):
+        import json
+        from datetime import date, timedelta
+        from decimal import Decimal
+
+        from app.db.models import Fundamental, MacroDaily, TechnicalFeature
+        from app.services.technical_analyst import GeminiTechnicalModel, ModelOutput as TechOutput
+        from tests.fixtures.golden.price_series import build_uptrend_series
+
+        today = date(2026, 4, 15)
+        bars = build_uptrend_series(bars=260, end_date=today)
+        latest_close = Decimal(str(bars[-1]["close"]))
+
+        with Session(db_engine) as session:
+            sec = Security(ticker="TRND", name="Trending Corp", exchange="NASDAQ", sector_tag="ai")
+            session.add(sec)
+            session.commit()
+            session.refresh(sec)
+            _seed_bars_from_dicts(session, sec.id, bars)
+            session.add_all(
+                [
+                    MacroDaily(obs_date=today, vix=Decimal("18.5")),
+                    TechnicalFeature(
+                        security_id=sec.id,
+                        as_of_date=today,
+                        rsi_14=Decimal("58.0"),
+                        sma_50=latest_close - Decimal("5.0"),
+                        sma_200=latest_close - Decimal("15.0"),
+                        volume_trend=Decimal("1.2"),
+                    ),
+                    Fundamental(
+                        security_id=sec.id,
+                        as_of_date=today - timedelta(days=30),
+                        revenue_growth=Decimal("0.25"),
+                        fcf=Decimal("2000000000"),
+                        debt_to_equity=Decimal("0.40"),
+                        eps_trend=Decimal("0.15"),
+                        margins=Decimal("0.22"),
+                        raw_payload={},
+                    ),
+                ]
+            )
+            session.commit()
+
+        captured_requests: list[dict] = []
+
+        def fake_tech_generate(self, prompt: str) -> TechOutput:
+            req = _extract_prompt_json(prompt, "TechnicalAnalysisRequest:")
+            captured_requests.append(req)
+            facts_by_name = {fact["name"]: fact for fact in req["facts"]}
+            payload = {
+                "schema_version": "1.0",
+                "run_id": req["run_id"],
+                "context_hash": req["context_hash"],
+                "agent_name": "technical_analyst",
+                "status": "completed",
+                "overall_signal": "neutral",
+                "trend_state": "uptrend",
+                "momentum_state": "stable",
+                "proposed_score_adjustment": 0,
+                "findings": [
+                    {
+                        "finding_id": "f1",
+                        "category": "trend",
+                        "direction": "positive",
+                        "materiality": "low",
+                        "claim": "Price holds above the 50-day moving average in an established uptrend.",
+                        "metric_ids": [facts_by_name["dist_sma50_pct"]["metric_id"]],
+                    }
+                ],
+                "contradictions": [],
+                "risk_flags": [],
+                "missing_information": [],
+                "summary": "Established uptrend remains intact without a recent moving-average cross.",
+            }
+            return TechOutput(text=json.dumps(payload), token_usage={"total_token_count": 7})
+
+        from app.rag.embedding import MockEmbeddingClient
+        from app.settings import get_settings
+
+        app.dependency_overrides[get_pipeline_override_allowed] = lambda: True
+        with monkeypatch.context() as mp:
+            mp.setenv("FUNDAMENTAL_AGENT_MODE", "off")
+            mp.setenv("TECHNICAL_AGENT_MODE", "enforced")
+            mp.setenv("CRITIC_MODE", "off")
+            mp.setattr("app.services.pipeline.build_configured_embedding_client", lambda: MockEmbeddingClient())
+            mp.setattr("app.services.fundamental_context.build_configured_embedding_client", lambda: MockEmbeddingClient())
+            mp.setattr(GeminiTechnicalModel, "generate", fake_tech_generate)
+            self._configure_fake_synth(mp)
+            get_settings.cache_clear()
+            try:
+                response = db_client.post(
+                    "/analyze?pipeline=agentic&include_trace=true",
+                    json={"ticker": "TRND", "as_of_date": today.isoformat()},
+                )
+            finally:
+                get_settings.cache_clear()
+        get_settings.cache_clear()
+
+        assert response.status_code == 200
+        assert len(captured_requests) == 1
+        captured_facts = {fact["name"]: fact for fact in captured_requests[0]["facts"]}
+        assert captured_facts["days_since_sma_cross"]["value"] is None
+        assert captured_facts["days_to_earnings"]["value"] is None
+        assert captured_requests[0]["coverage"]["required_facts_missing"] == []
+
+        body = response.json()
+        tech_effect = body["technical_agent_effect"]
+        assert tech_effect is not None
+        assert tech_effect["accepted"] is True
+        assert tech_effect["assessment_status"] == "completed"
+        assert "insufficient_coverage" not in tech_effect["reason_codes"]
+        assert "assessment_invalid" not in tech_effect["reason_codes"]
+        tech_step = next(step for step in body["trace"]["steps"] if step["agent_name"] == "technical_analyst")
+        assert tech_step["status"] == "completed"
+
+    def test_post_analyze_clean_insufficient_data_omits_assessment_invalid(
+        self,
+        db_client,
+        db_engine,
+        monkeypatch,
+    ):
+        from datetime import date
+
+        from app.services.fundamental_analyst import GeminiFundamentalModel
+        from app.services.technical_analyst import GeminiTechnicalModel
+        from tests.fixtures.golden.price_series import build_uptrend_series
+
+        today = date(2026, 4, 15)
+        bars = build_uptrend_series(bars=10, end_date=today)
+
+        with Session(db_engine) as session:
+            sec = Security(ticker="THIN", name="Thin Data Corp", exchange="NASDAQ", sector_tag="ai")
+            session.add(sec)
+            session.commit()
+            session.refresh(sec)
+            _seed_bars_from_dicts(session, sec.id, bars)
+            session.commit()
+
+        def fail_if_model_called(self, prompt: str):
+            raise AssertionError("Short-circuited insufficient_data analyst must not invoke LLM")
+
+        from app.rag.embedding import MockEmbeddingClient
+        from app.settings import get_settings
+
+        app.dependency_overrides[get_pipeline_override_allowed] = lambda: True
+        with monkeypatch.context() as mp:
+            mp.setenv("FUNDAMENTAL_AGENT_MODE", "enforced")
+            mp.setenv("TECHNICAL_AGENT_MODE", "enforced")
+            mp.setenv("CRITIC_MODE", "off")
+            mp.setattr("app.services.pipeline.build_configured_embedding_client", lambda: MockEmbeddingClient())
+            mp.setattr("app.services.fundamental_context.build_configured_embedding_client", lambda: MockEmbeddingClient())
+            mp.setattr(GeminiFundamentalModel, "generate", fail_if_model_called)
+            mp.setattr(GeminiTechnicalModel, "generate", fail_if_model_called)
+            self._configure_fake_synth(mp)
+            get_settings.cache_clear()
+            try:
+                response = db_client.post(
+                    "/analyze?pipeline=agentic&include_trace=true",
+                    json={"ticker": "THIN", "as_of_date": today.isoformat()},
+                )
+            finally:
+                get_settings.cache_clear()
+        get_settings.cache_clear()
+
+        assert response.status_code == 200
+        body = response.json()
+
+        fund_effect = body["fundamental_agent_effect"]
+        assert fund_effect is not None
+        assert fund_effect["assessment_status"] == "insufficient_data"
+        assert fund_effect["reason_codes"] == ["insufficient_evidence"]
+        assert "assessment_invalid" not in fund_effect["reason_codes"]
+
+        tech_effect = body["technical_agent_effect"]
+        assert tech_effect is not None
+        assert tech_effect["assessment_status"] == "insufficient_data"
+        assert "insufficient_coverage" in tech_effect["reason_codes"]
+        assert "assessment_invalid" not in tech_effect["reason_codes"]
+
+        fund_step = next(step for step in body["trace"]["steps"] if step["agent_name"] == "fundamental_analyst")
+        tech_step = next(step for step in body["trace"]["steps"] if step["agent_name"] == "technical_analyst")
+        assert fund_step["status"] == "degraded"
+        assert fund_step["output"]["reason"] == "insufficient_evidence"
+        assert tech_step["status"] == "degraded"
+        assert tech_step["output"]["reason"] == "insufficient_coverage"

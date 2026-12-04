@@ -348,6 +348,109 @@ def test_raw_output_is_truncated_to_four_thousand_characters():
     assert len(raw_output) > 4000
 
 
+def test_comma_thousands_and_realistic_rounding_pass_validation():
+    facts = [
+        TechnicalFact(
+            metric_id="swing_low_20:2026-09-08",
+            name="swing_low_20",
+            value=Decimal("1250.50"),
+            unit="price",
+            derivation="min(low) over 20 bars",
+        ),
+        TechnicalFact(
+            metric_id="dist_sma50_pct:2026-09-08",
+            name="dist_sma50_pct",
+            value=Decimal("0.0234"),
+            unit="pct",
+            derivation="(close - sma_50) / sma_50",
+        ),
+        TechnicalFact(
+            metric_id="rsi_14_5d_change:2026-09-08",
+            name="rsi_14_5d_change",
+            value=Decimal("1.2345"),
+            unit="rsi_points",
+            derivation="rsi_14_t - rsi_14_t-5",
+        ),
+    ]
+    request = _request().model_copy(update={"facts": facts})
+    payload = json.loads(_response_json(request))
+    payload["risk_flags"][0]["metric_ids"] = [
+        "swing_low_20:2026-09-08",
+        "dist_sma50_pct:2026-09-08",
+        "rsi_14_5d_change:2026-09-08",
+    ]
+    payload["risk_flags"][0]["claim"] = (
+        "Price is 2.3% above the 50-day SMA near swing_low_20 at 1,250.50 with 5d RSI change of 1.23."
+    )
+    analyst = TechnicalAnalyst(model_port=_FakeModel([json.dumps(payload)]), max_retries=0)
+
+    result = analyst.assess(request)
+
+    assert result.validation.accepted is True
+
+
+def test_unsigned_percentage_matches_negative_pct_only_with_downward_wording():
+    facts = [
+        TechnicalFact(
+            metric_id="dist_sma50_pct:2026-09-08",
+            name="dist_sma50_pct",
+            value=Decimal("-0.0523"),
+            unit="pct",
+            derivation="(close - sma_50) / sma_50",
+        ),
+    ]
+    neg_request = _request().model_copy(update={"facts": facts})
+
+    # Unsigned magnitude + downward wording -> accepted
+    payload_down = json.loads(_response_json(neg_request))
+    payload_down["risk_flags"][0]["metric_ids"] = ["dist_sma50_pct:2026-09-08"]
+    payload_down["risk_flags"][0]["claim"] = "Price is 5.23% below the 50-day SMA."
+    assert TechnicalAnalyst(model_port=_FakeModel([json.dumps(payload_down)]), max_retries=0).assess(
+        neg_request
+    ).validation.accepted is True
+
+    # Unsigned magnitude WITHOUT downward wording -> rejected
+    payload_up = json.loads(_response_json(neg_request))
+    payload_up["risk_flags"][0]["metric_ids"] = ["dist_sma50_pct:2026-09-08"]
+    payload_up["risk_flags"][0]["claim"] = "Price is 5.23% above the 50-day SMA."
+    res_up = TechnicalAnalyst(model_port=_FakeModel([json.dumps(payload_up)]), max_retries=0).assess(
+        neg_request
+    )
+    assert res_up.validation.accepted is False
+    assert res_up.validation.reason_codes == ["uncited_numeric_claim"]
+
+    # Wrong-sign negative claim against positive pct fact -> rejected
+    pos_request = _request()
+    payload_wrong_sign = json.loads(_response_json(pos_request))
+    payload_wrong_sign["risk_flags"][0]["metric_ids"] = ["dist_sma50_pct:2026-09-08"]
+    payload_wrong_sign["risk_flags"][0]["claim"] = "Price is -5.23% below the 50-day SMA."
+    res_wrong = TechnicalAnalyst(
+        model_port=_FakeModel([json.dumps(payload_wrong_sign)]), max_retries=0
+    ).assess(pos_request)
+    assert res_wrong.validation.accepted is False
+    assert res_wrong.validation.reason_codes == ["uncited_numeric_claim"]
+
+
+def test_failed_fallback_does_not_emit_misleading_missing_information():
+    request = _request()
+    res_err = TechnicalAnalyst(
+        model_port=_FakeModel([RetryableModelError("timeout")]), max_retries=0
+    ).assess(request)
+    assert res_err.response.status == "failed"
+    assert res_err.response.missing_information == []
+
+    res_json = TechnicalAnalyst(model_port=_FakeModel(["not json"]), max_retries=0).assess(request)
+    assert res_json.response.status == "failed"
+    assert res_json.response.missing_information == []
+
+    insufficient_req = _request(coverage_kwargs={"required_facts_missing": ["dist_sma50_pct"]})
+    res_insuff = TechnicalAnalyst(model_port=_AssertNeverCalledModel(), max_retries=0).assess(
+        insufficient_req
+    )
+    assert res_insuff.response.status == "insufficient_data"
+    assert res_insuff.response.missing_information == ["fact:dist_sma50_pct"]
+
+
 def _request(
     *,
     coverage_kwargs: dict | None = None,
@@ -443,3 +546,30 @@ def _response_json(request: TechnicalAnalysisRequest) -> str:
             "summary": "Momentum is weakening near a key support level.",
         }
     )
+
+
+def test_percent_claims_do_not_match_raw_fraction_tolerance():
+    request_5pct = _request()
+    payload_100x = json.loads(_response_json(request_5pct))
+    payload_100x["risk_flags"][0]["metric_ids"] = ["dist_sma50_pct:2026-09-08"]
+    payload_100x["risk_flags"][0]["claim"] = "Price is 0.05% above the 50-day SMA."
+    res_100x = TechnicalAnalyst(model_port=_FakeModel([json.dumps(payload_100x)]), max_retries=0).assess(request_5pct)
+    assert res_100x.validation.accepted is False
+    assert res_100x.validation.reason_codes == ["uncited_numeric_claim"]
+
+    small_fact = TechnicalFact(
+        metric_id="dist_sma50_pct:2026-09-08",
+        name="dist_sma50_pct",
+        value=Decimal("0.0050"),
+        unit="pct",
+        derivation="(close - sma_50) / sma_50",
+    )
+    request_small_pos = request_5pct.model_copy(update={"facts": [small_fact]})
+    payload_wrong_sign = json.loads(_response_json(request_small_pos))
+    payload_wrong_sign["risk_flags"][0]["metric_ids"] = ["dist_sma50_pct:2026-09-08"]
+    payload_wrong_sign["risk_flags"][0]["claim"] = "Price is -0.005% below the 50-day SMA."
+    res_wrong_sign = TechnicalAnalyst(
+        model_port=_FakeModel([json.dumps(payload_wrong_sign)]), max_retries=0
+    ).assess(request_small_pos)
+    assert res_wrong_sign.validation.accepted is False
+    assert res_wrong_sign.validation.reason_codes == ["uncited_numeric_claim"]

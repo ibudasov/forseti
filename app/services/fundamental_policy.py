@@ -42,7 +42,8 @@ def apply_fundamental_policy(
     applied_adjustment = 0
 
     if not accepted:
-        reason_codes.append("assessment_invalid")
+        if not _is_clean_insufficient_data(assessment_result.response.status, reason_codes):
+            reason_codes.append("assessment_invalid")
     elif _has_duplicate_citations(assessment_result.response):
         accepted = False
         reason_codes.extend(["duplicate_evidence_detected", "assessment_invalid"])
@@ -141,6 +142,10 @@ def _counterfactual_decision(
 
 def _clamp_score(score: int, maximum_score: int) -> int:
     return max(0, min(maximum_score, score))
+
+
+def _is_clean_insufficient_data(assessment_status: str, reason_codes: list[str]) -> bool:
+    return assessment_status == "insufficient_data" and set(reason_codes) <= {"insufficient_evidence"}
 
 
 _LABEL_SEPARATOR_RE = re.compile(r"[_/\-]+")

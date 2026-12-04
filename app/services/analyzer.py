@@ -17,7 +17,10 @@ from app.db.repository import (
     get_security,
     save_recommendation,
 )
-from app.services.checklist import evaluate_checklist
+from app.services.checklist import (
+    collect_checklist_missing_data,
+    evaluate_checklist_with_diagnostics,
+)
 from app.services.risk import RiskConfig, calculate_risk_levels, RiskDowngrade
 from app.services.time_stop import calculate_time_stop_at
 from app.services.vetoes import check_vetoes
@@ -177,14 +180,15 @@ def analyze(
                 gates["gate_reasons"],
                 gate_warnings,
                 gates.get("rule_id"),
+                extra_missing_data=gates.get("extra_missing_data", ()),
             ),
         )
 
     # Get all required data for evaluation
     latest_bar = bars[-1] if bars else None
-    technical_feature = get_latest_technical_feature(symbol, engine=engine)
-    fundamental = get_latest_fundamental(symbol, engine=engine)
-    vix_row = get_latest_macro_daily(engine=engine)
+    technical_feature = get_latest_technical_feature(symbol, engine=engine, as_of_date=today)
+    fundamental = get_latest_fundamental(symbol, engine=engine, as_of_date=today)
+    vix_row = get_latest_macro_daily(engine=engine, as_of_date=today)
     next_earnings = get_next_earnings_event(symbol, on_or_after=today, engine=engine)
 
     vix_close = Decimal(str(vix_row.vix)) if vix_row and vix_row.vix is not None else None
@@ -200,26 +204,15 @@ def analyze(
     )
 
     if veto:
-        # Veto triggers downgrade or stop
-        if veto.rule_id == "earnings_too_close":
-            decision = "watchlist"
-        else:
-            decision = "no_trade"
-        confidence = _calculate_confidence(0, gate_warnings)
-        return AnalyzeResponse(
-            ticker=symbol,
-            decision=decision,
-            entry_range=None,
-            stop_loss=None,
-            take_profit=None,
-            risk_reward=None,
-            position_size_eur=None,
-            confidence=float(confidence),
-            reasons=[f"{veto.rule_id}: {veto.detail}"],
-            warnings=gate_warnings,
-            engine_version=ENGINE_VERSION,
-            trace_id="",
-            diagnosis=from_veto(veto),
+        return _veto_response(
+            symbol=symbol,
+            veto=veto,
+            latest_bar=latest_bar,
+            technical_feature=technical_feature,
+            fundamental=fundamental,
+            vix_close=vix_close,
+            gate_warnings=gate_warnings,
+            gate_extra_missing=gates.get("extra_missing_data", ()),
         )
 
     return _evaluate_trade(
@@ -231,6 +224,50 @@ def analyze(
         vix_close=vix_close,
         gate_warnings=gate_warnings,
         recommendation_date=today,
+        gate_extra_missing=gates.get("extra_missing_data", ()),
+    )
+
+
+def _veto_response(
+    *,
+    symbol: str,
+    veto,
+    latest_bar,
+    technical_feature,
+    fundamental,
+    vix_close,
+    gate_warnings: list[str],
+    gate_extra_missing: list[str] | tuple[str, ...],
+) -> "AnalyzeResponse":
+    from app.schemas.analyze import AnalyzeResponse
+
+    decision = "watchlist" if veto.rule_id == "earnings_too_close" else "no_trade"
+    confidence = _calculate_confidence(0, gate_warnings)
+    checklist_missing = collect_checklist_missing_data(
+        latest_bar=latest_bar,
+        fundamental=fundamental,
+        technical_feature=technical_feature,
+        vix_close=vix_close,
+    )
+    extra_missing = [*gate_extra_missing, *checklist_missing]
+    return AnalyzeResponse(
+        ticker=symbol,
+        decision=decision,
+        entry_range=None,
+        stop_loss=None,
+        take_profit=None,
+        risk_reward=None,
+        position_size_eur=None,
+        confidence=float(confidence),
+        reasons=[f"{veto.rule_id}: {veto.detail}"],
+        warnings=gate_warnings,
+        engine_version=ENGINE_VERSION,
+        trace_id="",
+        diagnosis=from_veto(
+            veto,
+            warnings=gate_warnings,
+            extra_missing_data=extra_missing,
+        ),
     )
 
 
@@ -243,21 +280,35 @@ def _evaluate_trade(
     vix_close,
     gate_warnings,
     recommendation_date,
+    gate_extra_missing=(),
 ):
     from app.schemas.analyze import AnalyzeResponse
 
     # Step 2: Checklist scoring
-    score, checklist_results = evaluate_checklist(
+    score, checklist_results, checklist_missing = evaluate_checklist_with_diagnostics(
         latest_bar=latest_bar,
         fundamental=fundamental,
         technical_feature=technical_feature,
         vix_close=vix_close,
     )
+    extra_missing = [*gate_extra_missing, *checklist_missing]
 
     decision = _decision_for_score(score, gate_warnings)
     decision, risk_levels, risk_downgrade = _risk_decision(decision, latest_bar, bars)
-    diagnosis = from_risk_downgrade(risk_downgrade) if risk_downgrade else from_checklist(
-        score, checklist_results, gate_warnings
+    diagnosis = (
+        from_risk_downgrade(
+            risk_downgrade,
+            warnings=gate_warnings,
+            checklist_score=score,
+            extra_missing_data=extra_missing,
+        )
+        if risk_downgrade
+        else from_checklist(
+            score,
+            checklist_results,
+            gate_warnings,
+            extra_missing_data=extra_missing,
+        )
     )
 
     # Build reasons
@@ -332,6 +383,21 @@ def _risk_decision(decision, latest_bar, bars):
     return decision, result, None
 
 
+def _check_earnings_gate(
+    symbol: str,
+    today: date,
+    engine,
+    warnings: list[str],
+    extra_missing_data: list[str],
+) -> None:
+    next_earnings = get_next_earnings_event(symbol, on_or_after=today, engine=engine)
+    if next_earnings is not None:
+        return
+    warnings.append("no_earnings_data")
+    if get_next_earnings_event(symbol, on_or_after=date.min, engine=engine) is not None:
+        extra_missing_data.append("no_upcoming_earnings")
+
+
 def _evaluate_data_gate(
     symbol: str,
     security,
@@ -340,10 +406,11 @@ def _evaluate_data_gate(
 ) -> dict:
     """
     Step 0: Data gate.
-    Returns dict with initial_decision, warnings, bars, and gate_reasons.
+    Returns dict with initial_decision, warnings, bars, gate_reasons, and extra_missing_data.
     """
-    warnings = []
-    gate_reasons = []
+    warnings: list[str] = []
+    gate_reasons: list[str] = []
+    extra_missing_data: list[str] = []
 
     if not security.is_active:
         warnings.append("security_inactive")
@@ -353,10 +420,11 @@ def _evaluate_data_gate(
             "bars": [],
             "gate_reasons": ["security_inactive: security is inactive"],
             "rule_id": "security_inactive",
+            "extra_missing_data": extra_missing_data,
         }
 
     # Get latest bars
-    bars = list(reversed(get_latest_bars(symbol, 250, engine=engine)))
+    bars = list(reversed(get_latest_bars(symbol, 250, engine=engine, as_of_date=today)))
     if not bars:
         warnings.append("no_price_data")
         return {
@@ -365,6 +433,7 @@ def _evaluate_data_gate(
             "bars": [],
             "gate_reasons": ["no_price_data: no price data available"],
             "rule_id": "no_price_data",
+            "extra_missing_data": extra_missing_data,
         }
 
     # Check for insufficient bars for SMA_LONG
@@ -376,6 +445,7 @@ def _evaluate_data_gate(
             "bars": bars,
             "gate_reasons": ["insufficient_price_data: fewer than 200 price bars available"],
             "rule_id": "insufficient_price_data",
+            "extra_missing_data": extra_missing_data,
         }
 
     latest_bar = bars[-1]
@@ -385,19 +455,17 @@ def _evaluate_data_gate(
         warnings.append("stale_price_data")
 
     # Check for technical features
-    technical_feature = get_latest_technical_feature(symbol, engine=engine)
+    technical_feature = get_latest_technical_feature(symbol, engine=engine, as_of_date=today)
     if technical_feature is None:
         warnings.append("no_technical_features")
 
     # Check for fundamentals
-    fundamental = get_latest_fundamental(symbol, engine=engine)
+    fundamental = get_latest_fundamental(symbol, engine=engine, as_of_date=today)
     if fundamental is None:
         warnings.append("no_fundamentals")
 
     # Check for earnings data
-    next_earnings = get_next_earnings_event(symbol, on_or_after=date.min, engine=engine)
-    if next_earnings is None:
-        warnings.append("no_earnings_data")
+    _check_earnings_gate(symbol, today, engine, warnings, extra_missing_data)
 
     return {
         "initial_decision": "trade",  # will be refined further
@@ -405,6 +473,7 @@ def _evaluate_data_gate(
         "bars": bars,
         "gate_reasons": gate_reasons,
         "rule_id": None,
+        "extra_missing_data": extra_missing_data,
     }
 
 

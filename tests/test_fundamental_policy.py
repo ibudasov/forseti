@@ -124,6 +124,63 @@ def test_invalid_assessment_is_neutral():
     assert effect.reason_codes == ["unknown_chunk_citation", "assessment_invalid"]
 
 
+def test_clean_insufficient_evidence_omits_assessment_invalid_while_violations_keep_it():
+    response = _response(decision="watchlist", checklist_score=7, warnings=[])
+    request = _request()
+    insufficient_resp = FundamentalAssessmentResponse(
+        run_id=request.run_id,
+        context_hash=request.context_hash,
+        status="insufficient_data",
+        overall_signal="neutral",
+        proposed_score_adjustment=0,
+        findings=[],
+        contradictions=[],
+        material_red_flags=[],
+        evidence_coverage=0.0,
+        missing_information=["evidence:growth_sustainability"],
+        summary="Insufficient fundamental evidence.",
+    )
+    clean_result = FundamentalAssessmentResult(
+        response=insufficient_resp,
+        validation=FundamentalAssessmentValidation(accepted=False, reason_codes=["insufficient_evidence"]),
+        raw_output="",
+        latency_ms=0.0,
+        token_usage={},
+        model_name="fake",
+        prompt_version="v1",
+    )
+
+    effect = apply_fundamental_policy(
+        mode="enforced",
+        deterministic_response=response,
+        request=request,
+        assessment_result=clean_result,
+    )
+    assert effect.accepted is False
+    assert effect.applied_adjustment == 0
+    assert effect.reason_codes == ["insufficient_evidence"]
+    assert "assessment_invalid" not in effect.reason_codes
+
+    violated_result = FundamentalAssessmentResult(
+        response=insufficient_resp,
+        validation=FundamentalAssessmentValidation(
+            accepted=False, reason_codes=["insufficient_evidence", "unknown_chunk_citation"]
+        ),
+        raw_output="",
+        latency_ms=0.0,
+        token_usage={},
+        model_name="fake",
+        prompt_version="v1",
+    )
+    violated_effect = apply_fundamental_policy(
+        mode="enforced",
+        deterministic_response=response,
+        request=request,
+        assessment_result=violated_result,
+    )
+    assert "assessment_invalid" in violated_effect.reason_codes
+
+
 def test_duplicate_citations_reject_the_adjustment():
     response = _response(decision="watchlist", checklist_score=7, warnings=[])
     request = _request()

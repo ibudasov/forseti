@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any, Iterable
@@ -24,21 +25,29 @@ _HTML_BREAK_RE = re.compile(r"</?(?:div|p|br|tr|li|table|h\d|section|article)[^>
 _TAG_RE = re.compile(r"<[^>]+>")
 _WORD_RE = re.compile(r"[A-Za-z]{2,}")
 _ITEM_202_RE = re.compile(r"\bitem\s+2\.?02\b", re.IGNORECASE)
-_EXHIBIT_99_1_TEXT_RE = re.compile(r"exhibit\s+99\.1\b", re.IGNORECASE)
-_INDEX_DOC_RE = re.compile(r"(?:-index(?:-headers)?\.html?$|^r\d+\.htm$)", re.IGNORECASE)
+_EXHIBIT_99_1_TEXT_RE = re.compile(r"(?:exhibit|ex[._-]?)\s*99\.?1\b|\b99\.1\b", re.IGNORECASE)
+_INDEX_DOC_RE = re.compile(
+    r"(?:-index(?:-headers)?\.html?$|^r\d+\.htm$|^filingsummary\.xml$|^index.*\.htm$)",
+    re.IGNORECASE,
+)
 _FULL_SUBMISSION_TXT_RE = re.compile(r"^\d{10}-\d{2}-\d{6}\.txt$")
 _EXHIBIT_99_1_NAME_RE = re.compile(
-    r"(?:ex(?:h|hibit)?[-_.]?99[-_.]?1|(?<![0-9])99[-_.]?1(?![0-9]))",
+    r"(?:ex(?:h|hibit)?[-_.]?99[-_.]?1(?![0-9])|(?<![0-9])99[-_.]?1(?![0-9]))",
     re.IGNORECASE,
 )
 _PRESS_RELEASE_NAME_RE = re.compile(
     r"(?:press[-_.]?release|earnings[-_.]?release|ex(?:h|hibit)?[-_.]?99\b)",
     re.IGNORECASE,
 )
+_ITEM_CODE_RE = re.compile(r"^(\d+(?:\.\d+)?[A-Za-z]?)\b")
+_ANCHOR_HREF_RE = re.compile(r"""<a\b[^>]*href=["']([^"']+)["'][^>]*>(.*?)</a>""", re.IGNORECASE | re.DOTALL)
 _SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503})
 _MIN_SECTION_CHARS = 40
 _MIN_SECTION_WORDS = 5
 _MAX_FILINGS_SCAN = 10
+_MAX_EARNINGS_FILINGS_TO_SCAN = 15
+
 _SECTION_PATTERNS: dict[SourceType, dict[str, tuple[re.Pattern[str], ...]]] = {
     SourceType.filing_business: {
         "10-K": (
@@ -58,8 +67,14 @@ _SECTION_PATTERNS: dict[SourceType, dict[str, tuple[re.Pattern[str], ...]]] = {
         ),
         "10-Q": (
             re.compile(
+                r"(?:^|\n)\s*part\s+(?:ii|2)\b(?:(?!(?:^|\n)\s*part\s+(?:i|1)\b).)*?"
+                r"(?:^|\n)\s*item\s+1a\b[^a-z0-9]{0,200}risk\s+factors\b(.*?)"
+                r"(?=\n\s*(?:item\s+[23456]\b|part\s+ii\b|signatures?\b)|\Z)",
+                re.IGNORECASE | re.DOTALL,
+            ),
+            re.compile(
                 r"item\s+1a\b[^a-z0-9]{0,200}risk\s+factors\b(.*?)"
-                r"(?=\n\s*(?:item\s+[23456]\b|part\s+ii\b|signatures\b)|\Z)",
+                r"(?=\n\s*(?:item\s+[23456]\b|part\s+ii\b|signatures?\b)|\Z)",
                 re.IGNORECASE | re.DOTALL,
             ),
         ),
@@ -67,16 +82,16 @@ _SECTION_PATTERNS: dict[SourceType, dict[str, tuple[re.Pattern[str], ...]]] = {
     SourceType.filing_mda: {
         "10-K": (
             re.compile(
-                r"item\s+7\b[^a-z0-9]{0,200}management.?s\s+discussion\s+and\s+analysis"
-                r"(?:\s+of\s+financial\s+condition\s+and\s+results\s+of\s+operations)?"
+                r"item\s+7\b[^a-z0-9]{0,200}management.?s\s+discussion\s*(?:and|&)\s*analysis"
+                r"(?:\s+of\s+financial\s+condition\s*(?:and|&)\s*results\s+of\s+operations)?"
                 r"(.*?)(?=\n\s*(?:item\s+7a\b|item\s+8\b))",
                 re.IGNORECASE | re.DOTALL,
             ),
         ),
         "10-Q": (
             re.compile(
-                r"item\s+2\b[^a-z0-9]{0,200}management.?s\s+discussion\s+and\s+analysis"
-                r"(?:\s+of\s+financial\s+condition\s+and\s+results\s+of\s+operations)?"
+                r"item\s+2\b[^a-z0-9]{0,200}management.?s\s+discussion\s*(?:and|&)\s*analysis"
+                r"(?:\s+of\s+financial\s+condition\s*(?:and|&)\s*results\s+of\s+operations)?"
                 r"(.*?)(?=\n\s*(?:item\s+3\b|item\s+4\b))",
                 re.IGNORECASE | re.DOTALL,
             ),
@@ -85,12 +100,12 @@ _SECTION_PATTERNS: dict[SourceType, dict[str, tuple[re.Pattern[str], ...]]] = {
     SourceType.earnings_release: {
         "8-K": (
             re.compile(
-                r"item\s+2\.?02\b[^a-z0-9]{0,40}results\s+of\s+operations\s+and\s+financial\s+condition"
+                r"item\s+2\.?02\b[^a-z0-9]{0,40}results\s+of\s+operations\s*(?:and|&)\s*financial\s+condition"
                 r"(.*?)(?=item\s+\d|\Z)",
                 re.IGNORECASE | re.DOTALL,
             ),
             re.compile(
-                r"results\s+of\s+operations\s+and\s+financial\s+condition(.*?)(?=item\s+\d|\Z)",
+                r"results\s+of\s+operations\s*(?:and|&)\s*financial\s+condition(.*?)(?=item\s+\d|\Z)",
                 re.IGNORECASE | re.DOTALL,
             ),
         ),
@@ -121,8 +136,14 @@ _SINGLE_LINE_PATTERNS: dict[SourceType, dict[str, tuple[re.Pattern[str], ...]]] 
         ),
         "10-Q": (
             re.compile(
+                r"part\s+(?:ii|2)\b(?:(?!\bpart\s+(?:i|1)\b).)*?"
                 r"item\s+1a\b[^a-z0-9]{0,200}risk\s+factors\b(.*?)"
-                r"(?=item\s+[23456]\b|part\s+ii\b|signatures\b|\Z)",
+                r"(?=item\s+[23456]\b|part\s+ii\b|signatures?\b|\Z)",
+                re.IGNORECASE | re.DOTALL,
+            ),
+            re.compile(
+                r"item\s+1a\b[^a-z0-9]{0,200}risk\s+factors\b(.*?)"
+                r"(?=item\s+[23456]\b|part\s+ii\b|signatures?\b|\Z)",
                 re.IGNORECASE | re.DOTALL,
             ),
         ),
@@ -130,16 +151,16 @@ _SINGLE_LINE_PATTERNS: dict[SourceType, dict[str, tuple[re.Pattern[str], ...]]] 
     SourceType.filing_mda: {
         "10-K": (
             re.compile(
-                r"item\s+7\b[^a-z0-9]{0,200}management.?s\s+discussion\s+and\s+analysis"
-                r"(?:\s+of\s+financial\s+condition\s+and\s+results\s+of\s+operations)?"
+                r"item\s+7\b[^a-z0-9]{0,200}management.?s\s+discussion\s*(?:and|&)\s*analysis"
+                r"(?:\s+of\s+financial\s+condition\s*(?:and|&)\s*results\s+of\s+operations)?"
                 r"(.*?)(?=item\s+7a\b|item\s+8\b)",
                 re.IGNORECASE | re.DOTALL,
             ),
         ),
         "10-Q": (
             re.compile(
-                r"item\s+2\b[^a-z0-9]{0,200}management.?s\s+discussion\s+and\s+analysis"
-                r"(?:\s+of\s+financial\s+condition\s+and\s+results\s+of\s+operations)?"
+                r"item\s+2\b[^a-z0-9]{0,200}management.?s\s+discussion\s*(?:and|&)\s*analysis"
+                r"(?:\s+of\s+financial\s+condition\s*(?:and|&)\s*results\s+of\s+operations)?"
                 r"(.*?)(?=item\s+3\b|item\s+4\b)",
                 re.IGNORECASE | re.DOTALL,
             ),
@@ -215,15 +236,25 @@ def _parse_filing_datetime(value: str | None) -> datetime | None:
     return parsed
 
 
-def _parse_filing_items(raw_items: Any) -> tuple[str, ...]:
+def _parse_items(raw_items: Any) -> tuple[str, ...]:
+    if not raw_items:
+        return ()
+    tokens: list[str] = []
     if isinstance(raw_items, str):
-        return tuple(part.strip() for part in raw_items.split(",") if part.strip())
-    if isinstance(raw_items, (list, tuple)):
-        parts: list[str] = []
-        for item in raw_items:
-            parts.extend(part.strip() for part in str(item).split(",") if part.strip())
-        return tuple(parts)
-    return ()
+        tokens.extend(raw_items.split(","))
+    elif isinstance(raw_items, (list, tuple)):
+        for entry in raw_items:
+            tokens.extend(str(entry).split(","))
+    normalized: list[str] = []
+    for token in tokens:
+        cleaned = re.sub(r"^item\s+", "", token.strip(), flags=re.IGNORECASE)
+        if not cleaned:
+            continue
+        code_match = _ITEM_CODE_RE.match(cleaned)
+        item_code = code_match.group(1) if code_match else cleaned.rstrip(".,;: ")
+        if item_code:
+            normalized.append(item_code)
+    return tuple(normalized)
 
 
 def _patterns_for_section(
@@ -248,6 +279,8 @@ def _match_section_candidates(
             body = re.sub(r"\s{2,}", " ", match.group(1)).strip()
             if _is_substantive_section_body(body):
                 candidates.append(body)
+        if candidates:
+            break
     return candidates
 
 
@@ -277,41 +310,71 @@ def _is_safe_document_path(document: str) -> bool:
     return all(bool(_SAFE_FILENAME_RE.fullmatch(segment)) for segment in document.split("/"))
 
 
-def _score_exhibit_name(name: str, primary_document: str) -> tuple[int, int] | None:
+def _is_valid_exhibit_filename(name: str, primary_document: str) -> bool:
     if not _is_safe_exhibit_filename(name):
-        return None
+        return False
     lower = name.lower()
     if lower == primary_document.lower():
-        return None
+        return False
     if not lower.endswith((".htm", ".html", ".txt")):
+        return False
+    return not (_INDEX_DOC_RE.search(lower) or _FULL_SUBMISSION_TXT_RE.match(lower))
+
+
+def _exhibit_href_names(filing_html: str) -> set[str]:
+    if not filing_html:
+        return set()
+    names: set[str] = set()
+    for href, label in _ANCHOR_HREF_RE.findall(filing_html):
+        clean_href = href.split("#", 1)[0].split("?", 1)[0].rsplit("/", 1)[-1].strip()
+        if not clean_href:
+            continue
+        if _EXHIBIT_99_1_TEXT_RE.search(label) or _EXHIBIT_99_1_NAME_RE.search(clean_href):
+            names.add(clean_href.lower())
+    return names
+
+
+def _score_exhibit_entry(
+    entry: dict[str, Any],
+    primary_document: str,
+    href_names: set[str],
+) -> tuple[tuple[int, int], str] | None:
+    name = entry.get("name")
+    if not isinstance(name, str) or not _is_valid_exhibit_filename(name, primary_document):
         return None
-    if _INDEX_DOC_RE.search(lower) or _FULL_SUBMISSION_TXT_RE.match(lower):
-        return None
+    lower = name.lower()
     ext_rank = 0 if lower.endswith((".htm", ".html")) else 1
     if _EXHIBIT_99_1_NAME_RE.search(lower):
-        return (0, ext_rank)
+        return ((0, ext_rank), name)
+    metadata_blob = " ".join(str(entry.get(key, "")) for key in ("type", "description"))
+    if _EXHIBIT_99_1_NAME_RE.search(metadata_blob):
+        return ((1, ext_rank), name)
+    if lower in href_names:
+        return ((2, ext_rank), name)
     if _PRESS_RELEASE_NAME_RE.search(lower):
-        return (1, ext_rank)
+        return ((3, ext_rank), name)
     return None
 
 
-def _select_exhibit_candidates(index_payload: dict[str, Any], primary_document: str) -> list[str]:
+def _select_exhibit_candidates(
+    index_payload: dict[str, Any],
+    primary_document: str,
+    filing_html: str = "",
+) -> list[str]:
     directory = index_payload.get("directory")
     if not isinstance(directory, dict):
         return []
     entries = directory.get("item")
     if not isinstance(entries, list):
         return []
+    href_names = _exhibit_href_names(filing_html)
     scored: list[tuple[tuple[int, int], str]] = []
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        name = entry.get("name")
-        if not isinstance(name, str):
-            continue
-        score = _score_exhibit_name(name, primary_document)
-        if score is not None:
-            scored.append((score, name))
+        scored_entry = _score_exhibit_entry(entry, primary_document, href_names)
+        if scored_entry is not None:
+            scored.append(scored_entry)
     scored.sort(key=lambda pair: pair[0])
     return [name for _, name in scored]
 
@@ -325,8 +388,19 @@ def _prioritize_item_202_filings(filings: list[FilingMetadata]) -> list[FilingMe
 class SECEdgarIngestor:
     """Fetch the latest filing sections needed by the fundamental evidence pack."""
 
-    def __init__(self, user_agent: str) -> None:
+    def __init__(
+        self,
+        user_agent: str,
+        *,
+        request_delay_seconds: float = 0.15,
+        max_retries: int = 3,
+        backoff_seconds: float = 1.0,
+    ) -> None:
         self._user_agent = user_agent
+        self._request_delay_seconds = request_delay_seconds
+        self._max_retries = max_retries
+        self._backoff_seconds = backoff_seconds
+        self._last_request_at: float | None = None
         self._session = requests.Session()
         self._session.headers["User-Agent"] = user_agent
 
@@ -379,26 +453,63 @@ class SECEdgarIngestor:
         coverage = self._build_coverage(normalized_ticker, extracted_sections)
         return IngestionResult(documents=documents, coverage=coverage)
 
+    def _throttle(self) -> None:
+        if self._request_delay_seconds <= 0 or self._last_request_at is None:
+            return
+        remaining = self._request_delay_seconds - (time.monotonic() - self._last_request_at)
+        if remaining > 0:
+            time.sleep(remaining)
+
+    def _retry_delay(self, response: requests.Response | None, attempt: int) -> float:
+        if response is not None:
+            headers = getattr(response, "headers", None) or {}
+            retry_after = headers.get("Retry-After")
+            if retry_after is not None:
+                try:
+                    return max(0.0, float(retry_after))
+                except ValueError:
+                    pass
+        return self._backoff_seconds * float(2**attempt)
+
+    def _get_with_retry(self, url: str, *, timeout: int) -> requests.Response:
+        for attempt in range(self._max_retries + 1):
+            self._throttle()
+            try:
+                response = self._session.get(url, timeout=timeout)
+            except (requests.Timeout, requests.ConnectionError):
+                self._last_request_at = time.monotonic()
+                if attempt >= self._max_retries:
+                    raise
+                time.sleep(self._retry_delay(None, attempt))
+                continue
+
+            self._last_request_at = time.monotonic()
+            status_code = getattr(response, "status_code", None)
+            if status_code in _RETRYABLE_STATUS_CODES and attempt < self._max_retries:
+                time.sleep(self._retry_delay(response, attempt))
+                continue
+            response.raise_for_status()
+            return response
+        raise RuntimeError(f"EDGAR request failed after retries: {url}")
+
     def _resolve_company(self, ticker: str) -> CompanyInfo:
-        response = self._session.get(EDGAR_TICKERS_URL, timeout=10)
-        response.raise_for_status()
+        response = self._get_with_retry(EDGAR_TICKERS_URL, timeout=10)
         for entry in response.json().values():
             if entry.get("ticker", "").upper() == ticker:
                 return CompanyInfo(cik=int(entry["cik_str"]), name=entry.get("title", ticker))
         raise ValueError(f"CIK not found for ticker {ticker}")
 
     def _load_recent_filings(self, cik: int) -> dict[str, Any]:
-        response = self._session.get(EDGAR_SUBMISSIONS_URL.format(cik=cik), timeout=10)
-        response.raise_for_status()
+        response = self._get_with_retry(EDGAR_SUBMISSIONS_URL.format(cik=cik), timeout=10)
         return response.json().get("filings", {}).get("recent", {})
 
     def _iter_filings(
         self,
         filings: dict[str, Any],
         forms: tuple[str, ...],
-        limit: int = _MAX_FILINGS_SCAN,
+        limit: int | None = _MAX_FILINGS_SCAN,
     ) -> list[FilingMetadata]:
-        if limit <= 0:
+        if limit is not None and limit <= 0:
             return []
         all_forms = filings.get("form") or []
         accessions = filings.get("accessionNumber") or []
@@ -424,12 +535,15 @@ class SECEdgarIngestor:
                     primary_document=document or "index.htm",
                     filing_date=parsed_filing_date,
                     report_date=_parse_date(report_date),
-                    items=_parse_filing_items(raw_items),
+                    items=_parse_items(raw_items),
                 )
             )
-            if len(results) >= limit:
+            if limit is not None and len(results) >= limit:
                 break
         return results
+
+    def _matching_filings(self, filings: dict[str, Any], forms: tuple[str, ...]) -> list[FilingMetadata]:
+        return self._iter_filings(filings, forms, limit=None)
 
     def _latest_filing(self, filings: dict[str, Any], forms: tuple[str, ...]) -> FilingMetadata | None:
         matches = self._iter_filings(filings, forms, limit=1)
@@ -446,9 +560,12 @@ class SECEdgarIngestor:
         section_types: tuple[SourceType, ...],
         prioritize_item_202: bool = False,
     ) -> list[SectionExtraction]:
-        candidates = self._iter_filings(filings, forms, limit=_MAX_FILINGS_SCAN)
         if prioritize_item_202:
-            candidates = _prioritize_item_202_filings(candidates)
+            candidates = _prioritize_item_202_filings(
+                self._iter_filings(filings, forms, limit=None)
+            )[:_MAX_EARNINGS_FILINGS_TO_SCAN]
+        else:
+            candidates = self._iter_filings(filings, forms, limit=_MAX_FILINGS_SCAN)
         if not candidates:
             return self._missing_sections(section_types)
 
@@ -598,6 +715,7 @@ class SECEdgarIngestor:
                 company_name=company_name,
                 cik=cik,
                 filing=filing,
+                filing_html=raw_payload,
             )
             if exhibit_extraction is not None:
                 return exhibit_extraction
@@ -620,12 +738,13 @@ class SECEdgarIngestor:
         company_name: str,
         cik: int,
         filing: FilingMetadata,
+        filing_html: str = "",
     ) -> SectionExtraction | None:
         accession = filing.accession_number.replace("-", "")
         index_payload = self._fetch_accession_index(cik, accession)
         if index_payload is None:
             return None
-        for exhibit_doc in _select_exhibit_candidates(index_payload, filing.primary_document):
+        for exhibit_doc in _select_exhibit_candidates(index_payload, filing.primary_document, filing_html=filing_html):
             exhibit_html = self._fetch_exhibit_html(cik, accession, exhibit_doc)
             if not exhibit_html:
                 continue
@@ -656,8 +775,7 @@ class SECEdgarIngestor:
             return None
         url = EDGAR_INDEX_JSON_URL.format(cik=int(cik), accession=accession)
         try:
-            response = self._session.get(url, timeout=15)
-            response.raise_for_status()
+            response = self._get_with_retry(url, timeout=15)
             payload = response.json()
         except Exception as exc:
             logger.debug("EDGAR index.json fetch failed for %s: %s", accession, exc)
@@ -670,8 +788,7 @@ class SECEdgarIngestor:
             return None
         url = EDGAR_FILING_URL.format(cik=int(cik), accession=accession, document=document)
         try:
-            response = self._session.get(url, timeout=30)
-            response.raise_for_status()
+            response = self._get_with_retry(url, timeout=30)
             text = response.text
         except Exception as exc:
             logger.debug("EDGAR exhibit fetch failed for %s/%s: %s", accession, document, exc)
@@ -683,8 +800,7 @@ class SECEdgarIngestor:
         if filing_url is None:
             logger.debug("Refusing unsafe EDGAR filing URL: %r/%r", filing.accession_number, filing.primary_document)
             return None
-        response = self._session.get(filing_url, timeout=30)
-        response.raise_for_status()
+        response = self._get_with_retry(filing_url, timeout=30)
         return response.text
 
     def _extract_section(

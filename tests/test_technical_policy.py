@@ -42,6 +42,67 @@ def test_assessment_invalid_reason_code_zeroes_adjustment():
     assert effect.reason_codes == ["provider_error:timeout", "assessment_invalid"]
 
 
+def test_clean_insufficient_coverage_omits_assessment_invalid_while_violations_keep_it():
+    response = _response(decision="watchlist", confidence=0.5, checklist_score=7)
+    request = _request()
+    insufficient_response = TechnicalAssessmentResponse(
+        run_id=request.run_id,
+        context_hash=request.context_hash,
+        status="insufficient_data",
+        overall_signal="neutral",
+        trend_state="unknown",
+        momentum_state="unknown",
+        proposed_score_adjustment=0,
+        findings=[],
+        contradictions=[],
+        risk_flags=[],
+        missing_information=["fact:dist_sma50_pct"],
+        summary="Insufficient technical coverage.",
+    )
+    clean_insufficient = TechnicalAssessmentResult(
+        response=insufficient_response,
+        validation=TechnicalAssessmentValidation(accepted=False, reason_codes=["insufficient_coverage"]),
+        raw_output="",
+        latency_ms=0.0,
+        token_usage={},
+        model_name="fake",
+        prompt_version="v1",
+    )
+
+    effect = apply_technical_policy(
+        mode="enforced",
+        deterministic_response=response,
+        post_fundamental_response=response,
+        request=request,
+        assessment_result=clean_insufficient,
+    )
+
+    assert effect.accepted is False
+    assert effect.applied_adjustment == 0
+    assert effect.reason_codes == ["insufficient_coverage"]
+    assert "assessment_invalid" not in effect.reason_codes
+
+    violated_insufficient = TechnicalAssessmentResult(
+        response=insufficient_response,
+        validation=TechnicalAssessmentValidation(
+            accepted=False, reason_codes=["insufficient_coverage", "unknown_metric_citation"]
+        ),
+        raw_output="",
+        latency_ms=0.0,
+        token_usage={},
+        model_name="fake",
+        prompt_version="v1",
+    )
+    violated_effect = apply_technical_policy(
+        mode="enforced",
+        deterministic_response=response,
+        post_fundamental_response=response,
+        request=request,
+        assessment_result=violated_insufficient,
+    )
+    assert "assessment_invalid" in violated_effect.reason_codes
+
+
 def test_assessment_neutral_reason_code():
     response = _response(decision="watchlist", confidence=0.5, checklist_score=7)
     request = _request()

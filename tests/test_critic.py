@@ -110,7 +110,7 @@ def test_critic_prompt_echoes_request_ids_and_describes_cross_field_rules():
 
 def test_unparsable_output_falls_back_to_neutral_failure():
     request = _request()
-    critic = Critic(model_port=_FakeModel(["not json"]), max_retries=1)
+    critic = Critic(model_port=_FakeModel(["not json", "not json"]), max_retries=1)
 
     result = critic.review(request)
 
@@ -119,6 +119,42 @@ def test_unparsable_output_falls_back_to_neutral_failure():
     assert result.response.status == "failed"
     assert result.response.verdict == "accept"
     assert result.response.objections == []
+
+
+def test_critic_retries_on_json_validation_and_rejected_output_then_succeeds():
+    request = _request()
+
+    # 1. JSONDecodeError -> succeeds on retry
+    model_json = _FakeModel(["not json", _response_json(request)])
+    res_json = Critic(model_port=model_json, max_retries=1).review(request)
+    assert res_json.validation.accepted is True
+    assert len(model_json.prompts) == 2
+
+    # 2. ValidationError -> succeeds on retry
+    bad_schema_payload = _response_payload(request)
+    bad_schema_payload["verdict"] = "approve"
+    model_schema = _FakeModel([json.dumps(bad_schema_payload), _response_json(request)])
+    res_schema = Critic(model_port=model_schema, max_retries=1).review(request)
+    assert res_schema.validation.accepted is True
+    assert len(model_schema.prompts) == 2
+
+    # 3. Rejected validate_critique -> retries and succeeds
+    bad_citation_payload = _response_payload(request)
+    bad_citation_payload["objections"][0]["metric_ids"] = ["unknown-metric"]
+    model_rejected = _FakeModel([json.dumps(bad_citation_payload), _response_json(request)])
+    res_rejected = Critic(model_port=model_rejected, max_retries=1).review(request)
+    assert res_rejected.validation.accepted is True
+    assert len(model_rejected.prompts) == 2
+
+
+def test_known_metric_ids_allow_citing_baseline_metrics_not_in_analyst_views():
+    request = _request().model_copy(update={"known_metric_ids": ["fcf:2026-06-30"]})
+    objection = _objection(metric_ids=["fcf:2026-06-30"], chunk_ids=[], warning_codes=[])
+
+    validation = validate_critique(_response(objections=[objection]), request)
+
+    assert validation.accepted is True
+    assert validation.reason_codes == []
 
 
 def test_provider_error_falls_back_with_reason_code():

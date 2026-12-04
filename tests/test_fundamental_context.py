@@ -263,6 +263,96 @@ def test_source_types_missing_respects_stored_db_coverage_as_of_snapshot(db_engi
     ]
 
 
+def test_source_types_missing_excludes_chunks_older_than_365_days(db_engine):
+    with Session(db_engine) as session:
+        session.add(Security(ticker="OLD1", name="Old Coverage", exchange="NYSE", sector_tag="ai"))
+        session.add(
+            DocumentChunk(
+                ticker="OLD1",
+                source_type=SourceType.company_news,
+                document_id="news-stale",
+                source_url="https://example.com/news-stale",
+                publisher="Yahoo Finance",
+                title="OLD1 stale company news",
+                source_hash="old1-news-stale",
+                source_quality_tier=SourceQualityTier.secondary_reputable,
+                published_at=datetime(2025, 9, 1, tzinfo=timezone.utc),
+                chunk_index=0,
+                text="Too old for 365-day retrieval window.",
+                embedding=[0.0] * 768,
+            )
+        )
+        session.add(
+            DocumentChunk(
+                ticker="OLD1",
+                source_type=SourceType.filing_mda,
+                document_id="mda-fresh",
+                source_url="https://example.com/mda-fresh",
+                publisher="Old Coverage",
+                title="OLD1 10-K MD&A",
+                source_hash="old1-mda-fresh",
+                source_quality_tier=SourceQualityTier.primary_regulatory,
+                published_at=datetime(2025, 11, 1, tzinfo=timezone.utc),
+                chunk_index=0,
+                text="Within 365-day retrieval window.",
+                embedding=[0.0] * 768,
+            )
+        )
+        session.commit()
+
+    request = build_fundamental_analysis_request(
+        "OLD1",
+        "run-window-parity",
+        as_of=date(2026, 9, 8),
+        engine=db_engine,
+        retriever=_fake_retriever([]),
+        snapshot_at=datetime(2026, 9, 8, 23, 59, 59, tzinfo=timezone.utc),
+    )
+
+    assert "filing_mda" not in request.coverage.source_types_missing
+    assert "company_news" in request.coverage.source_types_missing
+
+
+def test_required_metrics_missing_uses_non_null_deterministic_metrics_without_observations(db_engine):
+    with Session(db_engine) as session:
+        security = Security(ticker="DET1", name="Deterministic Only", exchange="NYSE", sector_tag="ai")
+        session.add(security)
+        session.commit()
+        session.refresh(security)
+
+    upsert_fundamental(
+        Fundamental(
+            security_id=security.id,
+            as_of_date=date(2026, 6, 30),
+            revenue_growth=Decimal("0.18"),
+            fcf=Decimal("500"),
+            debt_to_equity=None,
+            eps_trend=Decimal("0.04"),
+            margins=Decimal("0.22"),
+            raw_payload={},
+        ),
+        engine=db_engine,
+    )
+
+    request = build_fundamental_analysis_request(
+        "DET1",
+        "run-det-only",
+        as_of=date(2026, 9, 8),
+        engine=db_engine,
+        retriever=_fake_retriever([]),
+        snapshot_at=datetime(2026, 9, 8, 23, 59, 59, tzinfo=timezone.utc),
+    )
+
+    assert request.metric_series == []
+    assert request.coverage.required_metrics_present == [
+        "revenue_growth",
+        "fcf",
+        "eps_trend",
+        "margins",
+    ]
+    assert request.coverage.required_metrics_missing == ["debt_to_equity"]
+
+
 def _seed_security_with_fundamentals(db_engine) -> None:
     with Session(db_engine) as session:
         security = Security(ticker="CTX1", name="Context One", exchange="NASDAQ", sector_tag="ai")

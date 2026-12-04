@@ -7,8 +7,10 @@ from decimal import Decimal
 from pathlib import Path
 
 from app.ingestion.fundamentals import (
+    MONETARY_UNIT_TAGS_BY_METRIC,
     EdgarClient,
     normalize_fundamental_observations,
+    project_latest_fundamental,
     summarize_observation_coverage,
     to_fundamental,
 )
@@ -693,3 +695,507 @@ def test_edgar_client_uses_configured_user_agent():
         "Forseti/0.1 (gazer-flair9o@icloud.com)"
     )
     client._http_client.close()
+
+
+class TestExpandedGaapAndQuarterlyHardening:
+    def test_monetary_unit_tags_by_metric_exports_expected_contract(self):
+        assert set(MONETARY_UNIT_TAGS_BY_METRIC.keys()) == {
+            "fcf",
+            "revenue_growth",
+            "debt_to_equity",
+            "eps_trend",
+            "margins",
+        }
+        for key, tags in MONETARY_UNIT_TAGS_BY_METRIC.items():
+            assert isinstance(tags, tuple), key
+            assert all(isinstance(tag, str) for tag in tags), key
+        assert "RegulatedAndUnregulatedOperatingRevenue" in MONETARY_UNIT_TAGS_BY_METRIC["revenue_growth"]
+        assert "PaymentsToAcquireProductiveAssets" in MONETARY_UNIT_TAGS_BY_METRIC["fcf"]
+        assert (
+            "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"
+            in MONETARY_UNIT_TAGS_BY_METRIC["debt_to_equity"]
+        )
+        assert "LongTermDebtAndCapitalLeaseObligations" in MONETARY_UNIT_TAGS_BY_METRIC["debt_to_equity"]
+
+    def test_expanded_utility_capex_nci_and_lease_debt_tags_map_cleanly(self):
+        payload = {
+            "cik": "0000753308",
+            "facts": {
+                "us-gaap": {
+                    "RegulatedAndUnregulatedOperatingRevenue": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "start": "2024-01-01",
+                                    "end": "2024-12-31",
+                                    "val": 2000,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2024,
+                                    "filed": "2025-02-15",
+                                    "accn": "0001",
+                                },
+                                {
+                                    "start": "2025-01-01",
+                                    "end": "2025-12-31",
+                                    "val": 2400,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-15",
+                                    "accn": "0002",
+                                },
+                            ]
+                        }
+                    },
+                    "NetIncomeLoss": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "start": "2025-01-01",
+                                    "end": "2025-12-31",
+                                    "val": 480,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-15",
+                                    "accn": "0002",
+                                }
+                            ]
+                        }
+                    },
+                    "NetCashProvidedByUsedInOperatingActivities": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "start": "2025-01-01",
+                                    "end": "2025-12-31",
+                                    "val": 900,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-15",
+                                    "accn": "0002",
+                                }
+                            ]
+                        }
+                    },
+                    "PaymentsToAcquireProductiveAssets": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "start": "2025-01-01",
+                                    "end": "2025-12-31",
+                                    "val": 300,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-15",
+                                    "accn": "0002",
+                                }
+                            ]
+                        }
+                    },
+                    "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "end": "2025-12-31",
+                                    "val": 1000,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-15",
+                                    "accn": "0002",
+                                }
+                            ]
+                        }
+                    },
+                    "LongTermDebtAndCapitalLeaseObligations": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "end": "2025-12-31",
+                                    "val": 400,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-15",
+                                    "accn": "0002",
+                                }
+                            ]
+                        }
+                    },
+                    "LongTermDebtAndCapitalLeaseObligationsCurrent": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "end": "2025-12-31",
+                                    "val": 100,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-15",
+                                    "accn": "0002",
+                                }
+                            ]
+                        }
+                    },
+                }
+            },
+        }
+
+        fundamental = to_fundamental(99, payload)
+
+        assert fundamental is not None
+        assert fundamental.as_of_date == date(2025, 12, 31)
+        assert fundamental.revenue_growth == Decimal("0.2")
+        assert fundamental.margins == Decimal("0.2")
+        assert fundamental.fcf == Decimal("600")
+        assert fundamental.debt_to_equity == Decimal("0.5")
+
+    def test_primary_stockholders_equity_beats_nci_tag_in_same_filing(self):
+        payload = _load_sample_payload()
+        payload["facts"]["us-gaap"]["StockholdersEquity"]["units"]["USD"] = [
+            {"end": "2024-12-31", "val": 700, "form": "10-K", "fp": "FY", "fy": 2024, "filed": "2025-02-10", "accn": "A1"}
+        ]
+        payload["facts"]["us-gaap"]["StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"] = {
+            "units": {
+                "USD": [
+                    {
+                        "end": "2024-12-31",
+                        "val": 999,
+                        "form": "10-K",
+                        "fp": "FY",
+                        "fy": 2024,
+                        "filed": "2025-02-10",
+                        "accn": "A1",
+                    }
+                ]
+            }
+        }
+
+        observations = normalize_fundamental_observations(15, payload)
+        equity = next(obs for obs in observations if obs.metric_name == "stockholders_equity")
+
+        assert equity.value == Decimal("700")
+        assert equity.source_concept == "StockholdersEquity"
+
+    def test_project_latest_fundamental_falls_back_to_10q_when_no_annual_exists(self):
+        payload = {
+            "cik": "0001900001",
+            "facts": {
+                "us-gaap": {
+                    "RevenueFromContractWithCustomerIncludingAssessedTax": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "start": "2024-04-01",
+                                    "end": "2024-06-30",
+                                    "val": 100,
+                                    "form": "10-Q",
+                                    "fp": "Q2",
+                                    "fy": 2024,
+                                    "filed": "2024-08-05",
+                                    "accn": "0001",
+                                },
+                                {
+                                    "start": "2025-04-01",
+                                    "end": "2025-06-30",
+                                    "val": 150,
+                                    "form": "10-Q",
+                                    "fp": "Q2",
+                                    "fy": 2025,
+                                    "filed": "2025-08-05",
+                                    "accn": "0002",
+                                },
+                            ]
+                        }
+                    },
+                    "NetIncomeLoss": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "start": "2025-04-01",
+                                    "end": "2025-06-30",
+                                    "val": 30,
+                                    "form": "10-Q",
+                                    "fp": "Q2",
+                                    "fy": 2025,
+                                    "filed": "2025-08-05",
+                                    "accn": "0002",
+                                }
+                            ]
+                        }
+                    },
+                    "StockholdersEquity": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "end": "2025-06-30",
+                                    "val": 200,
+                                    "form": "10-Q",
+                                    "fp": "Q2",
+                                    "fy": 2025,
+                                    "filed": "2025-08-05",
+                                    "accn": "0002",
+                                }
+                            ]
+                        }
+                    },
+                    "ShortTermBorrowings": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "end": "2025-06-30",
+                                    "val": 50,
+                                    "form": "10-Q",
+                                    "fp": "Q2",
+                                    "fy": 2025,
+                                    "filed": "2025-08-05",
+                                    "accn": "0002",
+                                }
+                            ]
+                        }
+                    },
+                }
+            },
+        }
+
+        observations = normalize_fundamental_observations(55, payload)
+        projected = project_latest_fundamental(55, payload, observations)
+
+        assert projected is not None
+        assert projected.as_of_date == date(2025, 6, 30)
+        assert projected.revenue_growth == Decimal("0.5")
+        assert projected.margins == Decimal("0.2")
+        assert projected.debt_to_equity == Decimal("0.25")
+
+    def test_standalone_quarterly_facts_are_not_subtracted_as_ytd(self):
+        payload = {
+            "cik": "0001900002",
+            "facts": {
+                "us-gaap": {
+                    "SalesRevenueServicesNet": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "start": "2025-01-01",
+                                    "end": "2025-03-31",
+                                    "val": 100,
+                                    "form": "10-Q",
+                                    "fp": "Q1",
+                                    "fy": 2025,
+                                    "filed": "2025-05-01",
+                                    "accn": "Q1",
+                                },
+                                {
+                                    "start": "2025-04-01",
+                                    "end": "2025-06-30",
+                                    "val": 120,
+                                    "form": "10-Q",
+                                    "fp": "Q2",
+                                    "fy": 2025,
+                                    "filed": "2025-08-01",
+                                    "accn": "Q2",
+                                },
+                                {
+                                    "start": "2025-07-01",
+                                    "end": "2025-09-30",
+                                    "val": 140,
+                                    "form": "10-Q",
+                                    "fp": "Q3",
+                                    "fy": 2025,
+                                    "filed": "2025-11-01",
+                                    "accn": "Q3",
+                                },
+                                {
+                                    "start": "2025-01-01",
+                                    "end": "2025-12-31",
+                                    "val": 520,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-15",
+                                    "accn": "FY",
+                                },
+                            ]
+                        }
+                    }
+                }
+            },
+        }
+
+        observations = normalize_fundamental_observations(77, payload)
+        rev_by_period = {
+            obs.fiscal_period: obs
+            for obs in observations
+            if obs.metric_name == "revenue"
+        }
+
+        assert rev_by_period["Q1"].value == Decimal("100")
+        assert rev_by_period["Q2"].value == Decimal("120")
+        assert rev_by_period["Q2"].is_derived is False
+        assert rev_by_period["Q3"].value == Decimal("140")
+        assert rev_by_period["Q3"].is_derived is False
+        assert rev_by_period["Q4"].value == Decimal("160")
+        assert rev_by_period["Q4"].is_derived is True
+
+    def test_misaligned_standalone_q2_and_ytd_q3_does_not_subtract_q3_minus_q2(self):
+        payload = {
+            "cik": "0001900003",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "start": "2025-04-01",
+                                    "end": "2025-06-30",
+                                    "val": 120,
+                                    "form": "10-Q",
+                                    "fp": "Q2",
+                                    "fy": 2025,
+                                    "filed": "2025-08-01",
+                                    "accn": "Q2",
+                                },
+                                {
+                                    "start": "2025-01-01",
+                                    "end": "2025-09-30",
+                                    "val": 360,
+                                    "form": "10-Q",
+                                    "fp": "Q3",
+                                    "fy": 2025,
+                                    "filed": "2025-11-01",
+                                    "accn": "Q3",
+                                },
+                            ]
+                        }
+                    }
+                }
+            },
+        }
+
+        observations = normalize_fundamental_observations(88, payload)
+        rev_by_period = {
+            obs.fiscal_period: obs
+            for obs in observations
+            if obs.metric_name == "revenue"
+        }
+
+        assert set(rev_by_period.keys()) == {"Q2"}
+        assert rev_by_period["Q2"].value == Decimal("120")
+
+    def test_q2_both_standalone_and_ytd_preserves_standalone_when_q1_missing(self):
+        payload = {
+            "cik": "0001900004",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "start": "2025-04-01",
+                                    "end": "2025-06-30",
+                                    "val": 120,
+                                    "form": "10-Q",
+                                    "fp": "Q2",
+                                    "fy": 2025,
+                                    "filed": "2025-08-01",
+                                    "accn": "Q2",
+                                },
+                                {
+                                    "start": "2025-01-01",
+                                    "end": "2025-06-30",
+                                    "val": 220,
+                                    "form": "10-Q",
+                                    "fp": "Q2",
+                                    "fy": 2025,
+                                    "filed": "2025-08-01",
+                                    "accn": "Q2",
+                                },
+                            ]
+                        }
+                    }
+                }
+            },
+        }
+
+        observations = normalize_fundamental_observations(89, payload)
+        rev_by_period = {
+            obs.fiscal_period: obs
+            for obs in observations
+            if obs.metric_name == "revenue"
+        }
+
+        assert set(rev_by_period.keys()) == {"Q2"}
+        assert rev_by_period["Q2"].value == Decimal("120")
+        assert rev_by_period["Q2"].is_derived is False
+
+    def test_mixed_ytd_q2_and_standalone_q3_derives_q4_from_derived_q2(self):
+        payload = {
+            "cik": "0001900005",
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "start": "2025-01-01",
+                                    "end": "2025-03-31",
+                                    "val": 100,
+                                    "form": "10-Q",
+                                    "fp": "Q1",
+                                    "fy": 2025,
+                                    "filed": "2025-05-01",
+                                    "accn": "Q1",
+                                },
+                                {
+                                    "start": "2025-01-01",
+                                    "end": "2025-06-30",
+                                    "val": 220,
+                                    "form": "10-Q",
+                                    "fp": "Q2",
+                                    "fy": 2025,
+                                    "filed": "2025-08-01",
+                                    "accn": "Q2",
+                                },
+                                {
+                                    "start": "2025-07-01",
+                                    "end": "2025-09-30",
+                                    "val": 140,
+                                    "form": "10-Q",
+                                    "fp": "Q3",
+                                    "fy": 2025,
+                                    "filed": "2025-11-01",
+                                    "accn": "Q3",
+                                },
+                                {
+                                    "start": "2025-01-01",
+                                    "end": "2025-12-31",
+                                    "val": 500,
+                                    "form": "10-K",
+                                    "fp": "FY",
+                                    "fy": 2025,
+                                    "filed": "2026-02-01",
+                                    "accn": "FY",
+                                },
+                            ]
+                        }
+                    }
+                }
+            },
+        }
+
+        observations = normalize_fundamental_observations(90, payload)
+        rev_by_period = {
+            obs.fiscal_period: obs
+            for obs in observations
+            if obs.metric_name == "revenue"
+        }
+
+        assert rev_by_period["Q1"].value == Decimal("100")
+        assert rev_by_period["Q2"].value == Decimal("120")
+        assert rev_by_period["Q3"].value == Decimal("140")
+        assert rev_by_period["Q4"].value == Decimal("140")
+        assert rev_by_period["Q4"].is_derived is True

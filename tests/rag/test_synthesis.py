@@ -153,12 +153,40 @@ class TestFailLoud:
         with pytest.raises(RuntimeError):
             synthesize("NVDA", chunks=chunks, vertex_project="proj", fail_loud=True)
 
-    def test_gemini_failure_raises_even_without_legacy_flag(self, monkeypatch):
+    def test_fail_loud_false_degrades_gracefully_on_gemini_failure(self, monkeypatch):
         self._install_failing_gemini(monkeypatch)
         chunks = [_make_chunk(1)]
 
-        with pytest.raises(RuntimeError, match="gemini backend unavailable"):
-            synthesize("NVDA", chunks=chunks, vertex_project="proj")
+        output = synthesize("NVDA", chunks=chunks, vertex_project="proj", fail_loud=False)
+
+        assert output.status == "insufficient_data"
+        assert output.chunk_count == 1
+
+    def test_fail_loud_false_degrades_gracefully_on_invalid_json_and_schema_error(self, monkeypatch):
+        fake_vertexai = types.ModuleType("vertexai")
+        fake_vertexai.init = lambda **kwargs: None
+        fake_generative_models = types.ModuleType("vertexai.generative_models")
+
+        class _BadJsonModel:
+            def __init__(self, model_name):
+                pass
+
+            def generate_content(self, prompt, generation_config=None):
+                return types.SimpleNamespace(text="not-json", usage_metadata=None)
+
+        fake_generative_models.GenerativeModel = _BadJsonModel
+        fake_vertexai.generative_models = fake_generative_models
+        monkeypatch.setitem(sys.modules, "vertexai", fake_vertexai)
+        monkeypatch.setitem(sys.modules, "vertexai.generative_models", fake_generative_models)
+
+        chunks = [_make_chunk(1)]
+        output = synthesize("NVDA", chunks=chunks, vertex_project="proj", fail_loud=False)
+
+        assert output.status == "insufficient_data"
+        assert output.chunk_count == 1
+
+        with pytest.raises(ValueError, match="invalid JSON"):
+            synthesize("NVDA", chunks=chunks, vertex_project="proj", fail_loud=True)
 
 
 class TestSynthesisUsageCapture:

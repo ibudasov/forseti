@@ -180,6 +180,7 @@ class CritiqueRequest(BaseModel):
     snapshot_at: datetime
     draft: DraftRecommendation
     analyst_views: list[AnalystView] = Field(default_factory=list)
+    known_metric_ids: list[str] = Field(default_factory=list)
     evidence_chunks: list[EvidenceChunkInput] = Field(default_factory=list)
     deterministic_warnings: list[str] = Field(default_factory=list)
     deterministic_diagnosis: Optional["DecisionDiagnosis"] = None

@@ -57,9 +57,28 @@ FORBIDDEN_RESPONSE_FIELDS = frozenset(
 )
 
 _PCT_UNIT = "pct"
-_RAW_VALUE_TOLERANCE = 0.0001
-_PERCENT_TOLERANCE = 0.01
-_DECIMAL_OR_PERCENT_CLAIM = re.compile(r"[-+]?\d+(?:\.\d+)?%|[-+]?\d+\.\d+")
+_RAW_VALUE_TOLERANCE = 0.01
+_PERCENT_TOLERANCE = 0.055
+_DECIMAL_OR_PERCENT_CLAIM = re.compile(
+    r"(?<![\w.,])[-+]?(?:"
+    r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%"
+    r"|(?:\d{1,3}(?:,\d{3})+|\d+)\.\d+"
+    r"|\d{1,3}(?:,\d{3})+"
+    r")"
+)
+_DOWNWARD_WORDING = re.compile(
+    r"\b(?:below|down|drawdown|drop(?:ped|ping|s)?|declin(?:e|ed|es|ing)|under)\b",
+    re.IGNORECASE,
+)
+_DIRECTION_WINDOW = 60
+
+
+@dataclass(frozen=True)
+class _ClaimNumber:
+    value: float
+    is_percent: bool
+    is_unsigned: bool
+    has_downward_context: bool
 
 
 @dataclass(frozen=True)
@@ -335,32 +354,60 @@ def _claim_numbers_are_cited(
     )
 
 
-def _extract_claim_numbers(claim: str) -> list[float]:
-    """Extract every decimal or percent literal in a claim as a bare float.
+def _extract_claim_numbers(claim: str) -> list[_ClaimNumber]:
+    """Extract every decimal, thousands-grouped, or percent literal in a claim.
 
-    A trailing ``%`` is stripped before parsing; ``_number_matches_fact``
-    tries both the fraction and the percent-scale interpretation for
-    ``pct``-unit facts, so the percent sign itself does not need to be
-    tracked here.
+    Bare integers such as ``50`` in ``50-day SMA`` or ``20`` in ``swing_low_20``
+    are ignored unless accompanied by ``%``, a decimal point, or thousands
+    grouping commas. Trailing ``%`` and surrounding downward wording are
+    retained so unsigned magnitude percentages can match negative ``pct``
+    facts when directional wording is present.
     """
-    numbers = []
+    numbers: list[_ClaimNumber] = []
     for match in _DECIMAL_OR_PERCENT_CLAIM.finditer(claim):
         raw = match.group(0)
-        parsed = _parse_number(raw[:-1] if raw.endswith("%") else raw)
-        if parsed is not None:
-            numbers.append(parsed)
+        is_percent = raw.endswith("%")
+        parsed = _parse_number(raw[:-1] if is_percent else raw)
+        if parsed is None:
+            continue
+        start = max(0, match.start() - _DIRECTION_WINDOW)
+        end = min(len(claim), match.end() + _DIRECTION_WINDOW)
+        numbers.append(
+            _ClaimNumber(
+                value=parsed,
+                is_percent=is_percent,
+                is_unsigned=not raw.startswith(("+", "-")),
+                has_downward_context=bool(_DOWNWARD_WORDING.search(claim[start:end])),
+            )
+        )
     return numbers
 
 
-def _number_matches_fact(number: float, fact_value: Decimal | None, unit: str) -> bool:
+def _number_matches_fact(claim_number: _ClaimNumber, fact_value: Decimal | None, unit: str) -> bool:
     if fact_value is None:
         return False
     numeric = float(fact_value)
     if unit == _PCT_UNIT:
-        fraction_match = math.isclose(number, numeric, rel_tol=0.0, abs_tol=_RAW_VALUE_TOLERANCE)
-        percent_match = math.isclose(number, numeric * 100, rel_tol=0.0, abs_tol=_PERCENT_TOLERANCE)
-        return fraction_match or percent_match
-    return math.isclose(number, numeric, rel_tol=0.0, abs_tol=_RAW_VALUE_TOLERANCE)
+        fraction_match = (
+            not claim_number.is_percent
+            and math.isclose(
+                claim_number.value, numeric, rel_tol=0.0, abs_tol=_RAW_VALUE_TOLERANCE
+            )
+        )
+        percent_match = math.isclose(
+            claim_number.value, numeric * 100, rel_tol=0.0, abs_tol=_PERCENT_TOLERANCE
+        )
+        downward_magnitude_match = (
+            numeric < 0
+            and claim_number.is_percent
+            and claim_number.is_unsigned
+            and claim_number.has_downward_context
+            and math.isclose(
+                claim_number.value, abs(numeric) * 100, rel_tol=0.0, abs_tol=_PERCENT_TOLERANCE
+            )
+        )
+        return fraction_match or percent_match or downward_magnitude_match
+    return math.isclose(claim_number.value, numeric, rel_tol=0.0, abs_tol=_RAW_VALUE_TOLERANCE)
 
 
 def _known_metrics(request: TechnicalAnalysisRequest) -> dict[str, tuple[Decimal | None, str]]:
@@ -405,10 +452,11 @@ def _fallback_result(
     token_usage: dict[str, int],
     model_name: str,
 ) -> TechnicalAssessmentResult:
+    is_insufficient_data = "insufficient_coverage" in reason_codes
     response = TechnicalAssessmentResponse(
         run_id=request.run_id,
         context_hash=request.context_hash,
-        status="insufficient_data" if "insufficient_coverage" in reason_codes else "failed",
+        status="insufficient_data" if is_insufficient_data else "failed",
         overall_signal="neutral",
         trend_state="unknown",
         momentum_state="unknown",
@@ -416,7 +464,7 @@ def _fallback_result(
         findings=[],
         contradictions=[],
         risk_flags=[],
-        missing_information=_missing_information(request),
+        missing_information=_missing_information(request) if is_insufficient_data else [],
         summary="Technical Analyst returned a neutral fallback.",
     )
     return TechnicalAssessmentResult(

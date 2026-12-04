@@ -42,7 +42,12 @@ def apply_technical_policy(
     reason_codes = list(assessment_result.validation.reason_codes)
     accepted = assessment_result.validation.accepted
     raw_adjustment = assessment_result.response.proposed_score_adjustment
-    applied_adjustment = _resolve_applied_adjustment(accepted, raw_adjustment, reason_codes)
+    applied_adjustment = _resolve_applied_adjustment(
+        accepted,
+        raw_adjustment,
+        reason_codes,
+        assessment_status=assessment_result.response.status,
+    )
 
     baseline_technical_score = request.deterministic_result.score
     adjusted_technical_score = _clamp_score(
@@ -111,9 +116,16 @@ def apply_technical_policy(
     )
 
 
-def _resolve_applied_adjustment(accepted: bool, raw_adjustment: int, reason_codes: list[str]) -> int:
+def _resolve_applied_adjustment(
+    accepted: bool,
+    raw_adjustment: int,
+    reason_codes: list[str],
+    *,
+    assessment_status: str = "completed",
+) -> int:
     if not accepted:
-        reason_codes.append("assessment_invalid")
+        if not _is_clean_insufficient_data(assessment_status, reason_codes):
+            reason_codes.append("assessment_invalid")
         return 0
     if raw_adjustment == 0:
         reason_codes.append("assessment_neutral")
@@ -125,6 +137,10 @@ def _resolve_applied_adjustment(accepted: bool, raw_adjustment: int, reason_code
         return 0
     reason_codes.append("adjustment_applied")
     return raw_adjustment
+
+
+def _is_clean_insufficient_data(assessment_status: str, reason_codes: list[str]) -> bool:
+    return assessment_status == "insufficient_data" and set(reason_codes) <= {"insufficient_coverage"}
 
 
 def _baseline_total_score(post_fundamental_response: AnalyzeResponse) -> int:
