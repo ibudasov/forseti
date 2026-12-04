@@ -1,0 +1,103 @@
+# Paper Trading Integration (Forseti -> Alpaca Paper -> TradingView)
+
+TradingView's built-in Paper Trading simulator does not expose a public REST or
+WebSocket API for external order placement. Instead, Forseti integrates with
+**Alpaca Paper Trading** (`https://paper-api.alpaca.markets`), which connects
+natively to TradingView's **Trading Panel**. Any bracket order submitted by
+`scripts/paper_trading` appears directly on your TradingView charts with its
+entry limit, stop-loss, and take-profit lines.
+
+## 1. One-time Setup
+
+1. Create a free Paper-Only account at [Alpaca](https://app.alpaca.markets/)
+   (open globally, including the EU; defaults to $100,000 virtual cash).
+2. In the **Paper Trading** dashboard, generate a **Paper API Key** and
+   **Secret Key** and add them to your local `.env` (or export them in your
+   shell environment, e.g. `~/.zshrc` — `make paper-trade` and `make paper-status`
+   forward both):
+   ```dotenv
+   ALPACA_PAPER_API_KEY=your-paper-key-id
+   ALPACA_PAPER_API_SECRET=your-paper-secret-key
+   ALPACA_PAPER_BASE_URL=https://paper-api.alpaca.markets
+   ```
+3. In [TradingView](https://www.tradingview.com/):
+   - Open any chart and expand the **Trading Panel** at the bottom.
+   - Select **Alpaca** -> **Connect** and authorize your **Paper Trading**
+     account.
+   - Open orders and positions submitted by the script will appear immediately
+     in the Trading Panel and on your charts.
+
+## 2. How Forseti Responses Map to Bracket Orders
+
+Only recommendations with `decision == "trade"` generate an order (`watchlist`,
+`no_trade`, and screening errors are explicitly skipped).
+
+| Forseti field | Alpaca Paper v2 order field | Notes |
+| --- | --- | --- |
+| `ticker` | `symbol` | Uppercase US equity ticker |
+| `entry_range[1]` (`entry_high`) | `type="limit"`, `limit_price` | Matches the price anchor used by `app/services/risk.py` |
+| `stop_loss` | `stop_loss.stop_price` | Market stop leg on trigger |
+| `take_profit[0]` (TP1) | `take_profit.limit_price` | `take_profit[1]` (TP2) is printed for reference only |
+| `position_size_eur` | `qty = floor(position_size_eur / entry_high)` | Whole shares only (Alpaca forbids fractional bracket orders; recovers the integer share count computed in `app/services/risk.py`) |
+| `trace_id` / screening hash | `client_order_id` | Deterministic idempotency key (<= 128 chars) |
+| `time_stop_at` | Printed reminder only | Thesis reassessment date; **not** sent as broker order expiry (see `docs/time-stop.md`) |
+
+Default `time_in_force` is `gtc` (configurable via `tif=day` / `--time-in-force day`).
+
+## 3. Safety Guards
+
+- **Dry-run by default:** Without `execute=1` / `--execute`, the script never
+  calls `POST /v2/orders`.
+- **Paper-only URL enforcement:** `ALPACA_PAPER_BASE_URL` is strictly restricted
+  to `https://paper-api.alpaca.markets`; live `https://api.alpaca.markets` and
+  arbitrary hosts are unconditionally rejected.
+- **Bracket geometry check:** Validates `0 < stop_loss <= limit_price - $0.01`
+  and `take_profit[0] >= limit_price + $0.01`, plus whole-share `qty >= 1`,
+  before contacting the broker.
+- **Duplicate protection:** Queries open positions (`GET /v2/positions`) and
+  open orders (`GET /v2/orders?status=open`) and skips tickers that already have
+  an open position or order (override explicitly with `allow_duplicate=1` /
+  `--allow-duplicate`).
+- **Buying-power check:** On `--execute`, verifies the paper account is `ACTIVE`
+  and unblocked, and checks estimated notional cost against remaining buying
+  power across a batch.
+
+## 4. Usage (Docker Compose)
+
+Preview (dry-run) from a running local API (`make up`):
+
+```bash
+# Single ticker or comma-separated tickers via POST /analyze
+make paper-trade ticker=NVDA
+make paper-trade ticker=NVDA,LMT
+
+# Whole universe via GET /screening
+make paper-trade screening=1
+
+# From a saved Forseti JSON response (AnalyzeResponse or ScreeningResponse)
+make paper-trade file=path/to/analyze-response.json
+
+# Structured JSON output
+make paper-trade ticker=NVDA json=1
+```
+
+Submit orders to Alpaca Paper Trading:
+
+```bash
+make paper-trade ticker=NVDA execute=1
+make paper-trade screening=1 execute=1
+make paper-trade file=path/to/analyze-response.json execute=1
+```
+
+Target Cloud Run via `make cloud-proxy` (running on host port `8080`):
+
+```bash
+make paper-trade ticker=NVDA url=http://host.docker.internal:8080
+```
+
+Inspect Alpaca Paper account balance, open positions, and open orders:
+
+```bash
+make paper-status
+make paper-status json=1
+```

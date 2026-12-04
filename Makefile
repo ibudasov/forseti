@@ -5,7 +5,7 @@ DOCKER_COMPOSE ?= $(shell if docker compose version >/dev/null 2>&1; then echo "
 POSTGRES_TEST_DB ?= forseti_test
 TEST_DATABASE_URL ?= postgresql+psycopg2://$${POSTGRES_USER:-user}:$${POSTGRES_PASSWORD:-password}@postgresql:5432/$(POSTGRES_TEST_DB)
 
-.PHONY: lock check-compose reports-dir preflight-dir help migrate housekeeping migration db-shell test-runtime test test-live-preflight replay ingest ingest-earnings ingest-rag rag-coverage analyze cloud-proxy cloud-analyze fundamental-context technical-context critique-context assess-fundamentals assess-technicals review-draft synthesize-draft eval-synthesizer eval-synthesizer-live eval-fundamental-agent eval-fundamental-agent-live fundamental-shadow-report eval-critic eval-critic-live critic-shadow-report critic-shadow-batch eval-technical-agent eval-technical-agent-live technical-shadow-report technical-backtest technical-shadow-batch trust-e2e trust-consistency live-preflight gcloud-login cloud-logout up down adk-web eval-conversational-agent lint typecheck check scorecard scorecard-baseline live-scorecard cloudsql-proxy cloud-db-shell
+.PHONY: lock check-compose reports-dir preflight-dir help migrate housekeeping migration db-shell test-runtime test test-live-preflight replay ingest ingest-earnings ingest-rag rag-coverage analyze cloud-proxy cloud-analyze paper-trade paper-status fundamental-context technical-context critique-context assess-fundamentals assess-technicals review-draft synthesize-draft eval-synthesizer eval-synthesizer-live eval-fundamental-agent eval-fundamental-agent-live fundamental-shadow-report eval-critic eval-critic-live critic-shadow-report critic-shadow-batch eval-technical-agent eval-technical-agent-live technical-shadow-report technical-backtest technical-shadow-batch trust-e2e trust-consistency live-preflight gcloud-login cloud-logout up down adk-web eval-conversational-agent lint typecheck check scorecard scorecard-baseline live-scorecard cloudsql-proxy cloud-db-shell
 
 check-compose:
 	@if [ -z "$(DOCKER_COMPOSE)" ]; then \
@@ -28,6 +28,8 @@ help:
 	@echo "  make analyze          # Analyze one ticker (use ticker=NVDA [mode=agentic|linear])"
 	@echo "  make cloud-proxy      # Proxy the private Cloud Run API to localhost:8080"
 	@echo "  make cloud-analyze    # Analyze one ticker through the Cloud Run proxy (use ticker=NVDA)"
+	@echo "  make paper-trade      # Plan/place Alpaca Paper bracket orders from Forseti (ticker=NVDA | screening=1 | file=path.json [execute=1])"
+	@echo "  make paper-status     # Show Alpaca Paper account balance, open positions, and open orders"
 	@echo "  make fundamental-context # Build one immutable fundamental-agent context (use ticker=NVDA [as_of=2026-09-08])"
 	@echo "  make technical-context # Build one immutable technical-agent context (use ticker=NVDA [as_of=2026-09-08])"
 	@echo "  make critique-context # Build one immutable critique context (use ticker=NVDA [as_of=2026-09-08])"
@@ -185,6 +187,47 @@ cloud-analyze:
 		-X POST "http://127.0.0.1:8080/analyze?include_trace=true" \
 		-H 'content-type: application/json' \
 		-d '{"ticker":"$(ticker)"}' | python3 -m json.tool
+
+paper-trade: check-compose
+	@if [ -z "$(ticker)" ] && [ -z "$(screening)" ] && [ -z "$(file)" ]; then \
+		echo "Error: provide ticker=NVDA[,LMT], screening=1, or file=path/to/response.json"; \
+		echo "Usage: make paper-trade ticker=NVDA [execute=1] [url=http://app:8000] [tif=gtc|day] [pipeline=linear|agentic] [allow_duplicate=1] [skip_broker_check=1] [json=1]"; \
+		exit 1; \
+	fi
+	$(if $(file),\
+		$(DOCKER_COMPOSE) run --rm --no-deps -T --env-from-file .env \
+			$(if $(ALPACA_PAPER_API_KEY),-e ALPACA_PAPER_API_KEY,) \
+			$(if $(ALPACA_PAPER_API_SECRET),-e ALPACA_PAPER_API_SECRET,) \
+			$(if $(ALPACA_PAPER_BASE_URL),-e ALPACA_PAPER_BASE_URL,) \
+			-v "$$PWD/scripts:/app/scripts:ro" \
+			app python -m scripts.paper_trading --input-file - \
+			$(if $(execute),--execute,) \
+			$(if $(tif),--time-in-force "$(tif)",) \
+			$(if $(allow_duplicate),--allow-duplicate,) \
+			$(if $(skip_broker_check),--skip-broker-check,) \
+			$(if $(json),--json,) < "$(file)",\
+		$(DOCKER_COMPOSE) run --rm --no-deps --env-from-file .env \
+			$(if $(ALPACA_PAPER_API_KEY),-e ALPACA_PAPER_API_KEY,) \
+			$(if $(ALPACA_PAPER_API_SECRET),-e ALPACA_PAPER_API_SECRET,) \
+			$(if $(ALPACA_PAPER_BASE_URL),-e ALPACA_PAPER_BASE_URL,) \
+			-v "$$PWD/scripts:/app/scripts:ro" \
+			app python -m scripts.paper_trading \
+			$(if $(ticker),--ticker "$(ticker)",--screening) \
+			$(if $(url),--forseti-url "$(url)",) \
+			$(if $(pipeline),--pipeline "$(pipeline)",) \
+			$(if $(execute),--execute,) \
+			$(if $(tif),--time-in-force "$(tif)",) \
+			$(if $(allow_duplicate),--allow-duplicate,) \
+			$(if $(skip_broker_check),--skip-broker-check,) \
+			$(if $(json),--json,))
+
+paper-status: check-compose
+	$(DOCKER_COMPOSE) run --rm --no-deps --env-from-file .env \
+		$(if $(ALPACA_PAPER_API_KEY),-e ALPACA_PAPER_API_KEY,) \
+		$(if $(ALPACA_PAPER_API_SECRET),-e ALPACA_PAPER_API_SECRET,) \
+		$(if $(ALPACA_PAPER_BASE_URL),-e ALPACA_PAPER_BASE_URL,) \
+		-v "$$PWD/scripts:/app/scripts:ro" \
+		app python -m scripts.paper_trading --status $(if $(json),--json,)
 
 fundamental-context: check-compose
 	@if [ -z "$(ticker)" ]; then \
@@ -483,8 +526,8 @@ down: check-compose
 	$(DOCKER_COMPOSE) down
 
 lint: check-compose
-	$(DOCKER_COMPOSE) run --rm --no-deps --build -v "$$PWD/tests:/app/tests" -v "$$PWD/scripts:/app/scripts" -v "$$PWD/conversational_agent:/app/conversational_agent:ro" app python -m flake8 app agents conversational_agent tests scripts/eval_synthesizer.py scripts/live_preflight.py scripts/synthesize_draft.py scripts/export_conversational_openapi.py scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py --count --select=E9,F63,F7,F82 --show-source --statistics
-	$(DOCKER_COMPOSE) run --rm --no-deps -v "$$PWD/tests:/app/tests" -v "$$PWD/scripts:/app/scripts" -v "$$PWD/conversational_agent:/app/conversational_agent:ro" app python -m flake8 app agents conversational_agent tests scripts/eval_synthesizer.py scripts/live_preflight.py scripts/synthesize_draft.py scripts/export_conversational_openapi.py scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py --count --max-complexity=10 --max-line-length=127 --statistics
+	$(DOCKER_COMPOSE) run --rm --no-deps --build -v "$$PWD/tests:/app/tests" -v "$$PWD/scripts:/app/scripts" -v "$$PWD/conversational_agent:/app/conversational_agent:ro" app python -m flake8 app agents conversational_agent tests scripts/eval_synthesizer.py scripts/live_preflight.py scripts/synthesize_draft.py scripts/export_conversational_openapi.py scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py scripts/paper_trading --count --select=E9,F63,F7,F82 --show-source --statistics
+	$(DOCKER_COMPOSE) run --rm --no-deps -v "$$PWD/tests:/app/tests" -v "$$PWD/scripts:/app/scripts" -v "$$PWD/conversational_agent:/app/conversational_agent:ro" app python -m flake8 app agents conversational_agent tests scripts/eval_synthesizer.py scripts/live_preflight.py scripts/synthesize_draft.py scripts/export_conversational_openapi.py scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py scripts/paper_trading --count --max-complexity=10 --max-line-length=127 --statistics
 	$(DOCKER_COMPOSE) run --rm --no-deps -v "$$PWD/scripts:/app/scripts" app python -m flake8 scripts/terraform_cli.py scripts/check_terraform_policy.py scripts/iam_doc.py scripts/doc_coverage.py scripts/demo_check.py scripts/cloud_trust_check.py scripts/terraform_drift_summary.py scripts/cloud_scorecard scripts/gh_dashboard.py --max-complexity=10 --max-line-length=127
 
 typecheck: check-compose
@@ -492,7 +535,7 @@ typecheck: check-compose
 		-v "$$PWD/pyproject.toml:/app/pyproject.toml:ro" \
 		-v "$$PWD/scripts:/app/scripts:ro" \
 		-v "$$PWD/conversational_agent:/app/conversational_agent:ro" \
-		app python -m mypy --explicit-package-bases --follow-imports=skip app agents conversational_agent scripts/export_conversational_openapi.py scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py
+		app python -m mypy --explicit-package-bases --follow-imports=skip app agents conversational_agent scripts/export_conversational_openapi.py scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py scripts/paper_trading
 	$(DOCKER_COMPOSE) run --rm --no-deps infra-tools python -m mypy \
 		--explicit-package-bases --follow-imports=skip \
 		scripts/terraform_cli.py scripts/check_terraform_policy.py scripts/iam_doc.py scripts/doc_coverage.py scripts/demo_check.py scripts/cloud_trust_check.py scripts/terraform_drift_summary.py scripts/cloud_scorecard scripts/gh_dashboard.py
