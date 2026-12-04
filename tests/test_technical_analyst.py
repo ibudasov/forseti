@@ -273,6 +273,44 @@ def test_prompt_includes_guardrails_and_request_payload():
     assert '"agent_name": "technical_analyst"' in prompt
     assert request.context_hash in prompt
     assert "downgrade-only" in prompt
+    assert "days_since_sma_cross" in prompt
+    assert "days_to_earnings" in prompt
+    assert "Copy metric_id strings verbatim" in prompt
+
+
+@pytest.mark.parametrize(
+    "optional_missing",
+    [
+        ["days_since_sma_cross"],
+        ["days_to_earnings"],
+        ["days_since_sma_cross", "days_to_earnings"],
+    ],
+)
+def test_optional_missing_facts_do_not_short_circuit(optional_missing):
+    request = _request(coverage_kwargs={"required_facts_missing": optional_missing})
+    analyst = TechnicalAnalyst(model_port=_FakeModel([_response_json(request)]), max_retries=0)
+
+    result = analyst.assess(request)
+
+    assert result.validation.accepted is True
+    assert result.response.status == "completed"
+    assert "insufficient_coverage" not in result.validation.reason_codes
+
+
+def test_validation_failure_retries_when_max_retries_positive():
+    request = _request()
+    bad_payload = json.loads(_response_json(request))
+    bad_payload["risk_flags"][0]["metric_ids"] = ["unknown_metric:2026-09-08"]
+    analyst = TechnicalAnalyst(
+        model_port=_FakeModel([json.dumps(bad_payload), _response_json(request)]),
+        max_retries=1,
+    )
+
+    result = analyst.assess(request)
+
+    assert result.validation.accepted is True
+    assert result.response.status == "completed"
+    assert result.response.proposed_score_adjustment == -1
 
 
 @pytest.mark.parametrize(

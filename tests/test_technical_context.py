@@ -150,6 +150,83 @@ def test_build_request_cites_next_earnings_date(db_engine):
     assert days_to_earnings_fact.value == Decimal("7")
 
 
+def test_build_request_uses_extended_lookback_for_sma_cross_and_keeps_payload_bounded(db_engine):
+    ticker = "CTX8"
+    as_of_date = date(2026, 9, 8)
+    with Session(db_engine) as session:
+        security = Security(ticker=ticker, name=f"{ticker} Inc.", exchange="NASDAQ", sector_tag="ai")
+        session.add(security)
+        session.commit()
+        session.refresh(security)
+
+    # 520 bars where SMA50/SMA200 crossover happens ~150 bars before as_of_date (outside the 260-bar slice).
+    closes = (
+        [Decimal("300") - Decimal(i) * Decimal("0.2") for i in range(300)]
+        + [Decimal("240") + Decimal(i) * Decimal("0.8") for i in range(220)]
+    )
+    start_date = as_of_date - timedelta(days=len(closes) - 1)
+    bars = [
+        PriceBar(
+            security_id=security.id,
+            bar_date=start_date + timedelta(days=i),
+            open=close - Decimal("1"),
+            high=close + Decimal("1"),
+            low=close - Decimal("2"),
+            close=close,
+            volume=1_000 + i,
+        )
+        for i, close in enumerate(closes)
+    ]
+    upsert_price_bars(bars, engine=db_engine)
+    upsert_technical_feature(
+        TechnicalFeature(
+            security_id=security.id,
+            as_of_date=as_of_date,
+            rsi_14=Decimal("60.0000"),
+            sma_50=Decimal("395.0000"),
+            sma_200=Decimal("335.0000"),
+            volume_trend=Decimal("1.1000"),
+        ),
+        engine=db_engine,
+    )
+    with Session(db_engine) as session:
+        session.add(MacroDaily(obs_date=as_of_date, vix=Decimal("18.500")))
+        session.commit()
+
+    request = build_technical_analysis_request(
+        ticker,
+        "run-a",
+        as_of=as_of_date,
+        engine=db_engine,
+    )
+
+    cross_fact = next(fact for fact in request.facts if fact.name == "days_since_sma_cross")
+    assert cross_fact.value is not None
+    assert cross_fact.value > Decimal("61")
+    assert request.coverage.bar_count == HISTORY_BARS_LOADED
+    assert request.coverage.required_facts_missing == []
+    assert len(request.model_dump_json().encode("utf-8")) < 15_000
+
+
+def test_build_request_with_no_sma_cross_and_no_earnings_has_empty_required_facts_missing(db_engine):
+    ticker = "CTX9"
+    as_of_date = date(2026, 9, 8)
+    _seed_security_with_bars(db_engine, ticker=ticker, bar_count=300)
+
+    request = build_technical_analysis_request(
+        ticker,
+        "run-a",
+        as_of=as_of_date,
+        engine=db_engine,
+    )
+
+    facts_by_name = {fact.name: fact for fact in request.facts}
+    assert facts_by_name["days_since_sma_cross"].value is None
+    assert facts_by_name["days_to_earnings"].value is None
+    assert request.coverage.bar_count == HISTORY_BARS_LOADED
+    assert request.coverage.required_facts_missing == []
+
+
 def _seed_security_with_bars(db_engine, *, ticker: str, bar_count: int) -> Security:
     with Session(db_engine) as session:
         security = Security(ticker=ticker, name=f"{ticker} Inc.", exchange="NASDAQ", sector_tag="ai")

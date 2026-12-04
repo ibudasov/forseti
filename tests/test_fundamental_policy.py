@@ -18,7 +18,7 @@ from app.schemas.fundamentals import (
     FundamentalAssessmentValidation,
     FundamentalContextCoverage,
 )
-from app.services.fundamental_policy import apply_fundamental_policy
+from app.services.fundamental_policy import apply_fundamental_policy, normalize_missing_information
 
 
 def test_shadow_mode_records_downgrade_without_changing_response():
@@ -179,6 +179,83 @@ def test_duplicate_citations_reject_the_adjustment():
     assert effect.accepted is False
     assert effect.applied_adjustment == 0
     assert "duplicate_evidence_detected" in effect.reason_codes
+
+
+def test_normalize_missing_information_strips_trivial_echoes_when_completed():
+    entries = [
+        "Earnings release data",
+        "Filing risk data",
+        "earnings_release",
+        "Missing filing_risk",
+        "Management did not provide FY27 capex guidance",
+    ]
+    cleaned = normalize_missing_information(
+        entries,
+        status="completed",
+        source_types_missing=["earnings_release", "filing_risk"],
+    )
+    assert cleaned == ["Management did not provide FY27 capex guidance"]
+
+
+@pytest.mark.parametrize("status", ["insufficient_data", "failed"])
+def test_normalize_missing_information_preserves_all_entries_when_not_completed(status):
+    entries = ["Earnings release data", "Filing risk data"]
+    preserved = normalize_missing_information(
+        entries,
+        status=status,
+        source_types_missing=["earnings_release", "filing_risk"],
+    )
+    assert preserved == entries
+
+
+def test_apply_fundamental_policy_normalizes_missing_information_defensively():
+    response = _response(decision="trade", checklist_score=9, warnings=[])
+    request = _request().model_copy(
+        update={
+            "coverage": _request().coverage.model_copy(
+                update={"source_types_missing": ["earnings_release", "filing_risk"]}
+            )
+        }
+    )
+    assessment = _assessment(request, adjustment=0, accepted=True)
+    assessment = assessment.model_copy(
+        update={
+            "response": assessment.response.model_copy(
+                update={
+                    "missing_information": [
+                        "Earnings release data",
+                        "Filing risk data",
+                        "Management did not provide FY27 capex guidance",
+                    ]
+                }
+            )
+        }
+    )
+
+    effect = apply_fundamental_policy(
+        mode="enforced",
+        deterministic_response=response,
+        request=request,
+        assessment_result=assessment,
+    )
+
+    assert effect.missing_information == ["Management did not provide FY27 capex guidance"]
+    assert effect.source_types_missing == ["earnings_release", "filing_risk"]
+
+
+def test_normalize_missing_information_strips_no_data_available_and_keeps_genuine_gaps():
+    entries = [
+        "Earnings release",
+        "Missing earnings release data.",
+        "No filing risk data available",
+        "Missing Q4 earnings guidance in management commentary",
+    ]
+    cleaned = normalize_missing_information(
+        entries,
+        status="completed",
+        source_types_missing=["earnings_release", "filing_risk"],
+    )
+    assert cleaned == ["Missing Q4 earnings guidance in management commentary"]
 
 
 def _response(*, decision: str, checklist_score: int, warnings: list[str]) -> AnalyzeResponse:

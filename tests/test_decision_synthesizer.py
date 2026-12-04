@@ -9,7 +9,8 @@ import pytest
 from pydantic import ValidationError
 
 from app.schemas.critique import AnalystFinding, AnalystView, CritiqueObjection, CritiqueRevisionTarget
-from app.schemas.synthesis import DecisionSynthesisRequest
+from app.schemas.memo import DecisionMemoItem
+from app.schemas.synthesis import DecisionMemoResponse, DecisionSynthesisRequest
 from app.services.decision_synthesizer import (
     PROMPT_VERSION,
     DecisionSynthesizer,
@@ -20,6 +21,7 @@ from app.services.decision_synthesizer import (
     build_decision_synthesizer_prompt,
     build_deterministic_fallback,
     render_decision_memo,
+    validate_decision_memo,
 )
 
 
@@ -314,3 +316,82 @@ def test_revision_routing_fields_preserve_baseline_context_hash_and_render_promp
     assert "Structured critic revision routing" in prompt
     assert "model:1->key_reasons:add_citations" in prompt
     assert "Objection [model:1]" in prompt
+
+
+def test_prompt_instructs_cited_risks_invalidation_and_qualitative_thesis():
+    request = _request()
+    prompt = build_decision_synthesizer_prompt(request)
+
+    assert "Keep the thesis concise and qualitative" in prompt
+    assert "populate key_risks with cited items" in prompt
+    assert "emit key_risks: []" in prompt
+    assert "what_would_change: Populate with concrete invalidation" in prompt
+    assert "emit what_would_change: []" in prompt
+
+
+@pytest.mark.parametrize(
+    ("thesis", "reasons"),
+    [
+        ("RSI at 60 supports the bullish momentum view.", ["Momentum supports the baseline."]),
+        ("Revenue growth of 0.18 exceeds the deterministic threshold.", ["revenue_growth: 0.18 > 0.15 min"]),
+    ],
+)
+def test_validate_decision_memo_accepts_grounded_number_in_thesis(thesis, reasons):
+    values = _request_values(baseline_decision="trade", allowed_decisions=["trade", "watchlist", "no_trade"])
+    values["reasons"] = reasons
+    request = build_decision_synthesis_request(**values)
+    payload = json.loads(_response(request))
+    payload["thesis"] = thesis
+    memo_response = DecisionMemoResponse.model_validate(payload)
+
+    validation = validate_decision_memo(memo_response, request)
+
+    assert validation.accepted is True
+    assert validation.reason_codes == []
+
+
+def test_validate_decision_memo_rejects_ungrounded_number_in_thesis():
+    request = _request()
+    payload = json.loads(_response(request))
+    payload["thesis"] = "Revenue growth of 99% makes this compelling."
+    memo_response = DecisionMemoResponse.model_validate(payload)
+
+    validation = validate_decision_memo(memo_response, request)
+
+    assert validation.accepted is False
+    assert "unsupported_numeric_claim" in validation.reason_codes
+
+
+def test_validate_decision_memo_still_enforces_item_citations_and_risk_number_mismatch():
+    request = _request()
+    payload = json.loads(_response(request))
+    payload["key_risks"] = [{"claim": "RSI could fall below 40.", "metric_ids": [], "chunk_ids": [], "warning_codes": []}]
+    payload["what_would_change"] = [
+        {"claim": "Momentum fades below 42.", "metric_ids": ["rsi:2026-09-08"], "chunk_ids": [], "warning_codes": []}
+    ]
+    uncited_validation = validate_decision_memo(DecisionMemoResponse.model_validate(payload), request)
+    assert uncited_validation.accepted is False
+    assert "uncited_claim" in uncited_validation.reason_codes
+    assert "unsupported_numeric_claim" in uncited_validation.reason_codes
+
+    values = _request_values(baseline_decision="trade", allowed_decisions=["trade", "watchlist", "no_trade"])
+    values["reasons"] = ["Support sits near 8."]
+    risk_request = build_decision_synthesis_request(**values)
+    risk_mismatch_payload = json.loads(_response(risk_request))
+    risk_mismatch_payload["thesis"] = "With stop loss at 8, the risk profile is bounded."
+    risk_validation = validate_decision_memo(
+        DecisionMemoResponse(
+            **{
+                **risk_mismatch_payload,
+                "key_risks": [
+                    DecisionMemoItem(
+                        claim="Momentum could weaken.",
+                        metric_ids=["rsi:2026-09-08"],
+                    ).model_dump()
+                ],
+            }
+        ),
+        risk_request,
+    )
+    assert risk_validation.accepted is False
+    assert "numeric_risk_mismatch" in risk_validation.reason_codes
