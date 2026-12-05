@@ -32,7 +32,7 @@ from agents.orchestration.constants import (
 )
 from agents.orchestration.registry import build_agent_registry
 from app.schemas.analyze import AnalysisTrace, AnalyzeResponse, TraceStep
-from app.schemas.critique import CritiqueRequest, DraftRecommendation
+from app.schemas.critique import CritiqueObjection, CritiqueRequest, DraftRecommendation
 from app.schemas.memo import DecisionMemo, DecisionMemoItem, SynthesizerEffect
 from app.schemas.synthesis import DecisionMemoResponse
 from app.services.critic_rules import evaluate_deterministic_objections
@@ -425,3 +425,60 @@ def test_synthesizer_report_has_scorecard_line_for_rejections_without_fallback()
 
     assert report["rejected_without_fallback_count"] == 0
     assert "| Rejected memos without fallback (must be 0) | 0 |" in _render_markdown(report)
+
+
+def test_synthesis_request_includes_critic_objection_warning_codes_deduplicated_and_sorted():
+    from app.services.decision_synthesizer import validate_decision_memo
+
+    response = _trade_response(warnings=["stale_price_data: 5 days old"])
+    objections = [
+        CritiqueObjection(
+            objection_id="det:technical_risk_flag_on_trade:1",
+            category="analyst_contradiction",
+            severity="medium",
+            source="deterministic",
+            claim="Technical analysis flags a high-materiality risk on a trade decision.",
+            warning_codes=[" technical_risk_flag_on_trade ", "stale_price_data", "   "],
+        ),
+        CritiqueObjection(
+            objection_id="det:custom:2",
+            category="internal_inconsistency",
+            severity="low",
+            source="deterministic",
+            claim="Additional deterministic objection.",
+            warning_codes=["alpha_objection_warning", "technical_risk_flag_on_trade"],
+        ),
+    ]
+
+    request = build_synthesis_request(
+        run_id="run-objection-codes",
+        response=response,
+        analyst_views=[],
+        as_of_date=AS_OF_DATE,
+        snapshot_at=SNAPSHOT_AT,
+        critic_objections=objections,
+    )
+
+    assert request.known_warning_codes == [
+        "alpha_objection_warning",
+        "stale_price_data",
+        "technical_risk_flag_on_trade",
+    ]
+
+    revised_memo = DecisionMemoResponse(
+        run_id=request.run_id,
+        context_hash=request.context_hash,
+        proposed_decision="watchlist",
+        confidence=request.baseline_confidence,
+        thesis="Downgraded to watchlist because technical analysis flagged a high-materiality risk.",
+        key_risks=[
+            DecisionMemoItem(
+                claim="Technical analysis flags a high-materiality risk for the position.",
+                warning_codes=["technical_risk_flag_on_trade"],
+            )
+        ],
+    )
+    validation = validate_decision_memo(revised_memo, request)
+
+    assert validation.accepted is True
+    assert validation.reason_codes == []

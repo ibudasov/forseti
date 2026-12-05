@@ -7,7 +7,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Collection, Iterable
 
 import requests
 
@@ -21,22 +21,34 @@ EDGAR_SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 EDGAR_FILING_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{document}"
 EDGAR_INDEX_JSON_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/index.json"
 
-_HTML_BREAK_RE = re.compile(r"</?(?:div|p|br|tr|li|table|h\d|section|article)[^>]*>", re.IGNORECASE)
+_HTML_BREAK_RE = re.compile(
+    r"</?(?:div|p|br|tr|li|table|h\d|section|article|hr|blockquote|dd|dt|ul|ol|pre|thead|tbody|tfoot)\b[^>]*>",
+    re.IGNORECASE,
+)
+_HTML_CELL_RE = re.compile(r"</?(?:td|th)\b[^>]*>", re.IGNORECASE)
 _TAG_RE = re.compile(r"<[^>]+>")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
 _WORD_RE = re.compile(r"[A-Za-z]{2,}")
 _ITEM_202_RE = re.compile(r"\bitem\s+2\.?02\b", re.IGNORECASE)
 _EXHIBIT_99_1_TEXT_RE = re.compile(r"(?:exhibit|ex[._-]?)\s*99\.?1\b|\b99\.1\b", re.IGNORECASE)
+_EXCLUDED_EXHIBIT_99_RE = re.compile(
+    r"(?<![0-9])99(?:[-_.]?d|[-_.])?(?:0(?![0-9])|0[02-9]|1[0-9]|[2-9][0-9]?)(?![0-9])",
+    re.IGNORECASE,
+)
+_PRESS_RELEASE_TEXT_RE = re.compile(r"\b(?:press|earnings|news)\s+release\b", re.IGNORECASE)
+_INNERMOST_TR_RE = re.compile(r"<tr\b[^>]*>((?:(?!<tr\b).)*?)</tr>", re.IGNORECASE | re.DOTALL)
 _INDEX_DOC_RE = re.compile(
     r"(?:-index(?:-headers)?\.html?$|^r\d+\.htm$|^filingsummary\.xml$|^index.*\.htm$)",
     re.IGNORECASE,
 )
 _FULL_SUBMISSION_TXT_RE = re.compile(r"^\d{10}-\d{2}-\d{6}\.txt$")
 _EXHIBIT_99_1_NAME_RE = re.compile(
-    r"(?:ex(?:h|hibit)?[-_.]?99[-_.]?1(?![0-9])|(?<![0-9])99[-_.]?1(?![0-9]))",
+    r"(?:ex(?:h|hibit)?[-_.]?99[-_.d]?1(?![0-9])|(?<![0-9])99[-_.d]?1(?![0-9]))",
     re.IGNORECASE,
 )
 _PRESS_RELEASE_NAME_RE = re.compile(
-    r"(?:press[-_.]?release|earnings[-_.]?release|ex(?:h|hibit)?[-_.]?99\b)",
+    r"(?:(?:press|earnings|news)[-_.]?rel(?:ease|ea)?|earningsre|"
+    r"ex(?:h|hibit)?[-_.]?99(?![-_.d]?[02-9]|[-_.d]?1[0-9]))",
     re.IGNORECASE,
 )
 _ITEM_CODE_RE = re.compile(r"^(\d+(?:\.\d+)?[A-Za-z]?)\b")
@@ -202,9 +214,11 @@ def _normalize_html(raw: str) -> str:
     if _HTML_BREAK_RE.search(text):
         text = re.sub(r"\r?\n", " ", text)
     text = _HTML_BREAK_RE.sub("\n", text)
-    text = _TAG_RE.sub(" ", text)
+    text = _HTML_CELL_RE.sub(" ", text)
+    text = _TAG_RE.sub("", text)
     text = html.unescape(text)
     text = text.replace("\xa0", " ")
+    text = _ZERO_WIDTH_RE.sub("", text)
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n{2,}", "\n\n", text)
     return text.strip()
@@ -321,38 +335,108 @@ def _is_valid_exhibit_filename(name: str, primary_document: str) -> bool:
     return not (_INDEX_DOC_RE.search(lower) or _FULL_SUBMISSION_TXT_RE.match(lower))
 
 
-def _exhibit_href_names(filing_html: str) -> set[str]:
+def _clean_exhibit_href(href: str) -> str:
+    return href.split("#", 1)[0].split("?", 1)[0].rsplit("/", 1)[-1].strip()
+
+
+def _enclosing_row_text(pos: int, row_spans: list[tuple[int, int, str]]) -> str:
+    for start, end, row_text in row_spans:
+        if start <= pos < end:
+            return row_text
+    return ""
+
+
+def _classify_single_anchor(
+    lower_href: str,
+    label: str,
+    row_text: str,
+    exhibit_99_1_hrefs: set[str],
+    press_release_hrefs: set[str],
+    excluded_hrefs: set[str],
+) -> None:
+    row_has_99_1 = bool(row_text and _EXHIBIT_99_1_TEXT_RE.search(row_text))
+    row_has_other_99 = bool(row_text and _EXCLUDED_EXHIBIT_99_RE.search(row_text))
+    if (
+        _EXHIBIT_99_1_TEXT_RE.search(label)
+        or _EXHIBIT_99_1_NAME_RE.search(lower_href)
+        or (row_has_99_1 and not row_has_other_99)
+    ):
+        exhibit_99_1_hrefs.add(lower_href)
+    elif row_has_other_99 and not row_has_99_1:
+        excluded_hrefs.add(lower_href)
+    elif _PRESS_RELEASE_TEXT_RE.search(label):
+        press_release_hrefs.add(lower_href)
+
+
+def _classify_exhibit_hrefs(filing_html: str) -> tuple[set[str], set[str], set[str]]:
     if not filing_html:
-        return set()
-    names: set[str] = set()
-    for href, label in _ANCHOR_HREF_RE.findall(filing_html):
-        clean_href = href.split("#", 1)[0].split("?", 1)[0].rsplit("/", 1)[-1].strip()
+        return set(), set(), set()
+    row_spans = [
+        (match.start(), match.end(), _normalize_html(match.group(1)))
+        for match in _INNERMOST_TR_RE.finditer(filing_html)
+    ]
+    exhibit_99_1_hrefs: set[str] = set()
+    press_release_hrefs: set[str] = set()
+    excluded_hrefs: set[str] = set()
+    for match in _ANCHOR_HREF_RE.finditer(filing_html):
+        clean_href = _clean_exhibit_href(match.group(1))
         if not clean_href:
             continue
-        if _EXHIBIT_99_1_TEXT_RE.search(label) or _EXHIBIT_99_1_NAME_RE.search(clean_href):
-            names.add(clean_href.lower())
-    return names
+        label = _normalize_html(match.group(2))
+        row_text = _enclosing_row_text(match.start(), row_spans)
+        _classify_single_anchor(
+            clean_href.lower(),
+            label,
+            row_text,
+            exhibit_99_1_hrefs,
+            press_release_hrefs,
+            excluded_hrefs,
+        )
+    return exhibit_99_1_hrefs, press_release_hrefs, excluded_hrefs
+
+
+def _exhibit_href_names(filing_html: str) -> set[str]:
+    return _classify_exhibit_hrefs(filing_html)[0]
+
+
+def _is_excluded_exhibit_candidate(
+    lower: str,
+    metadata_blob: str,
+    href_names: set[str],
+    excluded_href_names: Collection[str],
+) -> bool:
+    if _EXCLUDED_EXHIBIT_99_RE.search(lower) and not _EXHIBIT_99_1_NAME_RE.search(lower):
+        return True
+    if _EXCLUDED_EXHIBIT_99_RE.search(metadata_blob) and not _EXHIBIT_99_1_NAME_RE.search(metadata_blob):
+        return True
+    return lower in excluded_href_names and lower not in href_names
 
 
 def _score_exhibit_entry(
     entry: dict[str, Any],
     primary_document: str,
     href_names: set[str],
+    release_href_names: Collection[str] = (),
+    excluded_href_names: Collection[str] = (),
 ) -> tuple[tuple[int, int], str] | None:
     name = entry.get("name")
     if not isinstance(name, str) or not _is_valid_exhibit_filename(name, primary_document):
         return None
     lower = name.lower()
+    metadata_blob = " ".join(str(entry.get(key, "")) for key in ("type", "description"))
+    if _is_excluded_exhibit_candidate(lower, metadata_blob, href_names, excluded_href_names):
+        return None
     ext_rank = 0 if lower.endswith((".htm", ".html")) else 1
     if _EXHIBIT_99_1_NAME_RE.search(lower):
         return ((0, ext_rank), name)
-    metadata_blob = " ".join(str(entry.get(key, "")) for key in ("type", "description"))
     if _EXHIBIT_99_1_NAME_RE.search(metadata_blob):
         return ((1, ext_rank), name)
     if lower in href_names:
         return ((2, ext_rank), name)
-    if _PRESS_RELEASE_NAME_RE.search(lower):
+    if lower in release_href_names:
         return ((3, ext_rank), name)
+    if _PRESS_RELEASE_NAME_RE.search(lower):
+        return ((4, ext_rank), name)
     return None
 
 
@@ -367,12 +451,18 @@ def _select_exhibit_candidates(
     entries = directory.get("item")
     if not isinstance(entries, list):
         return []
-    href_names = _exhibit_href_names(filing_html)
+    href_names, release_href_names, excluded_href_names = _classify_exhibit_hrefs(filing_html)
     scored: list[tuple[tuple[int, int], str]] = []
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        scored_entry = _score_exhibit_entry(entry, primary_document, href_names)
+        scored_entry = _score_exhibit_entry(
+            entry,
+            primary_document,
+            href_names,
+            release_href_names=release_href_names,
+            excluded_href_names=excluded_href_names,
+        )
         if scored_entry is not None:
             scored.append(scored_entry)
     scored.sort(key=lambda pair: pair[0])
