@@ -756,7 +756,7 @@ def test_critic_revision_citing_objection_only_chunk_id_passes_without_fallback(
 @pytest.mark.parametrize(
     ("initial_valid", "revision_valid", "expected_fallback", "expected_status"),
     [
-        (True, False, True, "degraded"),
+        (True, False, False, "completed"),
         (False, True, True, "degraded"),
         (False, False, True, "degraded"),
         (True, True, False, "completed"),
@@ -1116,3 +1116,158 @@ def test_cross_milestone_critic_and_synthesizer_retry_recovery_citing_critic_onl
         agentic_response=response,
         trace=response.trace,
     ) == []
+
+
+def test_revision_fallback_preserves_accepted_initial_memo_when_decision_unchanged(monkeypatch):
+    from app.services.decision_synthesizer import build_deterministic_fallback
+
+    baseline = _baseline(decision="watchlist", with_risk=False)
+    workflow, _ = _setup_blackboard_workflow(monkeypatch, baseline=baseline)
+
+    def _revise_critic(self, critique_request):
+        del self
+        return CritiqueResult(
+            response=CritiqueResponse(
+                run_id=critique_request.run_id,
+                context_hash=critique_request.context_hash,
+                status="completed",
+                verdict="revise",
+                objections=[
+                    CritiqueObjection(
+                        objection_id="obj_001",
+                        category="unsupported_claim",
+                        severity="medium",
+                        source="model",
+                        claim="Cite filing chunk.",
+                        chunk_ids=[10],
+                    )
+                ],
+                proposed_decision="watchlist",
+                proposed_confidence_penalty=0.10,
+                revision_instructions="Add citations.",
+                revision_objection_ids=["obj_001"],
+                summary="Revise with citations.",
+            ),
+            validation=CritiqueValidation(accepted=True),
+            model_name="offline-critic",
+            prompt_version="critic-guardrail.v1",
+        )
+
+    def _fallback_revision(self, **kwargs):
+        del self
+        typed_req = kwargs["typed_request"]
+        fallback_memo = build_deterministic_fallback(typed_req)
+        return _DecisionRevisionResult(
+            raw_output=render_decision_memo(fallback_memo, typed_req),
+            token_usage={"total_token_count": 4},
+            latency_ms=2.0,
+            typed_request=typed_req,
+            typed_result=DecisionMemoResult(
+                response=fallback_memo,
+                validation=DecisionMemoValidation(accepted=False, reason_codes=["unknown_warning_code"]),
+                rendered_memo=render_decision_memo(fallback_memo, typed_req),
+                used_fallback=True,
+                model_name="offline-synth",
+                prompt_version="decision-synthesizer.v1",
+            ),
+        )
+
+    monkeypatch.setattr(AgenticAnalysisWorkflow, "_review_critique", _revise_critic)
+    monkeypatch.setattr(AgenticAnalysisWorkflow, "_request_synthesis_revision", _fallback_revision)
+
+    response = workflow.analyze("NVDA", request=AnalyzeRequest(ticker="NVDA", as_of_date=AS_OF))
+
+    assert response.decision == "watchlist"
+    assert response.memo is not None
+    assert response.memo.thesis == "Initial thesis."
+    assert response.critic_effect is not None
+    assert response.critic_effect.revisions_performed == 1
+    assert response.trace.synthesizer_effect is not None
+    assert response.trace.synthesizer_effect.fallback_used is False
+    assert "unknown_warning_code" in response.trace.synthesizer_effect.validation_failures
+    synth_step = next(step for step in response.trace.steps if step.agent_name == "decision_synthesizer")
+    assert synth_step.status == "completed"
+    assert synth_step.output is not None
+    assert synth_step.output["used_fallback"] is False
+
+
+def test_revision_fallback_does_not_preserve_initial_memo_after_decision_downgrade(monkeypatch):
+    from app.services.decision_synthesizer import build_deterministic_fallback
+
+    baseline = _baseline(decision="trade", with_risk=True)
+    workflow, _ = _setup_blackboard_workflow(monkeypatch, baseline=baseline)
+
+    def _downgrade_and_revise_critic(self, critique_request):
+        del self
+        return CritiqueResult(
+            response=CritiqueResponse(
+                run_id=critique_request.run_id,
+                context_hash=critique_request.context_hash,
+                status="completed",
+                verdict="revise",
+                objections=[
+                    CritiqueObjection(
+                        objection_id="obj_001",
+                        category="analyst_contradiction",
+                        severity="high",
+                        source="model",
+                        claim="Downgrade on conflict.",
+                        metric_ids=["revenue_growth:2026-06-30"],
+                    )
+                ],
+                proposed_decision="watchlist",
+                proposed_confidence_penalty=0.10,
+                revision_instructions="Downgrade to watchlist.",
+                revision_objection_ids=["obj_001"],
+                summary="Downgrade and revise.",
+            ),
+            validation=CritiqueValidation(accepted=True),
+            model_name="offline-critic",
+            prompt_version="critic-guardrail.v1",
+        )
+
+    def _fallback_revision(self, **kwargs):
+        del self
+        typed_req = kwargs["typed_request"].model_copy(
+            update={
+                "baseline_decision": "watchlist",
+                "allowed_decisions": ["watchlist", "no_trade"],
+                "entry_range": None,
+                "stop_loss": None,
+                "take_profit": None,
+                "risk_reward": None,
+                "position_size_eur": None,
+            }
+        )
+        fallback_memo = build_deterministic_fallback(typed_req)
+        return _DecisionRevisionResult(
+            raw_output=render_decision_memo(fallback_memo, typed_req),
+            token_usage={"total_token_count": 4},
+            latency_ms=2.0,
+            typed_request=typed_req,
+            typed_result=DecisionMemoResult(
+                response=fallback_memo,
+                validation=DecisionMemoValidation(accepted=False, reason_codes=["unknown_warning_code"]),
+                rendered_memo=render_decision_memo(fallback_memo, typed_req),
+                used_fallback=True,
+                model_name="offline-synth",
+                prompt_version="decision-synthesizer.v1",
+            ),
+        )
+
+    monkeypatch.setattr(AgenticAnalysisWorkflow, "_review_critique", _downgrade_and_revise_critic)
+    monkeypatch.setattr(AgenticAnalysisWorkflow, "_request_synthesis_revision", _fallback_revision)
+
+    response = workflow.analyze("NVDA", request=AnalyzeRequest(ticker="NVDA", as_of_date=AS_OF))
+
+    assert response.decision == "watchlist"
+    assert response.memo is not None
+    assert "no model claims were used" in response.memo.thesis
+    assert response.trace.synthesizer_effect is not None
+    assert response.trace.synthesizer_effect.fallback_used is True
+    synth_step = next(step for step in response.trace.steps if step.agent_name == "decision_synthesizer")
+    assert synth_step.status == "degraded"
+    assert synth_step.output is not None
+    assert synth_step.output["used_fallback"] is True
+    assert synth_step.output["reason"] == "synthesis_fallback"
+    assert "unknown_warning_code" in synth_step.output["detail"]

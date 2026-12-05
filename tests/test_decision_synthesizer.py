@@ -318,6 +318,7 @@ def test_revision_routing_fields_preserve_baseline_context_hash_and_render_promp
     assert "Structured critic revision routing" in prompt
     assert "model:1->key_reasons:add_citations" in prompt
     assert "Objection [model:1]" in prompt
+    assert "Never place objection_ids (e.g. obj_001) or objection categories" in prompt
 
 
 def test_synthesis_validates_thesis_and_excludes_domain_identifiers_and_dates():

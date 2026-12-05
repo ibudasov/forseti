@@ -92,7 +92,12 @@ from app.services.critique_context import (
     build_draft_from_response,
 )
 from app.services.cross_domain_tension import CrossDomainTensionResolution, resolve_cross_domain_tension
-from app.services.decision_synthesizer import DecisionSynthesizer, build_decision_memo, memo_hash
+from app.services.decision_synthesizer import (
+    DecisionSynthesizer,
+    build_decision_memo,
+    memo_hash,
+    render_decision_memo,
+)
 from app.services.fundamental_analyst import FundamentalAnalyst
 from app.services.fundamental_context import build_fundamental_analysis_request
 from app.services.fundamental_policy import apply_fundamental_policy
@@ -515,6 +520,7 @@ def _default_request_synthesis_revision(
         revision_targets=revision_targets,
         cross_domain_tension=typed_request.cross_domain_tension,
         supplemental_evidence_chunks=typed_request.supplemental_evidence_chunks,
+        known_metric_ids=typed_request.known_metric_ids,
     )
     started_at = time.monotonic()
     result = runtime.get_synthesizer().synthesize(revision_request)
@@ -842,6 +848,7 @@ def run_bounded_critic_revision(
     session_state: dict[str, Any],
     warnings: list[str],
     typed_synthesis_obj: Any = None,
+    initial_memo_result: DecisionMemoResult | None = None,
 ) -> BoundedRevisionOutcome:
     if MAX_CRITIC_REVISIONS != 1:
         raise ValueError("MAX_CRITIC_REVISIONS must remain 1 for the bounded critic loop.")
@@ -973,22 +980,71 @@ def run_bounded_critic_revision(
         )
         _merge_effect_reason_codes(effect, gate_effect.reason_codes)
 
+    effective_typed_result = revision_result.typed_result
+    effective_raw_output = revision_result.raw_output
     if revision_result.typed_result is not None and revision_result.typed_request is not None:
-        response.memo = build_decision_memo(revision_result.typed_result.response, revision_result.typed_request)
-        session_state[DRAFT_RECOMMENDATION_OUTPUT_KEY] = revision_result.typed_result.rendered_memo
+        effective_typed_result, effective_raw_output = _apply_revision_memo(
+            response=response,
+            session_state=session_state,
+            typed_result=revision_result.typed_result,
+            typed_request=revision_result.typed_request,
+            raw_output=revision_result.raw_output,
+            initial_memo_result=initial_memo_result,
+        )
 
     return BoundedRevisionOutcome(
         revisions_performed=1,
         rejected=False,
-        raw_output=revision_result.raw_output,
+        raw_output=effective_raw_output,
         latency_ms=revision_result.latency_ms,
         token_usage=dict(revision_result.token_usage),
         routing=routing,
         post_objections=post_objections,
         typed_request=revision_result.typed_request,
-        typed_result=revision_result.typed_result,
+        typed_result=effective_typed_result,
         gate_effect=gate_effect,
     )
+
+
+def _can_preserve_initial_memo(
+    initial_memo_result: DecisionMemoResult | None,
+    response: AnalyzeResponse,
+) -> bool:
+    return (
+        initial_memo_result is not None
+        and not initial_memo_result.used_fallback
+        and initial_memo_result.validation.accepted
+        and initial_memo_result.response.proposed_decision == response.decision
+    )
+
+
+def _apply_revision_memo(
+    *,
+    response: AnalyzeResponse,
+    session_state: dict[str, Any],
+    typed_result: DecisionMemoResult,
+    typed_request: DecisionSynthesisRequest,
+    raw_output: str,
+    initial_memo_result: DecisionMemoResult | None,
+) -> tuple[DecisionMemoResult, str]:
+    if typed_result.used_fallback and _can_preserve_initial_memo(initial_memo_result, response):
+        assert initial_memo_result is not None
+        preserved_response = initial_memo_result.response.model_copy(update={"confidence": response.confidence})
+        response.memo = build_decision_memo(preserved_response, typed_request)
+        rendered = render_decision_memo(preserved_response, typed_request)
+        session_state[DRAFT_RECOMMENDATION_OUTPUT_KEY] = rendered
+        preserved_result = initial_memo_result.model_copy(
+            update={
+                "response": preserved_response,
+                "rendered_memo": rendered,
+                "validation": typed_result.validation,
+                "used_fallback": False,
+            }
+        )
+        return preserved_result, rendered
+    response.memo = build_decision_memo(typed_result.response, typed_request)
+    session_state[DRAFT_RECOMMENDATION_OUTPUT_KEY] = typed_result.rendered_memo
+    return typed_result, raw_output
 
 
 class BlackboardFundamentalAgent(BaseAgent):
@@ -1474,6 +1530,7 @@ class BlackboardCriticAgent(BaseAgent):
             draft_memo_text=draft_text,
             session_state=state,
             warnings=warnings,
+            initial_memo_result=memo_result,
         )
         effect.revisions_performed = revision_outcome.revisions_performed
         effect.final_decision = response.decision

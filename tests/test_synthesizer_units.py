@@ -562,3 +562,48 @@ def test_synthesis_request_includes_critic_objection_chunk_ids_and_preserves_emp
     validation = validate_decision_memo(memo, objection_request)
     assert validation.accepted is True
     assert validation.reason_codes == []
+
+
+def test_synthesis_request_includes_critic_objection_chunk_ids_in_known_chunk_ids():
+    from app.services.decision_synthesizer import validate_decision_memo
+
+    response = _trade_response(decision="watchlist", warnings=[])
+    objections = [
+        CritiqueObjection(
+            objection_id="obj_001",
+            category="unsupported_claim",
+            severity="medium",
+            source="model",
+            claim="Filing chunk 31820 highlights cloud margin pressure.",
+            chunk_ids=[31820, 31816],
+        )
+    ]
+
+    request = build_synthesis_request(
+        run_id="run-objection-chunks",
+        response=response,
+        analyst_views=[],
+        as_of_date=AS_OF_DATE,
+        snapshot_at=SNAPSHOT_AT,
+        critic_objections=objections,
+    )
+
+    assert request.known_chunk_ids == [31816, 31820]
+
+    revised_memo = DecisionMemoResponse(
+        run_id=request.run_id,
+        context_hash=request.context_hash,
+        proposed_decision="watchlist",
+        confidence=request.baseline_confidence,
+        thesis="Held on watchlist while monitoring cloud margin pressure.",
+        key_risks=[
+            DecisionMemoItem(
+                claim="Filing highlights cloud margin pressure.",
+                chunk_ids=[31820],
+            )
+        ],
+    )
+    validation = validate_decision_memo(revised_memo, request)
+
+    assert validation.accepted is True
+    assert validation.reason_codes == []
