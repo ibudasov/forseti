@@ -15,6 +15,7 @@ import logging
 import math
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Protocol
@@ -22,6 +23,7 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 
 from app.domain.technical_facts import OPTIONAL_TECHNICAL_FACTS
+from app.domain.technicals import TechnicalRuleResult
 from app.schemas.technicals import (
     TechnicalAnalysisRequest,
     TechnicalAssessmentResponse,
@@ -66,6 +68,9 @@ _DECIMAL_OR_PERCENT_CLAIM = re.compile(
     r"|\d{1,3}(?:,\d{3})+"
     r")"
 )
+_RULE_GROUNDED_NUMBER = re.compile(
+    r"(?<![\w.])(?<!\d,)(?<!\d-)[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?(?!\.\d)(?!,\d)(?![\w-])"
+)
 _DOWNWARD_WORDING = re.compile(
     r"\b(?:below|down|drawdown|drop(?:ped|ping|s)?|declin(?:e|ed|es|ing)|under)\b",
     re.IGNORECASE,
@@ -79,6 +84,12 @@ class _ClaimNumber:
     is_percent: bool
     is_unsigned: bool
     has_downward_context: bool
+
+
+@dataclass(frozen=True)
+class _RuleNumber:
+    value: float
+    is_percent: bool
 
 
 @dataclass(frozen=True)
@@ -162,14 +173,16 @@ class TechnicalAnalyst:
                 model_name=self.model_port.model_name,
             )
 
-        prompt = build_technical_analyst_prompt(request)
+        base_prompt = build_technical_analyst_prompt(request)
         started_at = time.monotonic()
         token_usage: dict[str, int] = {}
         last_reason_codes = ["model_failure"]
+        retry_feedback_reasons: list[str] = []
         raw_output = ""
         for attempt in range(self.max_retries + 1):
+            attempt_prompt = _append_retry_feedback(base_prompt, retry_feedback_reasons)
             try:
-                model_output = self.model_port.generate(prompt)
+                model_output = self.model_port.generate(attempt_prompt)
                 raw_output = model_output.text
                 token_usage = model_output.token_usage
                 response = _parse_response(raw_output)
@@ -181,6 +194,7 @@ class TechnicalAnalyst:
             except (json.JSONDecodeError, ValidationError, ValueError) as exc:
                 last_reason_codes = [_format_parse_error(exc)]
                 if attempt < self.max_retries:
+                    retry_feedback_reasons = last_reason_codes
                     continue
                 break
 
@@ -201,6 +215,7 @@ class TechnicalAnalyst:
                 validation.reason_codes,
             )
             last_reason_codes = validation.reason_codes
+            retry_feedback_reasons = validation.reason_codes
 
         latency_ms = (time.monotonic() - started_at) * 1000
         return _fallback_result(
@@ -228,7 +243,8 @@ def build_technical_analyst_prompt(request: TechnicalAnalysisRequest) -> str:
         "Never output markdown, prose outside JSON, tool calls, or extra keys.\n"
         "Never compute new indicator values; only reference facts by metric_id from the request.\n"
         "Copy metric_id strings verbatim from request.facts (never invent IDs, drop the date suffix, or use bare names).\n"
-        "Every number you write in a claim must equal the value of one of that finding's cited facts.\n"
+        "State fact values directly and avoid introducing numeric thresholds or benchmarks not present in the "
+        "cited fact or its matching deterministic rule in request.deterministic_result.rule_results.\n"
         f"Keep proposed_score_adjustment within [{request.allowed_adjustment_min}, {request.allowed_adjustment_max}]; "
         "it is downgrade-only.\n"
         "Use -1 for one well-supported technical risk the deterministic rules miss, and -2 for a severe one "
@@ -280,11 +296,12 @@ def validate_technical_assessment(
     request: TechnicalAnalysisRequest,
 ) -> TechnicalAssessmentValidation:
     known_metrics = _known_metrics(request)
+    rule_results = request.deterministic_result.rule_results
     reason_codes = [
         *_validate_identity(response, request),
         *_validate_bounds(response, request),
         *_validate_citations(response, known_metrics),
-        *_validate_numeric_claims(response, known_metrics),
+        *_validate_numeric_claims(response, known_metrics, rule_results),
         *_validate_negative_adjustment_support(response),
     ]
     return TechnicalAssessmentValidation(accepted=not reason_codes, reason_codes=_deduplicated(reason_codes))
@@ -323,9 +340,10 @@ def _validate_citations(
 def _validate_numeric_claims(
     response: TechnicalAssessmentResponse,
     known_metrics: dict[str, tuple[Decimal | None, str]],
+    rule_results: Sequence[TechnicalRuleResult] = (),
 ) -> list[str]:
     for finding in _all_findings(response):
-        if not _claim_numbers_are_cited(finding, known_metrics):
+        if not _claim_numbers_are_cited(finding, known_metrics, rule_results):
             return ["uncited_numeric_claim"]
     return []
 
@@ -343,14 +361,61 @@ def _validate_negative_adjustment_support(response: TechnicalAssessmentResponse)
 def _claim_numbers_are_cited(
     finding: TechnicalFinding,
     known_metrics: dict[str, tuple[Decimal | None, str]],
+    rule_results: Sequence[TechnicalRuleResult] = (),
 ) -> bool:
     claim_numbers = _extract_claim_numbers(finding.claim)
     if not claim_numbers:
         return True
     cited_facts = [known_metrics[metric_id] for metric_id in finding.metric_ids if metric_id in known_metrics]
+    cited_rule_numbers = _cited_rule_numbers(finding.metric_ids, rule_results)
     return all(
         any(_number_matches_fact(number, fact_value, unit) for fact_value, unit in cited_facts)
+        or any(_number_matches_rule_number(number, rule_number) for rule_number in cited_rule_numbers)
         for number in claim_numbers
+    )
+
+
+def _cited_rule_numbers(
+    finding_metric_ids: Sequence[str],
+    rule_results: Sequence[TechnicalRuleResult],
+) -> list[_RuleNumber]:
+    cited_ids = set(finding_metric_ids)
+    if not cited_ids:
+        return []
+    grounded: list[_RuleNumber] = []
+    for rule in rule_results:
+        if cited_ids & set(rule.metric_ids):
+            grounded.extend(_extract_rule_grounded_numbers(rule.explanation))
+    return grounded
+
+
+def _extract_rule_grounded_numbers(explanation: str) -> list[_RuleNumber]:
+    numbers: list[_RuleNumber] = []
+    for match in _RULE_GROUNDED_NUMBER.finditer(explanation):
+        raw = match.group(0)
+        is_percent = raw.endswith("%")
+        parsed = _parse_number(raw[:-1] if is_percent else raw)
+        if parsed is None:
+            continue
+        numbers.append(_RuleNumber(value=parsed, is_percent=is_percent))
+    return numbers
+
+
+def _number_matches_rule_number(claim_number: _ClaimNumber, rule_number: _RuleNumber) -> bool:
+    if claim_number.is_percent != rule_number.is_percent:
+        return False
+    return math.isclose(claim_number.value, rule_number.value, rel_tol=0.0, abs_tol=_RAW_VALUE_TOLERANCE)
+
+
+def _append_retry_feedback(base_prompt: str, reason_codes: list[str]) -> str:
+    if not reason_codes:
+        return base_prompt
+    reasons_text = ", ".join(reason_codes)
+    return (
+        f"{base_prompt}\n"
+        f"Previous attempt failed validation with reason_codes: {reasons_text}. "
+        "Fix every listed issue, copy run_id, context_hash, and metric_ids verbatim from the request, "
+        "and keep every number in claims grounded in the cited fact or matching deterministic rule."
     )
 
 

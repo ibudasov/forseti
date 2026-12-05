@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
-from app.db.models import DocumentChunk, SourceQualityTier, SourceType
+from app.db.models import DocumentChunk, SectorTag, SourceQualityTier, SourceType
 from app.db.repository import upsert_document_chunks
+from app.rag import coverage as coverage_module
 from app.rag.coverage import build_coverage_report
-from app.rag.ingestion.base import SourceCoverage
+from app.rag.ingestion.base import IngestionResult, SourceCoverage
 
 
 def test_build_coverage_report_combines_stored_and_live_results(db_engine, monkeypatch):
@@ -59,3 +61,76 @@ def test_build_coverage_report_combines_stored_and_live_results(db_engine, monke
     assert business_row["chunk_count"] == 1
     assert business_row["status"] == "available"
     assert transcript_row["status"] == "unavailable"
+
+
+def test_build_coverage_report_live_accepts_string_enum_and_missing_sector_tag(monkeypatch):
+    captured_sectors: list[str] = []
+
+    class _StubIngestor:
+        def __init__(self, source_type: SourceType, tier: SourceQualityTier, detail: str) -> None:
+            self._source_type = source_type
+            self._tier = tier
+            self._detail = detail
+
+        def fetch(self, ticker: str) -> IngestionResult:
+            return IngestionResult(
+                documents=[],
+                coverage=[
+                    SourceCoverage(
+                        ticker=ticker,
+                        source_type=self._source_type,
+                        source_quality_tier=self._tier,
+                        status="available",
+                        detail=self._detail,
+                    )
+                ],
+            )
+
+    class _StubSectorIngestor(_StubIngestor):
+        def __init__(self, sector: str) -> None:
+            captured_sectors.append(sector)
+            super().__init__(SourceType.sector_news, SourceQualityTier.secondary_reputable, f"sector:{sector}")
+
+    monkeypatch.setattr(coverage_module, "summarize_document_coverage", lambda ticker, engine=None: [])
+    monkeypatch.setattr(
+        coverage_module,
+        "get_settings",
+        lambda: SimpleNamespace(EDGAR_USER_AGENT="Forseti/test", EARNINGS_TRANSCRIPT_URL_TEMPLATE=None),
+    )
+    monkeypatch.setattr(
+        coverage_module,
+        "SECEdgarIngestor",
+        lambda user_agent: _StubIngestor(SourceType.filing_risk, SourceQualityTier.primary_regulatory, "edgar_ok"),
+    )
+    monkeypatch.setattr(
+        coverage_module,
+        "CompanyNewsIngestor",
+        lambda: _StubIngestor(SourceType.company_news, SourceQualityTier.secondary_reputable, "news_ok"),
+    )
+    monkeypatch.setattr(
+        coverage_module,
+        "EarningsCallIngestor",
+        lambda transcript_url_template=None: _StubIngestor(
+            SourceType.earnings_call_transcript, SourceQualityTier.unknown, "transcript_unavailable"
+        ),
+    )
+    monkeypatch.setattr(coverage_module, "SectorNewsIngestor", _StubSectorIngestor)
+
+    monkeypatch.setattr(coverage_module, "get_security", lambda ticker, engine=None: SimpleNamespace(sector_tag="ai"))
+    report_str = build_coverage_report("MSFT", live=True)
+    sector_row_str = next(row for row in report_str["sources"] if row["source_type"] == SourceType.sector_news.value)
+    assert sector_row_str["status"] == "available"
+    assert sector_row_str["detail"] == "sector:ai"
+
+    monkeypatch.setattr(
+        coverage_module, "get_security", lambda ticker, engine=None: SimpleNamespace(sector_tag=SectorTag.ai)
+    )
+    report_enum = build_coverage_report("MSFT", live=True)
+    sector_row_enum = next(row for row in report_enum["sources"] if row["source_type"] == SourceType.sector_news.value)
+    assert sector_row_enum["detail"] == "sector:ai"
+
+    monkeypatch.setattr(coverage_module, "get_security", lambda ticker, engine=None: None)
+    report_none = build_coverage_report("MSFT", live=True)
+    sector_row_none = next(row for row in report_none["sources"] if row["source_type"] == SourceType.sector_news.value)
+    assert sector_row_none["status"] == "missing"
+    assert captured_sectors == ["ai", "ai"]
