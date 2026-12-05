@@ -253,6 +253,11 @@ def _render_revision_routing_guidance(request: DecisionSynthesisRequest) -> str:
         lines.append(
             f"- Objection [{objection.objection_id}] ({objection.category}/{objection.severity}): {objection.claim}"
         )
+    lines.append(
+        "- Never place objection_ids (e.g. obj_001) or objection categories (e.g. analyst_contradiction, "
+        "unsupported_claim) into warning_codes unless they are explicitly listed in known_warning_codes; "
+        "cite valid metric_ids or chunk_ids instead."
+    )
     return "\n".join(lines) + "\n"
 
 
