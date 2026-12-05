@@ -59,7 +59,11 @@ def build_synthesis_request(
             critic_objections=critic_objections,
             extra_metric_ids=known_metric_ids,
         ),
-        known_chunk_ids=_known_chunk_ids(analyst_views, supplemental_evidence_chunks),
+        known_chunk_ids=_known_chunk_ids(
+            analyst_views,
+            supplemental_evidence_chunks,
+            critic_objections=critic_objections,
+        ),
         known_warning_codes=_known_warning_codes(
             response.warnings,
             response.diagnosis,
@@ -129,6 +133,8 @@ def _deterministic_metric_ids(response: AnalyzeResponse, *, as_of_date: date | N
 def _known_chunk_ids(
     analyst_views: Sequence[AnalystView],
     supplemental_evidence_chunks: Sequence[EvidenceChunkInput] = (),
+    *,
+    critic_objections: Sequence[CritiqueObjection] = (),
 ) -> list[int]:
     chunk_ids = {
         chunk_id
@@ -137,6 +143,11 @@ def _known_chunk_ids(
         for chunk_id in finding.chunk_ids
     }
     chunk_ids.update(chunk.chunk_id for chunk in supplemental_evidence_chunks)
+    chunk_ids.update(
+        chunk_id
+        for objection in critic_objections
+        for chunk_id in objection.chunk_ids
+    )
     return sorted(chunk_ids)
 
 
