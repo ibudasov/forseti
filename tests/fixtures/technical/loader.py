@@ -19,6 +19,7 @@ from app.db.models import AgentRun, AgentRunStep
 from app.schemas.analyze import AnalyzeResponse
 from app.schemas.critique import AnalystView
 from app.schemas.technicals import TechnicalAgentEffect, TechnicalAnalysisRequest
+from app.services.cost_model import price_usage
 from app.services.critique_context import build_analyst_views
 from app.services.technical_analyst import (
     ModelOutput,
@@ -28,6 +29,7 @@ from app.services.technical_analyst import (
 )
 from app.services.technical_policy import apply_technical_policy
 from app.services.token_pricing import token_totals
+from app.settings import get_settings
 
 from .factory import (
     build_analyze_response,
@@ -113,7 +115,7 @@ class TechnicalShadowReport:
     trend_state_distribution: dict[str, int]
     momentum_state_distribution: dict[str, int]
     latency_ms: dict[str, float]
-    token_usage: dict[str, float]
+    token_usage: dict[str, float | None]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -343,6 +345,14 @@ def build_shadow_report(runs: list[AgentRun], steps: list[AgentRunStep]) -> Tech
             total_tokens += observed_total
 
     run_count = len(shadow_runs)
+    estimated_cost_usd = price_usage(
+        get_settings().GEMINI_MODEL,
+        {
+            "prompt_token_count": total_prompt_tokens,
+            "candidates_token_count": total_candidate_tokens,
+            "total_token_count": total_tokens,
+        },
+    ).usd
     return TechnicalShadowReport(
         run_count=run_count,
         adjustment_distribution=dict(sorted(adjustment_distribution.items())),
@@ -355,6 +365,7 @@ def build_shadow_report(runs: list[AgentRun], steps: list[AgentRunStep]) -> Tech
             "prompt_token_count": float(total_prompt_tokens),
             "candidates_token_count": float(total_candidate_tokens),
             "total_token_count": float(total_tokens),
+            "estimated_cost_usd": estimated_cost_usd,
         },
     )
 
@@ -369,7 +380,7 @@ def render_shadow_markdown(report: TechnicalShadowReport) -> str:
         f"| decision_change_rate | {report.decision_change_rate:.3f} |",
         f"| latency_p50_ms | {report.latency_ms['p50']:.1f} |",
         f"| latency_p95_ms | {report.latency_ms['p95']:.1f} |",
-        f"| total_tokens | {int(report.token_usage['total_token_count'])} |",
+        f"| total_tokens | {int(report.token_usage.get('total_token_count') or 0)} |",
     ]
     for adjustment, count in report.adjustment_distribution.items():
         lines.append(f"| adjustment:{adjustment} | {count} |")

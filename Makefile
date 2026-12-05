@@ -553,7 +553,7 @@ scorecard: check-compose
 	@# image earlier in the pipeline, and rebuilding here would reprint Docker's
 	@# build log into the scorecard output that gets posted as a PR comment.
 	@# `docker compose run` builds the image automatically if it is missing.
-	$(DOCKER_COMPOSE) run --rm -T \
+	@$(DOCKER_COMPOSE) run --rm -T \
 		-e TEST_DATABASE_URL=$(TEST_DATABASE_URL) \
 		-e FUNDAMENTAL_AGENT_MODE=off \
 		-e TECHNICAL_AGENT_MODE=off \
@@ -567,7 +567,7 @@ scorecard: check-compose
 			--fail-on-regression
 
 scorecard-baseline: check-compose
-	$(DOCKER_COMPOSE) run --rm -T \
+	@$(DOCKER_COMPOSE) run --rm -T \
 		-e TEST_DATABASE_URL=$(TEST_DATABASE_URL) \
 		-e FUNDAMENTAL_AGENT_MODE=off \
 		-e TECHNICAL_AGENT_MODE=off \
@@ -580,7 +580,7 @@ scorecard-baseline: check-compose
 			--output docs/scorecard-baseline.json
 
 live-scorecard: check-compose
-	$(DOCKER_COMPOSE) run --rm \
+	@$(DOCKER_COMPOSE) run --rm -T \
 		--env-from-file .env \
 		-v "$$PWD/scripts:/app/scripts" \
 		-v "$$PWD/tests:/app/tests" \

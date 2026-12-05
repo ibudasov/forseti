@@ -374,6 +374,8 @@ def _metric_direction(name: str) -> MetricDirection:
         return _AGENT_EVAL_DIRECTIONS[name]
     if name.startswith("blocked_by:"):
         return _BLOCKED_BY_DIRECTION
+    if name.startswith("warning:"):
+        return _WARNING_DIRECTION
     return _WARNING_DIRECTION
 
 
@@ -428,10 +430,11 @@ def compare(baseline: Scorecard, current: Scorecard) -> ScorecardDelta:
 
     warning_keys = sorted(set(baseline.warning_counts) | set(current.warning_counts))
     for key in warning_keys:
+        metric_name = f"warning:{key}"
         changes.append(
             MetricChange(
-                name=f"warning:{key}",
-                direction=_metric_direction(key),
+                name=metric_name,
+                direction=_metric_direction(metric_name),
                 baseline=baseline.warning_counts.get(key, 0),
                 current=current.warning_counts.get(key, 0),
             )

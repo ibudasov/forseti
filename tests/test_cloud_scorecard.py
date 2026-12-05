@@ -4,6 +4,7 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, Sequence, Tuple
@@ -385,6 +386,19 @@ class TestIdentities:
 
         assert gcp2.check_identities(env).status is Status.FAIL
 
+    def test_handles_explicit_json_null_condition_bindings_and_members(self):
+        policy = fixture("project_policy")
+        for binding in policy["bindings"]:
+            if "condition" not in binding:
+                binding["condition"] = None
+        policy["bindings"].append({"role": "roles/viewer", "members": None, "condition": None})
+        env = environment({SERVICE_ACCOUNTS: fixture("service_accounts"), PROJECT_POLICY: policy})
+
+        assert gcp2.check_identities(env).status is Status.PASS
+
+        null_bindings_env = environment({SERVICE_ACCOUNTS: fixture("service_accounts"), PROJECT_POLICY: {"bindings": None}})
+        assert gcp2.check_identities(null_bindings_env).status is Status.FAIL
+
 
 class TestResourceGrants:
     def test_passes_and_ignores_owner_members(self):
@@ -417,6 +431,16 @@ class TestResourceGrants:
 
         assert outcome.status is Status.PENDING
         assert any(query[: len(SECRET_POLICY)] == SECRET_POLICY for query in env.gcloud.calls)
+
+    def test_handles_explicit_json_null_bindings_and_members(self):
+        secret_policy = fixture("secret_policy")
+        secret_policy["bindings"].append({"role": "roles/secretmanager.viewer", "members": None})
+        env = environment({SECRET_POLICY: secret_policy})
+
+        assert gcp2.check_resource_grants(env).status is Status.PASS
+
+        null_bindings_env = environment({SECRET_POLICY: {"bindings": None}})
+        assert gcp2.check_resource_grants(null_bindings_env).status is Status.FAIL
 
 
 class TestServiceAccountKeys:
@@ -991,6 +1015,36 @@ class TestUnexpectedWriters:
         for runtime in ("forseti-api", "forseti-jobs", "forseti-housekeeping", "forseti-scheduler"):
             assert runtime not in audit_filter
 
+    def test_excludes_google_system_service_agents_but_catches_human_and_non_mutator_sas(self):
+        manifest = json.loads((ROOT / "infra/terraform/bootstrap/identities.json").read_text())
+        audit_filter = exit_criteria._unexpected_writers_filter(manifest)
+        excluded_patterns = re.findall(r'NOT protoPayload\.authenticationInfo\.principalEmail=~"([^"]+)"', audit_filter)
+        assert len(excluded_patterns) == 2
+
+        def is_excluded(email: str) -> bool:
+            return any(re.search(pattern, email) for pattern in excluded_patterns)
+
+        for google_managed in (
+            "service-agent-manager@system.gserviceaccount.com",
+            "cloud-filer@system.gserviceaccount.com",
+            "service-123456789012@gcp-sa-aiplatform-re.iam.gserviceaccount.com",
+            "123456789012-compute@developer.gserviceaccount.com",
+            "123456789012@cloudservices.gserviceaccount.com",
+            "forseti-deployer@forseti-505116.iam.gserviceaccount.com",
+            "forseti-tf-apply@forseti-505116.iam.gserviceaccount.com",
+        ):
+            assert is_excluded(google_managed), f"Expected excluded: {google_managed}"
+
+        for unexpected_writer in (
+            "owner@example.com",
+            "human@system.example.com",
+            "forseti-verifier@forseti-505116.iam.gserviceaccount.com",
+            "forseti-tf-plan@forseti-505116.iam.gserviceaccount.com",
+            "forseti-api@forseti-505116.iam.gserviceaccount.com",
+            "forseti-jobs@forseti-505116.iam.gserviceaccount.com",
+        ):
+            assert not is_excluded(unexpected_writer), f"Expected flagged: {unexpected_writer}"
+
 
 class TestOpsWorkflow:
     def test_mints_a_masked_verifier_id_token_and_never_echoes_it(self):
@@ -1099,6 +1153,25 @@ class TestGcp5Checks:
             "annotations": {"run.googleapis.com/cloudsql-instances": f"{PROJECT}:europe-west4:forseti-pg"}
         }
         assert gcp5.check_job(environment({("run", "jobs", "describe"): cloud_run_annotated})).status is Status.PASS
+
+    @pytest.mark.parametrize(
+        "artifacts_volume",
+        [
+            {"name": "artifacts", "emptyDir": {}},
+            {"name": "artifacts", "gcs": None, "csi": None},
+            {"name": "artifacts", "csi": {"volumeAttributes": None}},
+            {"name": "artifacts", "gcs": {"bucket": "wrong-bucket"}},
+            {"name": "artifacts", "csi": {"volumeAttributes": {"bucketName": "wrong-bucket"}}},
+        ],
+    )
+    def test_job_check_fails_when_artifacts_mount_has_missing_or_wrong_bucket(self, artifacts_volume):
+        broken = self._job_payload()
+        broken["spec"]["template"]["spec"]["template"]["spec"]["volumes"][0] = artifacts_volume
+
+        outcome = gcp5.check_job(environment({("run", "jobs", "describe"): broken}))
+
+        assert outcome.status is Status.FAIL
+        assert "wrong artifacts bucket mount" in outcome.detail
 
     def test_scheduled_runs_distinguishes_manual_from_scheduled_provenance(self):
         verifier_sa = f"forseti-verifier@{PROJECT}.iam.gserviceaccount.com"

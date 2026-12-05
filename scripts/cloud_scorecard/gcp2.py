@@ -37,9 +37,9 @@ def _expected_roles(account: Dict[str, Any]) -> Set[RoleBinding]:
 def _actual_roles(policy: Dict[str, Any], email: str) -> Set[RoleBinding]:
     member = f"serviceAccount:{email}"
     return {
-        (binding["role"], "condition" in binding)
-        for binding in policy.get("bindings", [])
-        if member in binding.get("members", [])
+        (binding["role"], bool(binding.get("condition")))
+        for binding in (policy.get("bindings") or [])
+        if member in (binding.get("members") or [])
     }
 
 
@@ -80,8 +80,8 @@ def _managed_pairs(env: Environment, policy: Dict[str, Any]) -> Set[Tuple[str, s
     managed = {env.service_account_email(name) for name in _declared_accounts(env)}
     return {
         (member.removeprefix("serviceAccount:"), binding["role"])
-        for binding in policy.get("bindings", [])
-        for member in binding.get("members", [])
+        for binding in (policy.get("bindings") or [])
+        for member in (binding.get("members") or [])
         if member.removeprefix("serviceAccount:") in managed
     }
 

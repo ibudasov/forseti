@@ -151,11 +151,12 @@ def check_job(env: Environment) -> Outcome:
     if not artifacts_vol_name:
         problems.append("missing /mnt/artifacts mount")
     else:
-        bucket_name = (
-            volumes.get(artifacts_vol_name, {}).get("gcs", {}).get("bucket")
-            or volumes.get(artifacts_vol_name, {}).get("csi", {}).get("volumeAttributes", {}).get("bucketName")
-        )
-        if bucket_name and bucket_name != f"{env.project}-artifacts":
+        volume = volumes.get(artifacts_vol_name) or {}
+        gcs = volume.get("gcs") or {}
+        csi = volume.get("csi") or {}
+        volume_attrs = csi.get("volumeAttributes") or {}
+        bucket_name = gcs.get("bucket") or volume_attrs.get("bucketName")
+        if bucket_name != f"{env.project}-artifacts":
             problems.append("wrong artifacts bucket mount")
 
     if not _job_has_cloudsql_mount(job, mounts):

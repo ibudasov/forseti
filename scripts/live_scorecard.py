@@ -10,6 +10,7 @@ Combines:
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import sys
 from typing import Optional
@@ -57,7 +58,14 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _redirect_stdout_logs_to_stderr() -> None:
+    for handler in logging.getLogger().handlers:
+        if isinstance(handler, logging.StreamHandler) and handler.stream in (sys.stdout, sys.__stdout__):
+            handler.setStream(sys.stderr)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
+    _redirect_stdout_logs_to_stderr()
     from tests.fixtures.critic.loader import build_shadow_report as build_critic_shadow
     from tests.fixtures.technical.loader import build_shadow_report as build_technical_shadow
 
