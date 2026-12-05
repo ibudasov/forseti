@@ -15,7 +15,7 @@ TRUST_JOB = "forseti-trust-check"
 # check reuses that token, so 1800s stays inside the token lifetime.
 TRUST_JOB_TIMEOUT_SECONDS = 1800
 TRUST_POLL_INTERVAL_SECONDS = 20
-GOOGLE_MANAGED_ACCOUNT = r"@(gcp-sa-[a-z0-9-]+\.iam|cloudservices|developer)\.gserviceaccount\.com$"
+GOOGLE_MANAGED_ACCOUNT = r"@(gcp-sa-[a-z0-9-]+\.iam|cloudservices|developer|system)\.gserviceaccount\.com$"
 MUTATING_METHOD = r"(?i)(create|insert|update|patch|delete|setIamPolicy|undelete|replace)"
 IGNORED_CONNECT_METHOD = "cloudsql.instances.connect"
 MUTATING_ROLE_MARKERS = ("admin", "developer", "editor", "writer")

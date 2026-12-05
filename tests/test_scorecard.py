@@ -9,9 +9,14 @@ spread across all three decisions and a non-empty warning histogram.
 """
 from __future__ import annotations
 
+import io
 import json
+import logging
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
 
 from app.schemas.screening import ScreeningItem, ScreeningResponse
 from app.services.scorecard import (
@@ -29,6 +34,7 @@ from app.services.screening import run_screening
 # body) registers app.db.models on SQLModel.metadata *before* the db_engine
 # fixture's drop_all/create_all runs, matching the convention every other
 # DB-backed test file in this suite relies on.
+import scripts.scorecard as scorecard_script
 from scripts.scorecard import run_offline_agent_evals, seed_fixture
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "scorecard" / "universe.json"
@@ -277,6 +283,19 @@ class TestCompare:
         assert "baseline=1" in message
         assert "current=3" in message
 
+    def test_warning_colliding_with_neutral_core_metric_name_is_still_a_regression(self):
+        baseline = self._scorecard(warning_counts={})
+        current = self._scorecard(warning_counts={"trade_count": 1, "universe_size": 2})
+
+        delta = compare(baseline, current)
+
+        assert delta.has_regressions
+        regressions = {change.name: change for change in delta.regressions}
+        assert "warning:trade_count" in regressions
+        assert "warning:universe_size" in regressions
+        assert regressions["warning:trade_count"].direction is MetricDirection.LOWER_IS_BETTER
+        assert regressions["warning:universe_size"].direction is MetricDirection.LOWER_IS_BETTER
+
 
 def test_metric_direction_enum_has_exactly_three_values():
     assert {direction.value for direction in MetricDirection} == {
@@ -436,3 +455,59 @@ class TestAgentEvalsInScorecard:
         assert evals["fundamental"]["case_count"] > 0
         assert evals["technical"]["total_cases"] > 0
         assert evals["critic"]["total_cases"] > 0
+
+
+class TestScorecardStdoutLogging:
+    def test_redirect_stdout_logs_to_stderr_preserves_stringio_handlers(self):
+        root = logging.getLogger()
+        original_handlers = list(root.handlers)
+        stdout_handler = logging.StreamHandler(sys.stdout)
+        orig_stdout_handler = logging.StreamHandler(sys.__stdout__)
+        stringio_buffer = io.StringIO()
+        stringio_handler = logging.StreamHandler(stringio_buffer)
+        try:
+            root.handlers = [stdout_handler, orig_stdout_handler, stringio_handler]
+            scorecard_script._redirect_stdout_logs_to_stderr()
+        finally:
+            root.handlers = original_handlers
+
+        assert stdout_handler.stream is sys.stderr
+        assert orig_stdout_handler.stream is sys.stderr
+        assert stringio_handler.stream is stringio_buffer
+
+    @pytest.mark.parametrize("output_flag", ["--json", "--markdown"])
+    def test_main_emits_clean_stdout_without_info_logs(self, monkeypatch, capsys, output_flag):
+        root = logging.getLogger()
+        original_handlers = list(root.handlers)
+        original_level = root.level
+        stdout_handler = logging.StreamHandler(sys.stdout)
+        stdout_handler.setLevel(logging.INFO)
+        root.handlers = [stdout_handler]
+        root.setLevel(logging.INFO)
+
+        monkeypatch.setattr(scorecard_script, "_require_test_database_url", lambda: "postgresql://user:pass@host/db_test")
+        monkeypatch.setattr(scorecard_script, "_prepare_engine", lambda _url: object())
+        monkeypatch.setattr(scorecard_script, "seed_fixture", lambda _engine, _fixture: datetime(2026, 3, 1).date())
+        monkeypatch.setattr(scorecard_script, "run_offline_agent_evals", lambda: {})
+
+        def fake_screening(*, engine, today):
+            logging.getLogger("app.services.screening").info("screening_completed")
+            return _screening_response([_item("TRENDCORE", decision="trade", confidence=0.9)])
+
+        monkeypatch.setattr(scorecard_script, "run_screening", fake_screening)
+
+        try:
+            exit_code = scorecard_script.main(["--fixture", str(FIXTURE_PATH), output_flag])
+        finally:
+            root.handlers = original_handlers
+            root.setLevel(original_level)
+
+        captured = capsys.readouterr()
+        assert exit_code == 0
+        assert "screening_completed" not in captured.out
+        assert "screening_completed" in captured.err
+        if output_flag == "--json":
+            payload = json.loads(captured.out)
+            assert payload["engine_version"] == "v1.rules.0"
+        else:
+            assert captured.out.startswith("**Product Scorecard** — engine")

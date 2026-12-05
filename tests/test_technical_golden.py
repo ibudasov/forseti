@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 import pytest
 
 from app.db.models import AgentRun, AgentRunStep
+from app.settings import get_settings
 from scripts import eval_technical_agent as eval_script
 from tests.fixtures.technical.loader import (
     build_shadow_report,
@@ -24,6 +25,7 @@ from tests.fixtures.technical.loader import (
     live_technical_case_paths,
     load_technical_case,
     load_technical_cases,
+    render_shadow_markdown,
     render_suite_markdown,
     run_technical_case,
     technical_case_names,
@@ -326,3 +328,68 @@ def test_eval_script_live_mode_requires_vertex_project(monkeypatch):
 
     with pytest.raises(RuntimeError, match="VERTEX_AI_PROJECT"):
         eval_script.main(["--live", "--confirm-cost", "yes"])
+
+
+def _shadow_run_and_step(prompt_tokens: int, candidate_tokens: int):
+    run = AgentRun(
+        run_id="run-cost-1",
+        ticker="NVDA",
+        created_at=datetime(2026, 9, 28, tzinfo=timezone.utc),
+        total_latency_ms=15.0,
+        token_usage={},
+        warnings=[],
+        entered_agent_layer=True,
+        adk_event_count=1,
+        observed_agents=["technical_analyst"],
+        technical_agent_effect={
+            "mode": "shadow",
+            "applied_adjustment": 0,
+            "decision_changed": False,
+            "reason_codes": ["assessment_neutral"],
+            "trend_state": "uptrend",
+            "momentum_state": "stable",
+        },
+    )
+    step = AgentRunStep(
+        run_id="run-cost-1",
+        sequence=1,
+        agent_name="technical_analyst",
+        status="completed",
+        tool_calls=[],
+        latency_ms=100.0,
+        token_usage={
+            "prompt_token_count": prompt_tokens,
+            "candidates_token_count": candidate_tokens,
+            "total_token_count": prompt_tokens + candidate_tokens,
+        },
+        retries=0,
+    )
+    return [run], [step]
+
+
+def test_shadow_report_prices_tokens_handles_zero_and_unpriced_models(monkeypatch):
+    runs, steps = _shadow_run_and_step(100_000, 50_000)
+
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
+    get_settings.cache_clear()
+    try:
+        priced = build_shadow_report(runs, steps)
+        assert isinstance(priced.token_usage["estimated_cost_usd"], float)
+        assert priced.token_usage["estimated_cost_usd"] > 0.0
+        assert "| total_tokens | 150000 |" in render_shadow_markdown(priced)
+
+        zero_runs_report = build_shadow_report([], [])
+        assert zero_runs_report.token_usage["estimated_cost_usd"] == 0.0
+
+        zero_runs, zero_steps = _shadow_run_and_step(0, 0)
+        zero_tokens_report = build_shadow_report(zero_runs, zero_steps)
+        assert zero_tokens_report.token_usage["estimated_cost_usd"] == 0.0
+
+        monkeypatch.setenv("GEMINI_MODEL", "unpriced-test-model")
+        get_settings.cache_clear()
+        unpriced = build_shadow_report(runs, steps)
+        assert unpriced.token_usage["estimated_cost_usd"] is None
+        assert "| total_tokens | 150000 |" in render_shadow_markdown(unpriced)
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
