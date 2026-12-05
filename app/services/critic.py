@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, Sequence
 
 from pydantic import ValidationError
 
@@ -40,6 +41,13 @@ OBJECTION_CATEGORIES = (
     "internal_inconsistency",
 )
 _DECISION_RANK = {"no_trade": 0, "watchlist": 1, "trade": 2}
+_RETRY_PROMPT_MARKER = "Required JSON output schema:\n"
+_MAX_RETRY_FEEDBACK_TOKENS = 10
+_MAX_RETRY_TOKEN_CHARS = 80
+_MAX_ALLOWED_ID_ITEMS = 50
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_MARKER_RE = re.compile(r"Required JSON output schema:", re.IGNORECASE)
+_OBJECTION_VALUE_ERROR_RE = re.compile(r"^objections\.\d+:value_error$")
 
 
 @dataclass(frozen=True)
@@ -111,7 +119,8 @@ class Critic:
         self.max_retries = settings.AGENT_MAX_RETRIES if max_retries is None else max_retries
 
     def review(self, request: CritiqueRequest) -> CritiqueResult:
-        prompt = build_critic_prompt(request)
+        base_prompt = build_critic_prompt(request)
+        prompt = base_prompt
         started_at = time.monotonic()
         token_usage: dict[str, int] = {}
         validation_diagnostics: list[str] = []
@@ -127,6 +136,13 @@ class Critic:
                 last_error = error_code
                 validation_diagnostics = diagnostics
                 if attempt < self.max_retries:
+                    if not error_code.startswith("provider_error"):
+                        prompt = _build_retry_prompt(
+                            base_prompt,
+                            reason_codes=[error_code],
+                            diagnostics=diagnostics,
+                            request=request,
+                        )
                     continue
                 break
 
@@ -138,6 +154,13 @@ class Critic:
                     validation.reason_codes,
                 )
                 if attempt < self.max_retries:
+                    prompt = _build_retry_prompt(
+                        base_prompt,
+                        reason_codes=validation.reason_codes,
+                        diagnostics=[],
+                        request=request,
+                        response=parsed,
+                    )
                     continue
             latency_ms = (time.monotonic() - started_at) * 1000
             return CritiqueResult(
@@ -214,7 +237,14 @@ def build_critic_prompt(request: CritiqueRequest) -> str:
         f"Deterministic warning codes:\n{warning_codes_json}\n\n"
         "Objection categories:\n"
         f"{objection_categories_json}\n"
-        "Medium/high objections must cite at least one chunk_id, metric_id, or deterministic warning code.\n\n"
+        "Objection citation & conciseness rules:\n"
+        "- Every objection MUST include a non-empty claim and source \"model\".\n"
+        "- Every medium/high-severity objection MUST cite at least one exact ID in metric_ids (from Available "
+        "metric_ids), chunk_ids (from Evidence chunks), or warning_codes (from Deterministic warning codes); "
+        "if no specific citation ID applies, use severity \"low\" instead.\n"
+        "- warning_codes MUST contain ONLY exact strings present in Deterministic warning codes (keep "
+        "warning_codes: [] when Deterministic warning codes is []).\n"
+        "- Keep objections concise and deduplicated (at most 5 distinct, material objections).\n\n"
         "Authority:\n"
         f"- You may lower the decision label only.\n"
         f"- You may propose a confidence penalty between 0.0 and {request.max_confidence_penalty:.2f}.\n"
@@ -541,3 +571,128 @@ def _validation_error_diagnostics(exc: ValidationError) -> list[str]:
         location = ".".join(str(part) for part in error["loc"]) or "<root>"
         diagnostics.append(f"{location}:{error['type']}")
     return diagnostics
+
+
+def _sanitize_retry_token(value: object, *, max_chars: int = _MAX_RETRY_TOKEN_CHARS) -> str:
+    text = _CONTROL_CHARS_RE.sub(" ", str(value))
+    text = re.sub(r"\s+", " ", text).strip()
+    text = _MARKER_RE.sub("[redacted]", text)
+    if not text:
+        return "<empty>"
+    if len(text) > max_chars:
+        return text[: max_chars - 3] + "..."
+    return text
+
+
+def _format_retry_token_list(values: Sequence[object]) -> str:
+    if not values:
+        return "[]"
+    capped = [_sanitize_retry_token(value) for value in values[:_MAX_RETRY_FEEDBACK_TOKENS]]
+    if len(values) > _MAX_RETRY_FEEDBACK_TOKENS:
+        capped.append(f"+{len(values) - _MAX_RETRY_FEEDBACK_TOKENS} more")
+    return json.dumps(capped)
+
+
+def _format_allowed_id_list(values: Sequence[object]) -> str:
+    if not values:
+        return "[]"
+    shown = [str(value) for value in values[:_MAX_ALLOWED_ID_ITEMS]]
+    suffix = f" (+{len(values) - _MAX_ALLOWED_ID_ITEMS} more)" if len(values) > _MAX_ALLOWED_ID_ITEMS else ""
+    return json.dumps(shown) + suffix
+
+
+def _schema_diagnostic_feedback_lines(diagnostics: Sequence[str]) -> list[str]:
+    if not diagnostics:
+        return []
+    lines = [f"- Schema validation diagnostics: {_format_retry_token_list(diagnostics)}"]
+    if any(_OBJECTION_VALUE_ERROR_RE.match(diag) for diag in diagnostics):
+        lines.append(
+            "- Objection validation failed: every objection must have a non-empty claim, and every "
+            "medium/high-severity objection MUST include at least one valid ID in metric_ids, chunk_ids, "
+            "or warning_codes (or use severity \"low\" when no specific citation ID applies)."
+        )
+    if "<root>:value_error" in diagnostics:
+        lines.append(
+            "- Response consistency failed: provide a non-empty summary, unique objection_ids, "
+            "non-empty revision_instructions for verdict \"revise\", and at least one high-severity "
+            "objection for verdict \"reject\"."
+        )
+    return lines
+
+
+def _unknown_citation_feedback_lines(
+    *,
+    reason_codes: Sequence[str],
+    request: CritiqueRequest,
+    response: CritiqueResponse,
+) -> list[str]:
+    lines: list[str] = []
+    available_metrics = _available_metric_ids(request)
+    available_chunks = sorted({chunk.chunk_id for chunk in request.evidence_chunks})
+    available_warnings = list(request.deterministic_warnings)
+    if "unknown_metric_citation" in reason_codes:
+        bad = sorted({m for o in response.objections for m in o.metric_ids} - set(available_metrics))
+        lines.append(
+            f"- Invalid metric_ids emitted: {_format_retry_token_list(bad)}. "
+            f"Allowed metric_ids: {_format_allowed_id_list(available_metrics)}."
+        )
+    if "unknown_chunk_citation" in reason_codes:
+        bad_chunks = sorted({c for o in response.objections for c in o.chunk_ids} - set(available_chunks))
+        lines.append(
+            f"- Invalid chunk_ids emitted: {_format_retry_token_list(bad_chunks)}. "
+            f"Allowed chunk_ids: {_format_allowed_id_list(available_chunks)}."
+        )
+    if "unknown_warning_code" in reason_codes:
+        bad_warnings = sorted({w for o in response.objections for w in o.warning_codes} - set(available_warnings))
+        lines.append(
+            f"- Invalid warning_codes emitted: {_format_retry_token_list(bad_warnings)}. "
+            f"Allowed warning_codes: {_format_allowed_id_list(available_warnings)}."
+        )
+    return lines
+
+
+def _critique_validation_feedback_lines(
+    *,
+    reason_codes: Sequence[str],
+    request: CritiqueRequest,
+    response: CritiqueResponse | None,
+) -> list[str]:
+    if response is None:
+        return []
+    lines = _unknown_citation_feedback_lines(reason_codes=reason_codes, request=request, response=response)
+    if "unexpected_revision_routing" in reason_codes:
+        lines.append("- When verdict is not \"revise\", keep revision_objection_ids and revision_targets empty.")
+    if "unknown_revision_objection_id" in reason_codes:
+        known_ids = sorted({o.objection_id for o in response.objections})
+        lines.append(
+            f"- Every revision_objection_ids / revision_targets.objection_id must match an objection_id in "
+            f"objections: {_format_allowed_id_list(known_ids)}."
+        )
+    return lines
+
+
+def _build_retry_prompt(
+    base_prompt: str,
+    *,
+    reason_codes: Sequence[str],
+    diagnostics: Sequence[str],
+    request: CritiqueRequest,
+    response: CritiqueResponse | None = None,
+) -> str:
+    safe_reasons = [_sanitize_retry_token(code) for code in reason_codes[:_MAX_RETRY_FEEDBACK_TOKENS]]
+    lines = [
+        "Previous attempt validation errors:",
+        f"- Rejection reason_codes: {', '.join(safe_reasons)}",
+        *_schema_diagnostic_feedback_lines(diagnostics),
+        *_critique_validation_feedback_lines(
+            reason_codes=reason_codes,
+            request=request,
+            response=response,
+        ),
+        "- Fix every error above and return valid JSON matching the schema.",
+    ]
+    feedback_block = "\n".join(lines) + "\n\n"
+    if _RETRY_PROMPT_MARKER in base_prompt:
+        prefix, suffix = base_prompt.rsplit(_RETRY_PROMPT_MARKER, 1)
+        return f"{prefix}{feedback_block}{_RETRY_PROMPT_MARKER}{suffix}"
+    return f"{base_prompt}\n{feedback_block}"

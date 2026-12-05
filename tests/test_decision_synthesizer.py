@@ -690,3 +690,201 @@ def test_unknown_warning_code_exhausting_retries_falls_back_deterministically():
     assert result.validation.accepted is False
     assert "unknown_warning_code" in result.validation.reason_codes
     assert result.response.proposed_decision == request.baseline_decision
+
+
+def _msft_production_request() -> DecisionSynthesisRequest:
+    fundamental_view = AnalystView(
+        agent_name="fundamental_analyst",
+        status="completed",
+        overall_signal="positive",
+        findings=[
+            AnalystFinding(
+                finding_id="f1",
+                category="growth_quality",
+                direction="positive",
+                materiality="high",
+                claim="Microsoft demonstrates strong revenue growth, exceeding the benchmark.",
+                metric_ids=["revenue_growth_yoy:FY:2026-06-30:ratio:0001193125-26-323660"],
+                source_agent="fundamental_analyst",
+            ),
+            AnalystFinding(
+                finding_id="f2",
+                category="cash_flow_quality",
+                direction="positive",
+                materiality="high",
+                claim="The company generates substantial free cash flow.",
+                metric_ids=["free_cash_flow:FY:2026-06-30:USD:0001193125-26-323660"],
+                source_agent="fundamental_analyst",
+            ),
+        ],
+        summary=(
+            "Microsoft demonstrates robust revenue growth (17.8% YoY), substantial free cash flow "
+            "generation ($67B), and a healthy balance sheet with a low debt-to-equity ratio (0.09)."
+        ),
+    )
+    technical_view = AnalystView(
+        agent_name="technical_analyst",
+        status="completed",
+        overall_signal="strong_negative",
+        findings=[
+            AnalystFinding(
+                finding_id="t1",
+                category="trend",
+                direction="negative",
+                materiality="high",
+                claim="The closing price of 450.0000 is below the 50-day simple moving average of 516.7412.",
+                metric_ids=["close:2026-12-04", "sma_50:2026-12-04"],
+                source_agent="technical_analyst",
+            ),
+            AnalystFinding(
+                finding_id="t2",
+                category="momentum",
+                direction="negative",
+                materiality="high",
+                claim="The 14-day Relative Strength Index (RSI) is 27.0539, indicating oversold conditions.",
+                metric_ids=["rsi_14:2026-12-04"],
+                source_agent="technical_analyst",
+            ),
+            AnalystFinding(
+                finding_id="t3",
+                category="trend",
+                direction="negative",
+                materiality="medium",
+                claim="The 10-day percentage slope of the 50-day simple moving average is -0.0064.",
+                metric_ids=["sma50_slope_10d_pct:2026-12-05"],
+                source_agent="technical_analyst",
+            ),
+        ],
+        summary="Technical trend is weakening with RSI at 27.0539.",
+    )
+    values = _request_values(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    values.update(
+        ticker="MSFT",
+        entry_range=None,
+        stop_loss=None,
+        take_profit=None,
+        risk_reward=None,
+        position_size_eur=None,
+        time_stop_at=None,
+        reasons=[
+            "revenue_growth: revenue_growth: 0.18 > 0.15 min",
+            "fcf: fcf: 66987000000.00 > 0",
+        ],
+        analyst_views=[fundamental_view, technical_view],
+        known_metric_ids=[
+            "close:2026-12-04",
+            "free_cash_flow:FY:2026-06-30:USD:0001193125-26-323660",
+            "revenue_growth_yoy:FY:2026-06-30:ratio:0001193125-26-323660",
+            "rsi_14:2026-12-04",
+            "sma50_slope_10d_pct:2026-12-05",
+            "sma_50:2026-12-04",
+        ],
+    )
+    return build_decision_synthesis_request(**values)
+
+
+def test_synthesizer_grounds_rounded_numbers_ratio_percents_aliases_and_view_summary():
+    request = _msft_production_request()
+    memo = {
+        "schema_version": "1.0",
+        "run_id": request.run_id,
+        "context_hash": request.context_hash,
+        "proposed_decision": "watchlist",
+        "confidence": 0.64,
+        "thesis": "Strong fundamentals conflict with weakening technicals in Q1 2027 per Item 1A.",
+        "key_reasons": [
+            {
+                "claim": "Revenue growth of 18% exceeds the 15% threshold (17.8% YoY).",
+                "metric_ids": ["revenue_growth_yoy:FY:2026-06-30:ratio:0001193125-26-323660"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            },
+            {
+                "claim": "Substantial free cash flow generation reaches $67B.",
+                "metric_ids": ["free_cash_flow:FY:2026-06-30:USD:0001193125-26-323660"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            },
+        ],
+        "key_risks": [
+            {
+                "claim": "Closing price of 450 sits below the 50 day SMA of 516.74.",
+                "metric_ids": ["close:2026-12-04", "sma_50:2026-12-04"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            },
+            {
+                "claim": "14 day RSI fell to 27.05 while the 10 day slope is -0.64%.",
+                "metric_ids": ["rsi_14:2026-12-04", "sma50_slope_10d_pct:2026-12-05"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            },
+        ],
+        "what_would_change": [
+            {
+                "claim": "Reclaiming the 50 day SMA and improving RSI momentum would restore the setup.",
+                "metric_ids": ["close:2026-12-04", "rsi_14:2026-12-04"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            }
+        ],
+    }
+
+    result = DecisionSynthesizer(model_port=_FakeModel([json.dumps(memo)]), max_retries=0).synthesize(request)
+
+    assert result.validation.accepted is True
+    assert result.validation.reason_codes == []
+    assert result.used_fallback is False
+
+
+@pytest.mark.parametrize(
+    ("claim", "metric_ids"),
+    [
+        ("RSI jumped to 99.", ["rsi_14:2026-12-04"]),
+        ("RSI is 27.09 today.", ["rsi_14:2026-12-04"]),
+        ("10-day SMA50 slope turned positive at 0.64%.", ["sma50_slope_10d_pct:2026-12-05"]),
+        ("Revenue growth factor is 18 without percent.", ["revenue_growth_yoy:FY:2026-06-30:ratio:0001193125-26-323660"]),
+    ],
+)
+def test_synthesizer_rejects_fabricated_sign_flipped_or_over_rounded_numbers(claim, metric_ids):
+    request = _msft_production_request()
+    memo = {
+        "schema_version": "1.0",
+        "run_id": request.run_id,
+        "context_hash": request.context_hash,
+        "proposed_decision": "watchlist",
+        "confidence": 0.64,
+        "thesis": "Strong fundamentals conflict with weakening technicals.",
+        "key_reasons": [{"claim": claim, "metric_ids": metric_ids, "chunk_ids": [], "warning_codes": []}],
+        "key_risks": [],
+        "what_would_change": [],
+    }
+
+    validation = validate_decision_memo(DecisionMemoResponse.model_validate(memo), request)
+
+    assert validation.accepted is False
+    assert "unsupported_numeric_claim" in validation.reason_codes
+
+
+def test_synthesizer_rejects_integer_off_by_one_and_surfaces_unsupported_tokens_on_retry():
+    request = _request()
+    bad_payload = json.loads(_response(request))
+    bad_payload["key_reasons"] = [
+        {
+            "claim": "UNTRUSTED_PROSE_SECRET RSI is 61 instead of 60.",
+            "metric_ids": ["rsi:2026-09-08"],
+            "chunk_ids": [],
+            "warning_codes": [],
+        }
+    ]
+    model = _FakeModel([json.dumps(bad_payload), _response(request)])
+
+    result = DecisionSynthesizer(model_port=model, max_retries=1).synthesize(request)
+
+    assert result.validation.accepted is True
+    assert result.used_fallback is False
+    assert model.calls == 2
+    prefix = model.prompts[1].split("DecisionSynthesisRequest:\n", 1)[0]
+    assert "unsupported_numeric_claim" in prefix
+    assert '["61"]' in prefix
+    assert "UNTRUSTED_PROSE_SECRET" not in prefix

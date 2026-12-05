@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from dataclasses import dataclass
@@ -57,17 +58,34 @@ _MAX_ALLOWED_ID_ITEMS = 50
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _MARKER_RE = re.compile(r"DecisionSynthesisRequest:", re.IGNORECASE)
 _NUMBER_PATTERN = re.compile(r"(?<![\w.])[-+]?\d+(?:,\d{3})*(?:\.\d+)?%?")
+_METRIC_REASON_ALIASES: dict[str, tuple[str, ...]] = {
+    "revenue_growth_yoy": ("revenue_growth",),
+    "free_cash_flow": ("fcf",),
+    "vix_close": ("vix",),
+    "diluted_eps": ("eps_trend",),
+    "diluted_eps_growth_delta": ("eps_trend",),
+}
 _DOMAIN_IDENTIFIER_PATTERN = re.compile(
     r"\b\d{4}-\d{2}-\d{2}\b"
     r"|\b(?:19|20)\d{2}\s*[-–/]\s*(?:19|20)?\d{2,4}\b"
     r"|\b(?:10-[KQ]|8-K|20-F|6-K)(?:/A)?(?:'?s)?\b"
+    r"|\b(?:Item|Part)\s+\d+(?:\.\d+)?[A-Za-z]?\b"
+    r"|\bQ[1-4]\s*(?:FY)?(?:19|20)?\d{2}\b"
     r"|\b(?:RSI|SMA|EMA|ATR|MACD|ADX|CCI|OBV)-\d+\b"
     r"|\b(?:SMA|EMA)\s+(?:9|12|20|26|50|100|200)\b(?!\.\d|%)"
     r"|\b(?:RSI|ATR)\s+14\b(?!\.\d|%)"
-    r"|\b\d+-(?:day|week|month|year|bar|quarter|period)s?\b"
+    r"|\b\d+[-\s](?:day|week|month|year|bar|quarter|period)s?\b"
     r"|(?<![\w.,-])(?:19|20)\d{2}(?!\.\d)(?![\w%])",
     re.IGNORECASE,
 )
+
+
+@dataclass(frozen=True)
+class _ExtractedNumber:
+    raw: str
+    value: float
+    is_percent: bool
+    decimals: int
 
 
 @dataclass(frozen=True)
@@ -523,21 +541,83 @@ def _item_source_text(
 
 
 def _numbers_are_supported(claim: str, source_text: str) -> bool:
-    source_numbers = {value for value in _extract_numeric_claims(source_text) if value is not None}
-    return all(
-        value in source_numbers
-        for value in _extract_numeric_claims(claim)
-        if value is not None
-    )
+    return not _unsupported_numbers_in_text(claim, source_text)
 
 
-def _extract_numeric_claims(text: str) -> list[float | None]:
+def _unsupported_numbers_in_text(claim: str, source_text: str) -> list[str]:
+    claim_numbers = _extract_number_tokens(claim)
+    if not claim_numbers:
+        return []
+    source_numbers = _extract_number_tokens(source_text)
+    return [
+        number.raw
+        for number in claim_numbers
+        if not any(_number_matches_source(number, source) for source in source_numbers)
+    ]
+
+
+def _extract_number_tokens(text: str) -> list[_ExtractedNumber]:
     cleaned = _DOMAIN_IDENTIFIER_PATTERN.sub(" ", text)
-    return [_normalized_number(match.group(0)) for match in _NUMBER_PATTERN.finditer(cleaned)]
+    tokens: list[_ExtractedNumber] = []
+    for match in _NUMBER_PATTERN.finditer(cleaned):
+        raw = match.group(0)
+        is_percent = raw.endswith("%")
+        numeric_part = raw[:-1] if is_percent else raw
+        parsed = _parse_number(numeric_part)
+        if parsed is None:
+            continue
+        tokens.append(
+            _ExtractedNumber(
+                raw=raw,
+                value=parsed,
+                is_percent=is_percent,
+                decimals=_decimal_places(numeric_part),
+            )
+        )
+    return tokens
 
 
-def _normalized_number(raw: str) -> float | None:
-    return _parse_number(raw.rstrip("%"))
+def _decimal_places(numeric_part: str) -> int:
+    if "." not in numeric_part:
+        return 0
+    return len(numeric_part.split(".", maxsplit=1)[1])
+
+
+def _rounded_match(
+    claim_value: float,
+    claim_decimals: int,
+    source_value: float,
+    source_decimals: int,
+) -> bool:
+    if claim_decimals < source_decimals:
+        tol = 0.5 * (10.0 ** -claim_decimals) + 1e-6
+        return math.isclose(claim_value, source_value, rel_tol=0.0, abs_tol=tol)
+    return math.isclose(claim_value, source_value, rel_tol=0.0, abs_tol=1e-6)
+
+
+def _number_matches_source(claim: _ExtractedNumber, source: _ExtractedNumber) -> bool:
+    if (claim.value < 0) != (source.value < 0) and not (claim.value == 0.0 and source.value == 0.0):
+        return False
+    if claim.is_percent == source.is_percent:
+        return _rounded_match(claim.value, claim.decimals, source.value, source.decimals)
+    if claim.is_percent:
+        source_pct_decimals = max(0, source.decimals - 2)
+        return _rounded_match(claim.value, claim.decimals, source.value * 100.0, source_pct_decimals)
+    source_ratio_decimals = source.decimals + 2
+    return _rounded_match(claim.value, claim.decimals, source.value / 100.0, source_ratio_decimals)
+
+
+def _unsupported_numeric_tokens(
+    response: DecisionMemoResponse,
+    request: DecisionSynthesisRequest,
+) -> list[str]:
+    known_source_text = _source_text_by_citation(request)
+    unsupported: list[str] = []
+    for item in _all_items(response):
+        source_text = _item_source_text(item, known_source_text)
+        unsupported.extend(_unsupported_numbers_in_text(item.claim, source_text))
+    unsupported.extend(_unsupported_numbers_in_text(response.thesis, _full_request_context_text(request)))
+    return list(dict.fromkeys(unsupported))
 
 
 def _full_request_context_text(request: DecisionSynthesisRequest) -> str:
@@ -561,12 +641,7 @@ def _full_request_context_text(request: DecisionSynthesisRequest) -> str:
 
 def _source_text_by_citation(request: DecisionSynthesisRequest) -> dict[tuple[str, str], list[str]]:
     sources: dict[tuple[str, str], list[str]] = {}
-    for view in request.analyst_views:
-        for finding in view.findings:
-            for metric_id in finding.metric_ids:
-                sources.setdefault(("metric", metric_id), []).append(finding.claim)
-            for chunk_id in finding.chunk_ids:
-                sources.setdefault(("chunk", str(chunk_id)), []).append(finding.claim)
+    _add_analyst_view_sources(sources, request)
     for chunk in request.supplemental_evidence_chunks:
         sources.setdefault(("chunk", str(chunk.chunk_id)), []).append(chunk.text)
     for warning in request.warnings:
@@ -576,6 +651,28 @@ def _source_text_by_citation(request: DecisionSynthesisRequest) -> dict[tuple[st
     _add_diagnosis_sources(sources, request)
     _add_critic_objection_sources(sources, request)
     return sources
+
+
+def _add_analyst_view_sources(
+    sources: dict[tuple[str, str], list[str]],
+    request: DecisionSynthesisRequest,
+) -> None:
+    for view in request.analyst_views:
+        view_metrics: set[str] = set()
+        view_chunks: set[str] = set()
+        for finding in view.findings:
+            for metric_id in finding.metric_ids:
+                sources.setdefault(("metric", metric_id), []).append(finding.claim)
+                view_metrics.add(metric_id)
+            for chunk_id in finding.chunk_ids:
+                chunk_key = str(chunk_id)
+                sources.setdefault(("chunk", chunk_key), []).append(finding.claim)
+                view_chunks.add(chunk_key)
+        if view.summary:
+            for metric_id in view_metrics:
+                sources.setdefault(("metric", metric_id), []).append(view.summary)
+            for chunk_key in view_chunks:
+                sources.setdefault(("chunk", chunk_key), []).append(view.summary)
 
 
 def _add_reason_sources(
@@ -590,8 +687,16 @@ def _add_reason_sources(
                 sources.setdefault(("metric", prefix), []).append(reason)
         for metric_id in request.known_metric_ids:
             metric_key = metric_id.split(":", maxsplit=1)[0].strip()
-            if metric_key and metric_key in reason:
+            if _reason_matches_metric_key(reason, metric_key):
                 sources.setdefault(("metric", metric_id), []).append(reason)
+
+
+def _reason_matches_metric_key(reason: str, metric_key: str) -> bool:
+    if not metric_key:
+        return False
+    if metric_key in reason:
+        return True
+    return any(alias in reason for alias in _METRIC_REASON_ALIASES.get(metric_key, ()))
 
 
 def _add_diagnosis_sources(
@@ -805,6 +910,22 @@ def _unknown_citation_feedback_lines(
     return lines
 
 
+def _unsupported_numeric_feedback_lines(
+    *,
+    reason_codes: Sequence[str],
+    request: DecisionSynthesisRequest,
+    response: DecisionMemoResponse | None,
+) -> list[str]:
+    if response is None or "unsupported_numeric_claim" not in reason_codes:
+        return []
+    bad_numbers = _unsupported_numeric_tokens(response, request)
+    return [
+        f"- Unsupported numeric token(s) emitted: {_format_retry_token_list(bad_numbers)}. "
+        "Every number in each item's claim must match a number in the findings, reasons, or chunks cited "
+        "by that item (or rephrase the claim qualitatively without numbers)."
+    ]
+
+
 def _build_retry_prompt(
     base_prompt: str,
     *,
@@ -817,6 +938,11 @@ def _build_retry_prompt(
         "Previous attempt validation errors:",
         f"- Rejection reason_codes: {', '.join(safe_reasons)}",
         *_unknown_citation_feedback_lines(
+            reason_codes=reason_codes,
+            request=request,
+            response=response,
+        ),
+        *_unsupported_numeric_feedback_lines(
             reason_codes=reason_codes,
             request=request,
             response=response,
