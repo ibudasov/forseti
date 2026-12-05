@@ -1663,6 +1663,8 @@ def _build_critic_step_meta(
         "output": critique_payload,
         "revisions_performed": 0,
         "revision_rejected": False,
+        "revision_used_fallback": False,
+        "revision_reason_codes": [],
         "revision_token_usage": {},
         "revision_latency_ms": 0.0,
         "revision_raw_output": "",
@@ -1688,4 +1690,9 @@ def _build_critic_step_meta(
                 ],
             }
         )
+        if revision_outcome.typed_result is not None:
+            meta["revision_used_fallback"] = bool(revision_outcome.typed_result.used_fallback)
+            meta["revision_reason_codes"] = list(
+                revision_outcome.typed_result.validation.reason_codes
+            )
     return meta

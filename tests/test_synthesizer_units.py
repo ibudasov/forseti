@@ -484,6 +484,86 @@ def test_synthesis_request_includes_critic_objection_warning_codes_deduplicated_
     assert validation.reason_codes == []
 
 
+def test_synthesis_request_includes_critic_objection_chunk_ids_and_preserves_empty_hash():
+    from app.schemas.critique import AnalystFinding, AnalystView
+    from app.services.decision_synthesizer import validate_decision_memo
+
+    response = _trade_response()
+    analyst_views = [
+        AnalystView(
+            agent_name="fundamental_analyst",
+            status="completed",
+            overall_signal="positive",
+            findings=[
+                AnalystFinding(
+                    finding_id="f1",
+                    category="growth_quality",
+                    direction="positive",
+                    materiality="medium",
+                    claim="Revenue grew steadily.",
+                    chunk_ids=[10],
+                    source_agent="fundamental_analyst",
+                )
+            ],
+        )
+    ]
+    omitted_request = build_synthesis_request(
+        run_id="run-chunk-hash",
+        response=response,
+        analyst_views=analyst_views,
+        as_of_date=AS_OF_DATE,
+        snapshot_at=SNAPSHOT_AT,
+    )
+    empty_request = build_synthesis_request(
+        run_id="run-chunk-hash",
+        response=response,
+        analyst_views=analyst_views,
+        as_of_date=AS_OF_DATE,
+        snapshot_at=SNAPSHOT_AT,
+        critic_objections=[],
+    )
+    assert omitted_request.known_chunk_ids == [10]
+    assert empty_request.known_chunk_ids == [10]
+    assert omitted_request.context_hash == empty_request.context_hash
+
+    objection_request = build_synthesis_request(
+        run_id="run-chunk-hash",
+        response=response,
+        analyst_views=analyst_views,
+        as_of_date=AS_OF_DATE,
+        snapshot_at=SNAPSHOT_AT,
+        critic_objections=[
+            CritiqueObjection(
+                objection_id="model:chunk:1",
+                category="unsupported_claim",
+                severity="medium",
+                source="model",
+                claim="Filing chunk notes 12% margin compression risk.",
+                chunk_ids=[38542, 38537, 38542],
+            )
+        ],
+    )
+    assert objection_request.known_chunk_ids == [10, 38537, 38542]
+    assert objection_request.context_hash != omitted_request.context_hash
+
+    memo = DecisionMemoResponse(
+        run_id=objection_request.run_id,
+        context_hash=objection_request.context_hash,
+        proposed_decision="trade",
+        confidence=objection_request.baseline_confidence,
+        thesis="Baseline trade remains supported while monitoring margin compression.",
+        key_risks=[
+            DecisionMemoItem(
+                claim="Filing chunk notes 12% margin compression risk.",
+                chunk_ids=[38542],
+            )
+        ],
+    )
+    validation = validate_decision_memo(memo, objection_request)
+    assert validation.accepted is True
+    assert validation.reason_codes == []
+
+
 def test_synthesis_request_includes_critic_objection_chunk_ids_in_known_chunk_ids():
     from app.services.decision_synthesizer import validate_decision_memo
 

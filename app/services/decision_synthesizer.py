@@ -878,6 +878,39 @@ def _format_allowed_id_list(values: Sequence[object]) -> str:
     return json.dumps(shown) + suffix
 
 
+def _metric_base(metric_id: str) -> str:
+    return metric_id.split(":", maxsplit=1)[0].strip()
+
+
+def _matches_metric_prefix(known_base: str, bad_bases: set[str]) -> bool:
+    if len(known_base) < 3:
+        return False
+    return any(
+        len(bad_base) >= 3 and (known_base.startswith(bad_base) or bad_base.startswith(known_base))
+        for bad_base in bad_bases
+    )
+
+
+def _prioritize_allowed_metric_ids(
+    known_metric_ids: Sequence[str],
+    *,
+    bad_metrics: Sequence[str],
+) -> list[str]:
+    bad_bases = {_metric_base(metric_id) for metric_id in bad_metrics if _metric_base(metric_id)}
+    if not bad_bases:
+        return list(known_metric_ids)
+    exact = [metric_id for metric_id in known_metric_ids if _metric_base(metric_id) in bad_bases]
+    exact_set = set(exact)
+    prefix = [
+        metric_id
+        for metric_id in known_metric_ids
+        if metric_id not in exact_set and _matches_metric_prefix(_metric_base(metric_id), bad_bases)
+    ]
+    prioritized_set = exact_set | set(prefix)
+    remainder = [metric_id for metric_id in known_metric_ids if metric_id not in prioritized_set]
+    return [*exact, *prefix, *remainder]
+
+
 def _unknown_citation_feedback_lines(
     *,
     reason_codes: Sequence[str],
@@ -900,9 +933,13 @@ def _unknown_citation_feedback_lines(
         bad_metrics = sorted(
             {metric_id for item in items for metric_id in item.metric_ids} - set(request.known_metric_ids)
         )
+        prioritized_metrics = _prioritize_allowed_metric_ids(
+            request.known_metric_ids,
+            bad_metrics=bad_metrics,
+        )
         lines.append(
             f"- Invalid metric_ids emitted: {_format_retry_token_list(bad_metrics)}. "
-            f"Allowed known_metric_ids: {_format_allowed_id_list(request.known_metric_ids)}."
+            f"Allowed known_metric_ids: {_format_allowed_id_list(prioritized_metrics)}."
         )
     if "unknown_chunk_citation" in reason_codes:
         bad_chunks = sorted(
@@ -931,6 +968,47 @@ def _unsupported_numeric_feedback_lines(
     ]
 
 
+def _decision_label_mismatch_feedback_line(response: DecisionMemoResponse | None) -> str:
+    if response is None:
+        return (
+            "- Ensure thesis and every item claim match proposed_decision and avoid conflicting "
+            'decision words ("trade", "watchlist", "no_trade", "not a trade", "pass").'
+        )
+    issues = check_memo_decision_labels(_memo_prose(response), response.proposed_decision)
+    conflicting_labels = sorted({issue.actual for issue in issues if issue.actual})
+    safe_decision = _sanitize_retry_token(response.proposed_decision)
+    if conflicting_labels:
+        safe_conflicts = ", ".join(_sanitize_retry_token(label) for label in conflicting_labels)
+        return (
+            f"- thesis and every item claim must match proposed_decision '{safe_decision}'; "
+            f"avoid conflicting decision label(s) [{safe_conflicts}] and conflicting decision words "
+            '("trade", "watchlist", "no_trade", "not a trade", "pass").'
+        )
+    return (
+        f"- thesis and every item claim must match proposed_decision '{safe_decision}'; "
+        'avoid conflicting decision words ("trade", "watchlist", "no_trade", "not a trade", "pass").'
+    )
+
+
+def _memo_content_feedback_lines(
+    *,
+    reason_codes: Sequence[str],
+    request: DecisionSynthesisRequest,
+    response: DecisionMemoResponse | None,
+) -> list[str]:
+    lines: list[str] = []
+    if "decision_label_mismatch" in reason_codes:
+        lines.append(_decision_label_mismatch_feedback_line(response))
+    lines.extend(
+        _unsupported_numeric_feedback_lines(
+            reason_codes=reason_codes,
+            request=request,
+            response=response,
+        )
+    )
+    return lines
+
+
 def _build_retry_prompt(
     base_prompt: str,
     *,
@@ -947,7 +1025,7 @@ def _build_retry_prompt(
             request=request,
             response=response,
         ),
-        *_unsupported_numeric_feedback_lines(
+        *_memo_content_feedback_lines(
             reason_codes=reason_codes,
             request=request,
             response=response,
