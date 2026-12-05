@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -36,6 +38,24 @@ FORBIDDEN_RESPONSE_FIELDS = frozenset(
         "technical_signal",
     }
 )
+
+
+_REQUEST_PROMPT_MARKER = "FundamentalAnalysisRequest:\n"
+_MAX_RETRY_FEEDBACK_TOKENS = 10
+_MAX_RETRY_TOKEN_CHARS = 80
+_MAX_ALLOWED_ID_ITEMS = 50
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_MARKER_RE = re.compile(r"(?:FundamentalAnalysisRequest:|Return this schema exactly:)", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class _GenerationAttempt:
+    response: FundamentalAssessmentResponse | None
+    raw_output: str
+    token_usage: dict[str, int]
+    error_code: str
+    diagnostics: list[str]
+    is_provider_error: bool = False
 
 
 @dataclass(frozen=True)
@@ -109,7 +129,7 @@ class FundamentalAnalyst:
         self.max_retries = settings.AGENT_MAX_RETRIES if max_retries is None else max_retries
 
     def assess(self, request: FundamentalAnalysisRequest) -> FundamentalAssessmentResult:
-        prompt = build_fundamental_analyst_prompt(request)
+        base_prompt = build_fundamental_analyst_prompt(request)
         if not request.evidence_chunks:
             return _fallback_result(
                 request,
@@ -120,31 +140,32 @@ class FundamentalAnalyst:
                 model_name=self.model_port.model_name,
             )
 
+        prompt = base_prompt
         started_at = time.monotonic()
         token_usage: dict[str, int] = {}
         reason_codes = ["model_failure"]
         raw_output = ""
         for attempt in range(self.max_retries + 1):
-            try:
-                model_output = self.model_port.generate(prompt)
-                raw_output = model_output.text
-                token_usage = model_output.token_usage
-                response = _normalize_citations(_parse_response(raw_output))
-            except RetryableModelError as exc:
-                reason_codes = [f"provider_error:{exc}"]
+            outcome = self._generate_once(prompt, request.run_id)
+            raw_output = outcome.raw_output
+            token_usage = outcome.token_usage
+            if outcome.response is None:
+                reason_codes = [outcome.error_code]
                 if attempt < self.max_retries:
-                    continue
-                break
-            except (json.JSONDecodeError, ValidationError, ValueError) as exc:
-                reason_codes = [_format_parse_error(exc)]
-                if attempt < self.max_retries:
+                    if not outcome.is_provider_error:
+                        prompt = _build_retry_prompt(
+                            base_prompt,
+                            reason_codes=reason_codes,
+                            request=request,
+                            diagnostics=outcome.diagnostics,
+                        )
                     continue
                 break
 
-            validation = validate_fundamental_assessment(response, request)
+            validation = validate_fundamental_assessment(outcome.response, request)
             if validation.accepted:
                 latency_ms = (time.monotonic() - started_at) * 1000
-                normalized_response = _normalize_response_missing_information(response, request)
+                normalized_response = _normalize_response_missing_information(outcome.response, request)
                 return FundamentalAssessmentResult(
                     response=normalized_response,
                     validation=validation,
@@ -157,6 +178,12 @@ class FundamentalAnalyst:
             reason_codes = validation.reason_codes
             logger.info("fundamental_assessment_rejected run_id=%s reasons=%s", request.run_id, reason_codes)
             if attempt < self.max_retries:
+                prompt = _build_retry_prompt(
+                    base_prompt,
+                    reason_codes=reason_codes,
+                    request=request,
+                    response=outcome.response,
+                )
                 continue
 
         latency_ms = (time.monotonic() - started_at) * 1000
@@ -168,6 +195,53 @@ class FundamentalAnalyst:
             token_usage=token_usage,
             model_name=self.model_port.model_name,
         )
+
+    def _generate_once(self, prompt: str, run_id: str) -> _GenerationAttempt:
+        raw_output = ""
+        token_usage: dict[str, int] = {}
+        try:
+            model_output = self.model_port.generate(prompt)
+            raw_output = model_output.text
+            token_usage = model_output.token_usage
+            response = _normalize_citations(_parse_response(raw_output))
+            return _GenerationAttempt(
+                response=response,
+                raw_output=raw_output,
+                token_usage=token_usage,
+                error_code="",
+                diagnostics=[],
+            )
+        except RetryableModelError as exc:
+            return _GenerationAttempt(
+                response=None,
+                raw_output=raw_output,
+                token_usage=token_usage,
+                error_code=_provider_error_code(exc),
+                diagnostics=[],
+                is_provider_error=True,
+            )
+        except ValidationError as exc:
+            diagnostics = _validation_error_diagnostics(exc)
+            logger.warning(
+                "fundamental_schema_validation_failed run_id=%s diagnostics=%s",
+                run_id,
+                diagnostics,
+            )
+            return _GenerationAttempt(
+                response=None,
+                raw_output=raw_output,
+                token_usage=token_usage,
+                error_code=_format_parse_error(exc),
+                diagnostics=diagnostics,
+            )
+        except (json.JSONDecodeError, ValueError) as exc:
+            return _GenerationAttempt(
+                response=None,
+                raw_output=raw_output,
+                token_usage=token_usage,
+                error_code=_format_parse_error(exc),
+                diagnostics=[],
+            )
 
 
 def build_fundamental_analyst_prompt(request: FundamentalAnalysisRequest) -> str:
@@ -225,6 +299,20 @@ def _fundamental_response_schema() -> dict[str, Any]:
     return inline_response_schema(FundamentalAssessmentResponse)
 
 
+def _known_metric_ids(request: FundamentalAnalysisRequest) -> list[str]:
+    known = {
+        point.metric_id
+        for series in request.metric_series
+        for point in [*series.annual, *series.quarterly]
+    }
+    known.update(metric.metric_id for metric in request.deterministic_result.metrics)
+    return sorted(known)
+
+
+def _known_chunk_ids(request: FundamentalAnalysisRequest) -> list[int]:
+    return sorted(chunk.chunk_id for chunk in request.evidence_chunks)
+
+
 def validate_fundamental_assessment(
     response: FundamentalAssessmentResponse,
     request: FundamentalAnalysisRequest,
@@ -237,13 +325,8 @@ def validate_fundamental_assessment(
     if not request.allowed_adjustment_min <= response.proposed_score_adjustment <= request.allowed_adjustment_max:
         reason_codes.append("adjustment_out_of_bounds")
 
-    known_metric_ids = {
-        point.metric_id
-        for series in request.metric_series
-        for point in [*series.annual, *series.quarterly]
-    }
-    known_metric_ids.update(metric.metric_id for metric in request.deterministic_result.metrics)
-    known_chunk_ids = {chunk.chunk_id for chunk in request.evidence_chunks}
+    known_metric_ids = set(_known_metric_ids(request))
+    known_chunk_ids = set(_known_chunk_ids(request))
 
     for finding in _all_findings(response):
         unknown_metric_ids = sorted(set(finding.metric_ids) - known_metric_ids)
@@ -377,9 +460,165 @@ def _sanitize_raw_output(raw_output: str) -> str:
     return raw_output[:MAX_RAW_OUTPUT_CHARS] + "…"
 
 
+def _provider_error_code(exc: RetryableModelError) -> str:
+    message = str(exc).strip()
+    return f"provider_error:{message}" if message else "provider_error"
+
+
 def _format_parse_error(exc: Exception) -> str:
     if isinstance(exc, json.JSONDecodeError):
         return "malformed_json"
     if isinstance(exc, ValidationError):
         return "schema_validation_failed"
     return str(exc)
+
+
+def _validation_error_diagnostics(exc: ValidationError) -> list[str]:
+    diagnostics = []
+    for error in exc.errors(include_input=False, include_context=False):
+        location = ".".join(str(part) for part in error["loc"]) or "<root>"
+        diagnostics.append(f"{location}:{error['type']}")
+    return diagnostics
+
+
+def _sanitize_retry_token(value: object, *, max_chars: int = _MAX_RETRY_TOKEN_CHARS) -> str:
+    text = _CONTROL_CHARS_RE.sub(" ", str(value))
+    text = re.sub(r"\s+", " ", text).strip()
+    text = _MARKER_RE.sub("[redacted]", text)
+    if not text:
+        return "<empty>"
+    if len(text) > max_chars:
+        return text[: max_chars - 3] + "..."
+    return text
+
+
+def _format_retry_token_list(values: Sequence[object]) -> str:
+    if not values:
+        return "[]"
+    capped = [_sanitize_retry_token(value) for value in values[:_MAX_RETRY_FEEDBACK_TOKENS]]
+    if len(values) > _MAX_RETRY_FEEDBACK_TOKENS:
+        capped.append(f"+{len(values) - _MAX_RETRY_FEEDBACK_TOKENS} more")
+    return json.dumps(capped)
+
+
+def _format_allowed_id_list(values: Sequence[object]) -> str:
+    if not values:
+        return "[]"
+    shown = [
+        str(value) if isinstance(value, int) else _sanitize_retry_token(value, max_chars=256)
+        for value in values[:_MAX_ALLOWED_ID_ITEMS]
+    ]
+    suffix = f" (+{len(values) - _MAX_ALLOWED_ID_ITEMS} more)" if len(values) > _MAX_ALLOWED_ID_ITEMS else ""
+    return json.dumps(shown) + suffix
+
+
+def _matches_metric_prefix(metric_id: str, bad_prefixes: set[str]) -> bool:
+    base = metric_id.split(":", 1)[0].strip().lower()
+    if not base or not bad_prefixes:
+        return False
+    if base in bad_prefixes:
+        return True
+    if len(base) < 3:
+        return False
+    return any(len(prefix) >= 3 and (base.startswith(prefix) or prefix.startswith(base)) for prefix in bad_prefixes)
+
+
+def _prioritized_allowed_metric_ids(
+    request: FundamentalAnalysisRequest,
+    *,
+    bad_metrics: Sequence[str] = (),
+) -> list[str]:
+    allowed_ids = _known_metric_ids(request)
+    bad_prefixes = {
+        metric_id.split(":", 1)[0].strip().lower()
+        for metric_id in bad_metrics
+        if metric_id.split(":", 1)[0].strip()
+    }
+    core_ids = {metric.metric_id for metric in request.deterministic_result.metrics}
+    prefix_matches = [metric_id for metric_id in allowed_ids if _matches_metric_prefix(metric_id, bad_prefixes)]
+    core_matches = [metric_id for metric_id in allowed_ids if metric_id in core_ids]
+    return list(dict.fromkeys([*prefix_matches, *core_matches, *allowed_ids]))
+
+
+def _fundamental_schema_and_forbidden_lines(
+    *,
+    reason_codes: Sequence[str],
+    diagnostics: Sequence[str],
+) -> list[str]:
+    lines: list[str] = []
+    if diagnostics:
+        lines.append(f"- Schema diagnostics: {_format_retry_token_list(diagnostics)}")
+    if "schema_validation_failed" in reason_codes:
+        lines.append(
+            "- Schema rules: medium/high findings require >=1 valid metric_id or chunk_id, "
+            "finding_ids must be unique across findings/contradictions/material_red_flags, "
+            'claim and summary must be non-empty, and status "insufficient_data"/"failed" '
+            "must use proposed_score_adjustment 0."
+        )
+    if any(code.startswith("forbidden_response_field") or code == "forbidden_field_present" for code in reason_codes):
+        forbidden_keys = ", ".join(sorted(FORBIDDEN_RESPONSE_FIELDS))
+        lines.append(
+            f"- Remove forbidden keys ({forbidden_keys}); never emit decision, price, risk, money, "
+            "time-stop, confidence, or technical_signal fields."
+        )
+    return lines
+
+
+def _fundamental_citation_and_bounds_lines(
+    *,
+    reason_codes: Sequence[str],
+    request: FundamentalAnalysisRequest,
+    response: FundamentalAssessmentResponse | None,
+) -> list[str]:
+    if response is None:
+        return []
+    lines: list[str] = []
+    if "unknown_metric_citation" in reason_codes:
+        known_metrics = _known_metric_ids(request)
+        bad_metrics = sorted({mid for finding in _all_findings(response) for mid in finding.metric_ids} - set(known_metrics))
+        ordered_metrics = _prioritized_allowed_metric_ids(request, bad_metrics=bad_metrics)
+        lines.append(
+            f"- Invalid metric_ids emitted: {_format_retry_token_list(bad_metrics)}. "
+            "Copy metric_ids verbatim from deterministic_result.metrics or metric_series. "
+            f"Allowed metric_ids: {_format_allowed_id_list(ordered_metrics)}."
+        )
+    if "unknown_chunk_citation" in reason_codes:
+        known_chunks = _known_chunk_ids(request)
+        bad_chunks = sorted({cid for finding in _all_findings(response) for cid in finding.chunk_ids} - set(known_chunks))
+        lines.append(
+            f"- Invalid chunk_ids emitted: {_format_retry_token_list(bad_chunks)}. "
+            f"Allowed chunk_ids: {_format_allowed_id_list(known_chunks)}."
+        )
+    if "adjustment_out_of_bounds" in reason_codes:
+        lines.append(
+            "- proposed_score_adjustment must be within "
+            f"[{request.allowed_adjustment_min}, {request.allowed_adjustment_max}]."
+        )
+    if "run_id_mismatch" in reason_codes or "context_hash_mismatch" in reason_codes:
+        safe_run_id = _sanitize_retry_token(request.run_id)
+        safe_hash = _sanitize_retry_token(request.context_hash)
+        lines.append(f"- Copy run_id ({safe_run_id}) and context_hash ({safe_hash}) verbatim from the request.")
+    return lines
+
+
+def _build_retry_prompt(
+    base_prompt: str,
+    *,
+    reason_codes: Sequence[str],
+    request: FundamentalAnalysisRequest,
+    response: FundamentalAssessmentResponse | None = None,
+    diagnostics: Sequence[str] = (),
+) -> str:
+    safe_reasons = [_sanitize_retry_token(code) for code in reason_codes[:_MAX_RETRY_FEEDBACK_TOKENS]]
+    lines = [
+        "Previous attempt validation errors:",
+        f"- Rejection reason_codes: {', '.join(safe_reasons)}",
+        *_fundamental_schema_and_forbidden_lines(reason_codes=reason_codes, diagnostics=diagnostics),
+        *_fundamental_citation_and_bounds_lines(reason_codes=reason_codes, request=request, response=response),
+        "- Fix every rejection reason above and return valid JSON matching the schema.",
+    ]
+    feedback_block = "\n".join(lines) + "\n\n"
+    if _REQUEST_PROMPT_MARKER in base_prompt:
+        prefix, suffix = base_prompt.rsplit(_REQUEST_PROMPT_MARKER, 1)
+        return f"{prefix}{feedback_block}{_REQUEST_PROMPT_MARKER}{suffix}"
+    return f"{base_prompt}\n{feedback_block}"

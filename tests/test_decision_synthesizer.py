@@ -888,3 +888,93 @@ def test_synthesizer_rejects_integer_off_by_one_and_surfaces_unsupported_tokens_
     assert "unsupported_numeric_claim" in prefix
     assert '["61"]' in prefix
     assert "UNTRUSTED_PROSE_SECRET" not in prefix
+
+
+def test_retry_feedback_surfaces_decision_label_mismatch_without_leaking_prose():
+    request = _request(baseline_decision="watchlist")
+    bad_payload = json.loads(_response(request))
+    bad_payload["proposed_decision"] = "watchlist"
+    bad_payload["thesis"] = "UNTRUSTED_THESIS_SECRET pass for now while waiting."
+    bad_payload["key_reasons"] = [
+        {
+            "claim": "UNTRUSTED_ITEM_SECRET RSI is 60 and momentum is stable.",
+            "metric_ids": ["rsi:2026-09-08"],
+            "chunk_ids": [],
+            "warning_codes": [],
+        }
+    ]
+    good_payload = json.loads(_response(request))
+    good_payload["proposed_decision"] = "watchlist"
+    good_payload["thesis"] = "Watchlist stance reflects supportive momentum with remaining caution."
+    model = _FakeModel([json.dumps(bad_payload), json.dumps(good_payload)])
+
+    result = DecisionSynthesizer(model_port=model, max_retries=1).synthesize(request)
+
+    assert PROMPT_VERSION == "decision-synthesizer.v1"
+    assert result.validation.accepted is True
+    assert result.used_fallback is False
+    assert model.calls == 2
+
+    prefix, request_tail = model.prompts[1].split("DecisionSynthesisRequest:\n", 1)
+    assert json.loads(request_tail)["run_id"] == request.run_id
+    assert "decision_label_mismatch" in prefix
+    assert "proposed_decision 'watchlist'" in prefix
+    assert "no_trade" in prefix
+    assert "UNTRUSTED_THESIS_SECRET" not in prefix
+    assert "UNTRUSTED_ITEM_SECRET" not in prefix
+    assert "pass for now" not in prefix
+
+
+def test_retry_feedback_covers_unsupported_numeric_claim_guidance():
+    request = _request()
+    bad_payload = json.loads(_response(request))
+    bad_payload["key_reasons"] = [
+        {
+            "claim": "RSI is 99.",
+            "metric_ids": ["rsi:2026-09-08"],
+            "chunk_ids": [],
+            "warning_codes": [],
+        }
+    ]
+    model = _FakeModel([json.dumps(bad_payload), _response(request)])
+
+    result = DecisionSynthesizer(model_port=model, max_retries=1).synthesize(request)
+
+    assert result.validation.accepted is True
+    assert result.used_fallback is False
+    prefix, request_tail = model.prompts[1].split("DecisionSynthesisRequest:\n", 1)
+    assert json.loads(request_tail)["run_id"] == request.run_id
+    assert "unsupported_numeric_claim" in prefix
+    assert '["99"]' in prefix
+    assert "rephrase the claim qualitatively without numbers" in prefix
+
+
+def test_retry_feedback_prioritizes_prefix_matched_metric_ids_before_50_item_cap():
+    values = _request_values(baseline_decision="trade", allowed_decisions=["trade", "watchlist", "no_trade"])
+    filler_metrics = [f"aaa_metric_{idx:02d}:2026-09-08" for idx in range(55)]
+    target_metrics = ["revenue_growth:2026-06-30", "revenue_growth_yoy:2026-06-30"]
+    values["known_metric_ids"] = sorted([*filler_metrics, *target_metrics, "rsi:2026-09-08"])
+    request = build_decision_synthesis_request(**values)
+
+    bad_payload = json.loads(_response(request))
+    bad_payload["key_reasons"] = [
+        {
+            "claim": "Revenue growth supports the view.",
+            "metric_ids": ["revenue_growth_yoy"],
+            "chunk_ids": [],
+            "warning_codes": [],
+        }
+    ]
+    model = _FakeModel([json.dumps(bad_payload), _response(request)])
+
+    result = DecisionSynthesizer(model_port=model, max_retries=1).synthesize(request)
+
+    assert result.validation.accepted is True
+    assert result.used_fallback is False
+    prefix, request_tail = model.prompts[1].split("DecisionSynthesisRequest:\n", 1)
+    assert json.loads(request_tail)["run_id"] == request.run_id
+    assert "unknown_metric_citation" in prefix
+    allowed_line = next(line for line in prefix.splitlines() if "Allowed known_metric_ids:" in line)
+    assert "revenue_growth_yoy:2026-06-30" in allowed_line
+    assert "revenue_growth:2026-06-30" in allowed_line
+    assert "(+8 more)" in allowed_line

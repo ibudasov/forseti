@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 import json
+import re
 import socket
 from types import SimpleNamespace
 from typing import Any
@@ -255,6 +256,7 @@ def _setup_blackboard_workflow(
     baseline: AnalyzeResponse,
     critic_mode: str = "enforced",
     synth_outputs: list[dict[str, Any]] | None = None,
+    synth_max_retries: int = 0,
 ):
     _poison_network(monkeypatch)
     settings = Settings(
@@ -295,6 +297,7 @@ def _setup_blackboard_workflow(
     monkeypatch.setattr(workflow_module.AgenticAnalysisWorkflow, "_persist_trace", lambda self, trace: None)
 
     seen_synth_requests: list[dict[str, Any]] = []
+    seen_synth_prompts: list[str] = []
     outputs = list(
         synth_outputs
         or [
@@ -328,6 +331,7 @@ def _setup_blackboard_workflow(
         model_name = "offline-synth"
 
         def generate(self, prompt: str) -> ModelOutput:
+            seen_synth_prompts.append(prompt)
             payload = json.loads(prompt.split("DecisionSynthesisRequest:\n", 1)[1])
             seen_synth_requests.append(payload)
             output = dict(outputs.pop(0))
@@ -345,7 +349,8 @@ def _setup_blackboard_workflow(
                 token_usage={"total_token_count": 7},
             )
 
-    synthesizer = DecisionSynthesizer(model_port=_CapturingSynthModel(), max_retries=0)
+    synthesizer = DecisionSynthesizer(model_port=_CapturingSynthModel(), max_retries=synth_max_retries)
+    synthesizer._seen_prompts = seen_synth_prompts  # type: ignore[attr-defined]
     workflow = AgenticAnalysisWorkflow(
         load_agent_config(settings),
         decision_synthesizer=synthesizer,
@@ -654,3 +659,460 @@ def test_degraded_error_critic_guardrail_event_normalizes_adk_token_usage(monkey
         allowed_skip_reasons=CRITIC_OFF_ALLOWED_SKIPS,
     )
     assert "critic_redundant_adk_tokens" in {v.code for v in violations}
+
+
+def test_critic_revision_citing_objection_only_chunk_id_passes_without_fallback(monkeypatch):
+    baseline = _baseline(decision="watchlist")
+    synth_outputs = [
+        {
+            "proposed_decision": "watchlist",
+            "confidence": baseline.confidence,
+            "thesis": "Initial thesis.",
+            "key_reasons": [],
+            "key_risks": [],
+            "what_would_change": [],
+        },
+        {
+            "proposed_decision": "watchlist",
+            "confidence": baseline.confidence,
+            "thesis": "Revised thesis citing critic objection chunk.",
+            "key_reasons": [
+                {
+                    "claim": "Demand remains strong.",
+                    "metric_ids": [],
+                    "chunk_ids": [10],
+                    "warning_codes": [],
+                }
+            ],
+            "key_risks": [
+                {
+                    "claim": "Capex grew 22% year over year.",
+                    "metric_ids": [],
+                    "chunk_ids": [38542],
+                    "warning_codes": [],
+                }
+            ],
+            "what_would_change": [],
+        },
+    ]
+    workflow, seen_synth_requests = _setup_blackboard_workflow(
+        monkeypatch,
+        baseline=baseline,
+        synth_outputs=synth_outputs,
+    )
+
+    def _revise_with_objection_chunk(self, critique_request):
+        del self
+        return CritiqueResult(
+            response=CritiqueResponse(
+                run_id=critique_request.run_id,
+                context_hash=critique_request.context_hash,
+                status="completed",
+                verdict="revise",
+                objections=[
+                    CritiqueObjection(
+                        objection_id="model:capex:1",
+                        category="unsupported_claim",
+                        severity="medium",
+                        source="model",
+                        claim="Chunk 38542 notes Capex grew 22% year over year.",
+                        chunk_ids=[38542],
+                    )
+                ],
+                revision_instructions="Cite chunk 38542 in key_risks.",
+                revision_objection_ids=["model:capex:1"],
+                revision_targets=[
+                    CritiqueRevisionTarget(
+                        objection_id="model:capex:1",
+                        target="key_risks",
+                        action="address_risks",
+                    )
+                ],
+                summary="Add capex risk from chunk 38542.",
+            ),
+            validation=CritiqueValidation(accepted=True),
+            model_name="offline-critic",
+            prompt_version="critic-guardrail.v1",
+        )
+
+    monkeypatch.setattr(AgenticAnalysisWorkflow, "_review_critique", _revise_with_objection_chunk)
+
+    response = workflow.analyze("NVDA", request=AnalyzeRequest(ticker="NVDA", as_of_date=AS_OF))
+
+    assert len(seen_synth_requests) == 2
+    _, revision_req = seen_synth_requests
+    assert 38542 in revision_req["known_chunk_ids"]
+    assert response.trace is not None
+    assert response.trace.synthesizer_effect is not None
+    assert response.trace.synthesizer_effect.fallback_used is False
+    synth_step = next(step for step in response.trace.steps if step.agent_name == "decision_synthesizer")
+    assert synth_step.status == "completed"
+    assert synth_step.retries == 1
+    assert synth_step.output is not None
+    assert synth_step.output["used_fallback"] is False
+    assert synth_step.output["revision_guardrail"] == "applied"
+
+
+@pytest.mark.parametrize(
+    ("initial_valid", "revision_valid", "expected_fallback", "expected_status"),
+    [
+        (True, False, True, "degraded"),
+        (False, True, True, "degraded"),
+        (False, False, True, "degraded"),
+        (True, True, False, "completed"),
+    ],
+)
+def test_revision_fallback_trace_consistency_across_initial_and_revision_outcomes(
+    monkeypatch,
+    initial_valid: bool,
+    revision_valid: bool,
+    expected_fallback: bool,
+    expected_status: str,
+):
+    baseline = _baseline(decision="watchlist")
+    valid_initial = {
+        "proposed_decision": "watchlist",
+        "confidence": baseline.confidence,
+        "thesis": "Initial valid thesis.",
+        "key_reasons": [{"claim": "Demand remains strong.", "metric_ids": [], "chunk_ids": [10], "warning_codes": []}],
+        "key_risks": [],
+        "what_would_change": [],
+    }
+    invalid_initial = {
+        "proposed_decision": "watchlist",
+        "confidence": baseline.confidence,
+        "thesis": "Initial invalid thesis.",
+        "key_reasons": [{"claim": "Unknown chunk.", "metric_ids": [], "chunk_ids": [99991], "warning_codes": []}],
+        "key_risks": [],
+        "what_would_change": [],
+    }
+    valid_revision = {
+        "proposed_decision": "watchlist",
+        "confidence": baseline.confidence,
+        "thesis": "Revised valid thesis.",
+        "key_reasons": [{"claim": "Demand remains strong.", "metric_ids": [], "chunk_ids": [10], "warning_codes": []}],
+        "key_risks": [],
+        "what_would_change": [],
+    }
+    invalid_revision = {
+        "proposed_decision": "watchlist",
+        "confidence": baseline.confidence,
+        "thesis": "Revised invalid thesis.",
+        "key_reasons": [{"claim": "Bad chunk on revision.", "metric_ids": [], "chunk_ids": [99992], "warning_codes": []}],
+        "key_risks": [],
+        "what_would_change": [],
+    }
+
+    workflow, _ = _setup_blackboard_workflow(
+        monkeypatch,
+        baseline=baseline,
+        synth_outputs=[
+            valid_initial if initial_valid else invalid_initial,
+            valid_revision if revision_valid else invalid_revision,
+        ],
+    )
+
+    def _revise_once(self, critique_request):
+        del self
+        return CritiqueResult(
+            response=CritiqueResponse(
+                run_id=critique_request.run_id,
+                context_hash=critique_request.context_hash,
+                status="completed",
+                verdict="revise",
+                objections=[
+                    CritiqueObjection(
+                        objection_id="model:cite:1",
+                        category="unsupported_claim",
+                        severity="medium",
+                        source="model",
+                        claim="Cite chunk 10.",
+                        chunk_ids=[10],
+                    )
+                ],
+                revision_instructions="Cite chunk 10.",
+                revision_objection_ids=["model:cite:1"],
+                summary="Revise.",
+            ),
+            validation=CritiqueValidation(accepted=True),
+            model_name="offline-critic",
+            prompt_version="critic-guardrail.v1",
+        )
+
+    monkeypatch.setattr(AgenticAnalysisWorkflow, "_review_critique", _revise_once)
+
+    response = workflow.analyze("NVDA", request=AnalyzeRequest(ticker="NVDA", as_of_date=AS_OF))
+
+    assert response.trace is not None
+    assert response.trace.synthesizer_effect is not None
+    assert response.trace.synthesizer_effect.fallback_used is expected_fallback
+    synth_step = next(step for step in response.trace.steps if step.agent_name == "decision_synthesizer")
+    assert synth_step.status == expected_status
+    assert synth_step.retries == 1
+    assert synth_step.output is not None
+    assert synth_step.output["used_fallback"] is expected_fallback
+    assert synth_step.output["used_fallback"] == response.trace.synthesizer_effect.fallback_used
+    assert synth_step.output["revision_guardrail"] == "applied"
+    if expected_fallback:
+        assert synth_step.output["reason"] == "synthesis_fallback"
+        assert "unknown_chunk_citation" in synth_step.output["detail"]
+
+
+def test_revision_fallback_preserves_none_detail_and_guards_state_fallback(monkeypatch):
+    from agents.orchestration.constants import CRITIC_STEP_META_KEY, DECISION_MEMO_RESULT_KEY
+    from agents.orchestration.trace_recorder import TraceRecorder
+    from agents.orchestration.workflow import _PendingTraceStep
+
+    settings = Settings(_env_file=None, PIPELINE_MODE="agentic", CRITIC_MODE="enforced")
+    monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
+    workflow = AgenticAnalysisWorkflow(load_agent_config(settings), llm_io_recorder=_NoopRecorder())
+
+    # 1. Empty revision_reason_codes preserves detail=None so TraceRecorder omits "detail".
+    recorder = TraceRecorder()
+    pending = _PendingTraceStep(
+        status="completed",
+        tool_calls=[],
+        output={"source": "typed_synthesis", "used_fallback": False},
+        latency_ms=5.0,
+        token_usage={},
+    )
+    workflow._handle_blackboard_critic_event(
+        state={
+            CRITIC_STEP_META_KEY: {
+                "revisions_performed": 1,
+                "revision_rejected": False,
+                "revision_used_fallback": True,
+                "revision_reason_codes": [],
+                "output": {},
+            }
+        },
+        trace_recorder=recorder,
+        pending_synthesis=pending,
+        tool_calls=[],
+        latency_ms=2.0,
+        usage={},
+        token_usage={},
+    )
+    synth_step = next(step for step in recorder.steps() if step.agent_name == "decision_synthesizer")
+    assert synth_step.status == "degraded"
+    assert synth_step.output is not None
+    assert synth_step.output["reason"] == "synthesis_fallback"
+    assert synth_step.output["used_fallback"] is True
+    assert "detail" not in synth_step.output
+
+    # 2. When revision_used_fallback is absent and revisions_performed == 1 and not revision_rejected,
+    #    defensive lookup reads DECISION_MEMO_RESULT_KEY.
+    fallback_memo = DecisionMemoResult(
+        response=DecisionMemoResponse(
+            run_id="run-1",
+            context_hash="hash-1",
+            proposed_decision="watchlist",
+            confidence=0.5,
+            thesis="Fallback thesis.",
+        ),
+        validation=DecisionMemoValidation(accepted=False, reason_codes=["unknown_metric_citation"]),
+        rendered_memo="Fallback memo",
+        used_fallback=True,
+        model_name="offline-synth",
+        prompt_version="decision-synthesizer.v1",
+    )
+    recorder_lookup = TraceRecorder()
+    pending_lookup = _PendingTraceStep(
+        status="completed",
+        tool_calls=[],
+        output={"source": "typed_synthesis", "used_fallback": False},
+        latency_ms=5.0,
+        token_usage={},
+    )
+    workflow._handle_blackboard_critic_event(
+        state={
+            CRITIC_STEP_META_KEY: {
+                "revisions_performed": 1,
+                "revision_rejected": False,
+                "output": {},
+            },
+            DECISION_MEMO_RESULT_KEY: fallback_memo.model_dump(mode="json"),
+        },
+        trace_recorder=recorder_lookup,
+        pending_synthesis=pending_lookup,
+        tool_calls=[],
+        latency_ms=2.0,
+        usage={},
+        token_usage={},
+    )
+    lookup_step = next(step for step in recorder_lookup.steps() if step.agent_name == "decision_synthesizer")
+    assert lookup_step.status == "degraded"
+    assert lookup_step.output is not None
+    assert lookup_step.output["used_fallback"] is True
+    assert lookup_step.output["detail"] == "unknown_metric_citation"
+
+    # 3. When revision_rejected is True, DECISION_MEMO_RESULT_KEY must NOT override used_fallback.
+    recorder_rejected = TraceRecorder()
+    pending_rejected = _PendingTraceStep(
+        status="completed",
+        tool_calls=[],
+        output={"source": "typed_synthesis", "used_fallback": False},
+        latency_ms=5.0,
+        token_usage={},
+    )
+    workflow._handle_blackboard_critic_event(
+        state={
+            CRITIC_STEP_META_KEY: {
+                "revisions_performed": 0,
+                "revision_rejected": True,
+                "revision_error_reason": "critic_revision_failed",
+                "revision_error_detail": "upgrade rejected",
+                "output": {},
+            },
+            DECISION_MEMO_RESULT_KEY: fallback_memo.model_dump(mode="json"),
+        },
+        trace_recorder=recorder_rejected,
+        pending_synthesis=pending_rejected,
+        tool_calls=[],
+        latency_ms=2.0,
+        usage={},
+        token_usage={},
+    )
+    rejected_step = next(step for step in recorder_rejected.steps() if step.agent_name == "decision_synthesizer")
+    assert rejected_step.status == "degraded"
+    assert rejected_step.output is not None
+    assert rejected_step.output["reason"] == "critic_revision_failed"
+    assert rejected_step.output["used_fallback"] is False
+
+
+def test_cross_milestone_critic_and_synthesizer_retry_recovery_citing_critic_only_chunk(monkeypatch):
+    from app.services.critic import Critic, ModelOutput as CriticModelOutput
+
+    baseline = _baseline(decision="watchlist")
+    synth_outputs = [
+        {
+            "proposed_decision": "watchlist",
+            "confidence": baseline.confidence,
+            "thesis": "Watchlist stance reflects supportive demand.",
+            "key_reasons": [
+                {"claim": "Demand remains strong.", "metric_ids": [], "chunk_ids": [10], "warning_codes": []}
+            ],
+            "key_risks": [],
+            "what_would_change": [],
+        },
+        {
+            "proposed_decision": "watchlist",
+            "confidence": baseline.confidence,
+            "thesis": "Pass for now until capex moderates.",
+            "key_reasons": [
+                {"claim": "Demand remains strong.", "metric_ids": [], "chunk_ids": [10], "warning_codes": []}
+            ],
+            "key_risks": [
+                {"claim": "Capex grew 22% year over year.", "metric_ids": [], "chunk_ids": [38542], "warning_codes": []}
+            ],
+            "what_would_change": [],
+        },
+        {
+            "proposed_decision": "watchlist",
+            "confidence": baseline.confidence,
+            "thesis": "Watchlist stance reflects supportive demand alongside capex risk.",
+            "key_reasons": [
+                {"claim": "Demand remains strong.", "metric_ids": [], "chunk_ids": [10], "warning_codes": []}
+            ],
+            "key_risks": [
+                {"claim": "Capex grew 22% year over year.", "metric_ids": [], "chunk_ids": [38542], "warning_codes": []}
+            ],
+            "what_would_change": [],
+        },
+    ]
+    workflow, seen_synth_requests = _setup_blackboard_workflow(
+        monkeypatch,
+        baseline=baseline,
+        synth_outputs=synth_outputs,
+        synth_max_retries=1,
+    )
+
+    def _fund_req_with_critic_chunk(ticker: str, run_id: str, **_kwargs):
+        del ticker
+        req = _fundamental_request(run_id=run_id)
+        extra_chunk = EvidenceChunkInput(
+            chunk_id=38542,
+            retrieval_question_id="risks",
+            source_type="filing_risk",
+            source_url="https://example.com/38542",
+            source_hash="hash-38542",
+            chunk_index=1,
+            quality_tier="primary",
+            text="Capex grew 22% year over year.",
+        )
+        return req.model_copy(update={"evidence_chunks": [*req.evidence_chunks, extra_chunk]})
+
+    monkeypatch.setattr(workflow_module, "build_fundamental_analysis_request", _fund_req_with_critic_chunk)
+
+    class _RetryingCriticModel:
+        model_name = "offline-critic"
+
+        def __init__(self) -> None:
+            self.prompts: list[str] = []
+
+        def generate(self, prompt: str) -> CriticModelOutput:
+            self.prompts.append(prompt)
+            run_id_match = re.search(r'"run_id":\s*"([^"]+)"', prompt)
+            ctx_match = re.search(r'"context_hash":\s*"([^"]+)"', prompt)
+            assert run_id_match is not None and ctx_match is not None
+            chunk_ids = [] if len(self.prompts) == 1 else [38542]
+            payload = {
+                "schema_version": "1.0",
+                "run_id": run_id_match.group(1),
+                "context_hash": ctx_match.group(1),
+                "status": "completed",
+                "verdict": "revise",
+                "objections": [
+                    {
+                        "objection_id": "model:capex:1",
+                        "category": "unsupported_claim",
+                        "severity": "medium",
+                        "source": "model",
+                        "claim": "Capex grew 22% year over year.",
+                        "metric_ids": [],
+                        "chunk_ids": chunk_ids,
+                        "warning_codes": [],
+                    }
+                ],
+                "proposed_confidence_penalty": 0.05,
+                "proposed_decision": None,
+                "revision_instructions": "Add capex risk from chunk 38542.",
+                "revision_objection_ids": ["model:capex:1"],
+                "revision_targets": [
+                    {"objection_id": "model:capex:1", "target": "key_risks", "action": "address_risks"}
+                ],
+                "summary": "Include capex risk from filing chunk 38542.",
+            }
+            return CriticModelOutput(text=json.dumps(payload), token_usage={"total_token_count": 8})
+
+    critic_model = _RetryingCriticModel()
+    real_critic = Critic(model_port=critic_model, max_retries=1)
+    monkeypatch.setattr(AgenticAnalysisWorkflow, "_review_critique", lambda self, req: real_critic.review(req))
+
+    response = workflow.analyze("NVDA", request=AnalyzeRequest(ticker="NVDA", as_of_date=AS_OF))
+
+    assert len(critic_model.prompts) == 2
+    assert "schema_validation_failed" in critic_model.prompts[1]
+    assert "objections.0:value_error" in critic_model.prompts[1]
+    assert "38542" in critic_model.prompts[1]
+
+    assert len(seen_synth_requests) == 3
+    assert 38542 not in seen_synth_requests[0]["known_chunk_ids"]
+    assert 38542 in seen_synth_requests[1]["known_chunk_ids"]
+    synth_prompts = workflow.decision_synthesizer._seen_prompts  # type: ignore[union-attr]
+    assert "decision_label_mismatch" in synth_prompts[2].split("DecisionSynthesisRequest:\n", 1)[0]
+
+    assert response.trace is not None
+    assert response.trace.synthesizer_effect is not None
+    assert response.trace.synthesizer_effect.fallback_used is False
+    synth_step = next(step for step in response.trace.steps if step.agent_name == "decision_synthesizer")
+    critic_step = next(step for step in response.trace.steps if step.agent_name == "critic_guardrail")
+    assert synth_step.status == "completed"
+    assert synth_step.output is not None and synth_step.output["used_fallback"] is False
+    assert synth_step.output["revision_guardrail"] == "applied"
+    assert critic_step.status == "completed"
+    assert evaluate_agentic_invariants(
+        deterministic_response=baseline,
+        agentic_response=response,
+        trace=response.trace,
+    ) == []
