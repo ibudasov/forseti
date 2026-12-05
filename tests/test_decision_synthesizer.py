@@ -456,10 +456,21 @@ def test_prompt_instructs_cited_risks_invalidation_and_qualitative_thesis():
     prompt = build_decision_synthesizer_prompt(request)
 
     assert "Keep the thesis concise and qualitative" in prompt
-    assert "populate key_risks with cited items" in prompt
-    assert "emit key_risks: []" in prompt
-    assert "what_would_change: Populate with concrete invalidation" in prompt
-    assert "emit what_would_change: []" in prompt
+    assert "key_risks MUST be populated with cited items" in prompt
+    assert "emit key_risks: [] ONLY when no negative signals, warnings, or valid risk citations exist" in prompt
+    assert "Whenever known_metric_ids, known_chunk_ids, or known_warning_codes is non-empty" in prompt
+    assert "what_would_change MUST be populated with concrete invalidation or upgrade conditions" in prompt
+    assert "emit what_would_change: [] ONLY when all three known ID lists are empty" in prompt
+
+
+def test_validate_decision_memo_allows_empty_risks_and_what_would_change():
+    request = _request()
+    memo_response = DecisionMemoResponse.model_validate_json(_response(request))
+
+    validation = validate_decision_memo(memo_response, request)
+
+    assert validation.accepted is True
+    assert validation.reason_codes == []
 
 
 @pytest.mark.parametrize(

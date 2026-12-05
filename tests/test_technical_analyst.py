@@ -28,10 +28,11 @@ from app.services.technical_analyst import (
 class _FakeModel:
     def __init__(self, outputs):
         self.outputs = list(outputs)
+        self.prompts = []
         self.model_name = "fake-gemini"
 
     def generate(self, prompt: str) -> ModelOutput:
-        del prompt
+        self.prompts.append(prompt)
         output = self.outputs.pop(0)
         if isinstance(output, Exception):
             raise output
@@ -276,6 +277,8 @@ def test_prompt_includes_guardrails_and_request_payload():
     assert "days_since_sma_cross" in prompt
     assert "days_to_earnings" in prompt
     assert "Copy metric_id strings verbatim" in prompt
+    assert "State fact values directly" in prompt
+    assert "request.deterministic_result.rule_results" in prompt
 
 
 @pytest.mark.parametrize(
@@ -573,3 +576,180 @@ def test_percent_claims_do_not_match_raw_fraction_tolerance():
     ).assess(request_small_pos)
     assert res_wrong_sign.validation.accepted is False
     assert res_wrong_sign.validation.reason_codes == ["uncited_numeric_claim"]
+
+
+def test_claim_numbers_accept_thresholds_from_cited_deterministic_rule():
+    request = _volume_trend_request()
+    payload = json.loads(_response_json(request))
+    payload["overall_signal"] = "neutral"
+    payload["trend_state"] = "uptrend"
+    payload["momentum_state"] = "stable"
+    payload["proposed_score_adjustment"] = 0
+    payload["risk_flags"] = []
+    payload["findings"] = [
+        {
+            "finding_id": "finding-1",
+            "category": "volume_confirmation",
+            "direction": "positive",
+            "materiality": "medium",
+            "claim": "The volume trend of 1.0750 is greater than 1.0, suggesting positive volume confirmation.",
+            "metric_ids": ["volume_trend:2026-12-04"],
+        }
+    ]
+    payload["summary"] = "Volume trend confirms the move."
+
+    result = TechnicalAnalyst(model_port=_FakeModel([json.dumps(payload)]), max_retries=0).assess(request)
+
+    assert result.validation.accepted is True
+    assert result.validation.reason_codes == []
+    assert result.response.status == "completed"
+
+
+def test_fabricated_or_uncited_rule_thresholds_are_rejected():
+    request = _volume_trend_request()
+
+    fabricated_payload = json.loads(_response_json(request))
+    fabricated_payload["risk_flags"][0]["metric_ids"] = ["volume_trend:2026-12-04"]
+    fabricated_payload["risk_flags"][0]["claim"] = (
+        "The volume trend of 1.0750 is greater than 1.0, while RSI is 72.3."
+    )
+    fabricated_result = TechnicalAnalyst(
+        model_port=_FakeModel([json.dumps(fabricated_payload)]), max_retries=0
+    ).assess(request)
+    assert fabricated_result.validation.accepted is False
+    assert fabricated_result.validation.reason_codes == ["uncited_numeric_claim"]
+
+    uncited_rule_payload = json.loads(_response_json(request))
+    uncited_rule_payload["risk_flags"][0]["metric_ids"] = ["rsi_14:2026-12-04"]
+    uncited_rule_payload["risk_flags"][0]["claim"] = (
+        "RSI is 55.00 while volume trend remains above 1.0."
+    )
+    uncited_rule_result = TechnicalAnalyst(
+        model_port=_FakeModel([json.dumps(uncited_rule_payload)]), max_retries=0
+    ).assess(request)
+    assert uncited_rule_result.validation.accepted is False
+    assert uncited_rule_result.validation.reason_codes == ["uncited_numeric_claim"]
+
+    uncited_vix_payload = json.loads(_response_json(request))
+    uncited_vix_payload["risk_flags"][0]["metric_ids"] = ["rsi_14:2026-12-04"]
+    uncited_vix_payload["risk_flags"][0]["claim"] = (
+        "RSI is 55.00, well below the 25.0 calm threshold."
+    )
+    uncited_vix_result = TechnicalAnalyst(
+        model_port=_FakeModel([json.dumps(uncited_vix_payload)]), max_retries=0
+    ).assess(request)
+    assert uncited_vix_result.validation.accepted is False
+    assert uncited_vix_result.validation.reason_codes == ["uncited_numeric_claim"]
+
+
+def test_validation_failure_retry_includes_feedback_in_subsequent_prompt():
+    request = _request()
+    bad_payload = json.loads(_response_json(request))
+    bad_payload["risk_flags"][0]["claim"] = "RSI has dropped sharply to 72.3, a fabricated reading."
+    model = _FakeModel([json.dumps(bad_payload), _response_json(request)])
+    analyst = TechnicalAnalyst(model_port=model, max_retries=1)
+
+    result = analyst.assess(request)
+
+    assert result.validation.accepted is True
+    assert len(model.prompts) == 2
+    assert "Previous attempt failed validation" not in model.prompts[0]
+    assert "Previous attempt failed validation with reason_codes: uncited_numeric_claim" in model.prompts[1]
+
+
+def test_parse_failure_retry_includes_feedback_in_subsequent_prompt():
+    request = _request()
+    model = _FakeModel(["not json", _response_json(request)])
+    analyst = TechnicalAnalyst(model_port=model, max_retries=1)
+
+    result = analyst.assess(request)
+
+    assert result.validation.accepted is True
+    assert len(model.prompts) == 2
+    assert "Previous attempt failed validation" not in model.prompts[0]
+    assert "Previous attempt failed validation with reason_codes: malformed_json" in model.prompts[1]
+
+
+def _volume_trend_request() -> TechnicalAnalysisRequest:
+    as_of = date(2026, 12, 4)
+    facts = [
+        TechnicalFact(
+            metric_id="volume_trend:2026-12-04",
+            name="volume_trend",
+            value=Decimal("1.075000"),
+            unit="ratio",
+            derivation="volume_t / sma_20_volume",
+        ),
+        TechnicalFact(
+            metric_id="rsi_14:2026-12-04",
+            name="rsi_14",
+            value=Decimal("55.00"),
+            unit="rsi_points",
+            derivation="Wilder RSI-14",
+        ),
+    ]
+    return TechnicalAnalysisRequest(
+        run_id="run-msft-1",
+        context_hash="ctx-msft-1",
+        ticker="MSFT",
+        sector="software",
+        snapshot_at=datetime(2026, 12, 4, 21, 0, 0, tzinfo=timezone.utc),
+        as_of_date=as_of,
+        deterministic_result=DeterministicTechnicalAnalysis(
+            ticker="MSFT",
+            as_of_date=as_of,
+            score=2,
+            maximum_score=5,
+            rule_results=[
+                TechnicalRuleResult(
+                    rule_id="volume_trend",
+                    status="passed",
+                    points_awarded=1,
+                    points_available=1,
+                    metric_ids=["volume_trend:2026-12-04"],
+                    explanation="volume_trend: 1.0750 > 1.0",
+                ),
+                TechnicalRuleResult(
+                    rule_id="vix_calm",
+                    status="passed",
+                    points_awarded=1,
+                    points_available=1,
+                    metric_ids=["vix_close:2026-12-04"],
+                    explanation="vix: 18.20 < 25 calm threshold",
+                ),
+            ],
+            warnings=[],
+            metrics=[
+                TechnicalMetricRef(
+                    metric_id="volume_trend:2026-12-04",
+                    metric_name="volume_trend",
+                    value=Decimal("1.075000"),
+                    unit="ratio",
+                    as_of_date=as_of,
+                ),
+                TechnicalMetricRef(
+                    metric_id="rsi_14:2026-12-04",
+                    metric_name="rsi_14",
+                    value=Decimal("55.00"),
+                    unit="rsi_points",
+                    as_of_date=as_of,
+                ),
+                TechnicalMetricRef(
+                    metric_id="vix_close:2026-12-04",
+                    metric_name="vix_close",
+                    value=Decimal("18.20"),
+                    unit="index_points",
+                    as_of_date=as_of,
+                ),
+            ],
+        ),
+        facts=facts,
+        series=[],
+        coverage=TechnicalContextCoverage(
+            bar_count=260,
+            required_facts_missing=[],
+            latest_bar_date=as_of,
+            bars_stale=False,
+            series_truncated=False,
+        ),
+    )

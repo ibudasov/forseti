@@ -66,7 +66,7 @@ def build_coverage_report(
 def _live_coverage(ticker: str, *, engine=None) -> dict[str, SourceCoverage]:
     settings = get_settings()
     security = get_security(ticker, engine=engine)
-    sector = None if security is None else security.sector_tag.value
+    sector = None if security is None else getattr(security.sector_tag, "value", security.sector_tag)
     ingestors: list[Ingestor] = [
         SECEdgarIngestor(user_agent=settings.EDGAR_USER_AGENT),
         CompanyNewsIngestor(),
