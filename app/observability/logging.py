@@ -4,10 +4,18 @@ import json
 import logging
 import os
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
-from app.observability.tracing import get_session_id, validate_session_id
+from app.observability.tracing import (
+    get_actor_ref,
+    get_caller_channel,
+    get_session_id,
+    validate_actor_ref,
+    validate_caller_channel,
+    validate_session_id,
+)
 
 
 class JsonFormatter(logging.Formatter):
@@ -16,6 +24,8 @@ class JsonFormatter(logging.Formatter):
     EVENT_FIELDS = (
         "event",
         "session_id",
+        "caller_channel",
+        "actor_ref",
         "decision",
         "pipeline",
         "cost_status",
@@ -55,21 +65,48 @@ class JsonFormatter(logging.Formatter):
                 if hasattr(record, field)
             }
         )
-        session_id = _resolve_record_session_id(record)
-        if session_id is not None:
-            payload["session_id"] = session_id
-        else:
-            payload.pop("session_id", None)
+        for field_name, resolver in (
+            ("session_id", _resolve_record_session_id),
+            ("caller_channel", _resolve_record_caller_channel),
+            ("actor_ref", _resolve_record_actor_ref),
+        ):
+            resolved = resolver(record)
+            if resolved is not None:
+                payload[field_name] = resolved
+            else:
+                payload.pop(field_name, None)
         payload.update(_current_trace_fields())
         return json.dumps(payload, default=str, separators=(",", ":"))
 
 
-def _resolve_record_session_id(record: logging.LogRecord) -> str | None:
-    if hasattr(record, "session_id"):
-        explicit = getattr(record, "session_id")
+def _resolve_record_field(
+    record: logging.LogRecord,
+    field_name: str,
+    validator: Callable[[object], str | None],
+    context_getter: Callable[[], str | None],
+) -> str | None:
+    if hasattr(record, field_name):
+        explicit = getattr(record, field_name)
         if explicit is not None:
-            return validate_session_id(explicit)
-    return get_session_id()
+            return validator(explicit)
+    return context_getter()
+
+
+def _resolve_record_session_id(record: logging.LogRecord) -> str | None:
+    return _resolve_record_field(record, "session_id", validate_session_id, get_session_id)
+
+
+def _resolve_record_caller_channel(record: logging.LogRecord) -> str | None:
+    return _resolve_record_field(
+        record,
+        "caller_channel",
+        validate_caller_channel,
+        get_caller_channel,
+    )
+
+
+def _resolve_record_actor_ref(record: logging.LogRecord) -> str | None:
+    return _resolve_record_field(record, "actor_ref", validate_actor_ref, get_actor_ref)
 
 
 def _current_trace_fields() -> dict[str, str]:

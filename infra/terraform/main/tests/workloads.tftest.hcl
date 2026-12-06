@@ -240,3 +240,77 @@ run "daily_cost_threshold" {
     error_message = "The cost policy must render the API-validated rolling-total query with the configured threshold and notification channel."
   }
 }
+
+run "gemini_enterprise_enabled_plan" {
+  command = plan
+
+  override_data {
+    target = data.google_project.current
+    values = {
+      number = "123456789012"
+    }
+  }
+
+  variables {
+    gemini_enterprise_enabled          = true
+    gemini_enterprise_authorized_group = "research-analysts@example.invalid"
+    agent_engine_resource_name         = "projects/forseti-505116/locations/europe-west4/reasoningEngines/1234567890"
+  }
+
+  assert {
+    condition = (
+      length(google_discovery_engine_data_store.forseti_placeholder) == 1 &&
+      google_discovery_engine_data_store.forseti_placeholder[0].data_store_id == "forseti-enterprise-ds" &&
+      google_discovery_engine_data_store.forseti_placeholder[0].display_name == "Forseti Equity Research Context" &&
+      google_discovery_engine_data_store.forseti_placeholder[0].content_config == "NO_CONTENT" &&
+      length(google_discovery_engine_search_engine.forseti) == 1 &&
+      google_discovery_engine_search_engine.forseti[0].display_name == "Forseti Equity Research" &&
+      google_discovery_engine_search_engine.forseti[0].app_type == "APP_TYPE_INTRANET" &&
+      output.gemini_enterprise_engine_id == "forseti-enterprise" &&
+      output.gemini_enterprise_location == "eu"
+    )
+    error_message = "Enabled Gemini Enterprise plan must configure the placeholder data store and intranet search engine."
+  }
+
+  assert {
+    condition = (
+      length(google_discovery_engine_search_engine_iam_member.owner) == 1 &&
+      google_discovery_engine_search_engine_iam_member.owner[0].role == "roles/discoveryengine.agentspaceUser" &&
+      google_discovery_engine_search_engine_iam_member.owner[0].member == "user:owner@example.invalid" &&
+      length(google_discovery_engine_search_engine_iam_member.authorized_group) == 1 &&
+      google_discovery_engine_search_engine_iam_member.authorized_group[0].role == "roles/discoveryengine.agentspaceUser" &&
+      google_discovery_engine_search_engine_iam_member.authorized_group[0].member == "group:research-analysts@example.invalid" &&
+      !contains([
+        google_discovery_engine_search_engine_iam_member.owner[0].member,
+        google_discovery_engine_search_engine_iam_member.authorized_group[0].member,
+      ], "allUsers") &&
+      !contains([
+        google_discovery_engine_search_engine_iam_member.owner[0].member,
+        google_discovery_engine_search_engine_iam_member.authorized_group[0].member,
+      ], "allAuthenticatedUsers")
+    )
+    error_message = "Gemini Enterprise engine access must be restricted to the owner and authorized group, with zero public principals."
+  }
+
+  assert {
+    condition = (
+      length(google_vertex_ai_reasoning_engine_iam_member.discovery_engine_agent) == 1 &&
+      google_vertex_ai_reasoning_engine_iam_member.discovery_engine_agent[0].role == "roles/aiplatform.user" &&
+      google_vertex_ai_reasoning_engine_iam_member.discovery_engine_agent[0].member == "serviceAccount:service-123456789012@gcp-sa-discoveryengine.iam.gserviceaccount.com"
+    )
+    error_message = "Discovery Engine service agent must receive roles/aiplatform.user on the Reasoning Engine."
+  }
+}
+
+run "gemini_enterprise_rejects_public_group" {
+  command = plan
+
+  variables {
+    gemini_enterprise_enabled          = true
+    gemini_enterprise_authorized_group = "allUsers"
+  }
+
+  expect_failures = [
+    var.gemini_enterprise_authorized_group,
+  ]
+}

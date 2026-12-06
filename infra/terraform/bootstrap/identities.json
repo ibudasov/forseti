@@ -32,26 +32,26 @@
     },
     "forseti-tf-plan": {
       "purpose": "Read-only infrastructure plans and drift checks",
-      "project_roles": ["viewer", "iam.securityReviewer"],
+      "project_roles": ["viewer", "iam.securityReviewer", "discoveryengine.viewer"],
       "act_as": [],
       "workflow": {"file": "infra.yml", "environment": null, "events": ["push", "workflow_dispatch", "schedule"]}
     },
     "forseti-tf-apply": {
       "purpose": "Approved infrastructure applies; no identity or billing administration",
-      "project_roles": ["run.admin", "cloudsql.admin", "secretmanager.admin", "artifactregistry.admin", "cloudscheduler.admin", "monitoring.editor", "logging.configWriter"],
+      "project_roles": ["run.admin", "cloudsql.admin", "secretmanager.admin", "artifactregistry.admin", "cloudscheduler.admin", "monitoring.editor", "logging.configWriter", "discoveryengine.admin", "aiplatform.admin"],
       "conditional_project_roles": [{"role": "storage.admin", "condition": "exclude_state_bucket"}],
       "act_as": ["forseti-api", "forseti-jobs", "forseti-housekeeping", "forseti-scheduler"],
       "workflow": {"file": "infra.yml", "environment": "gcp-infra", "events": ["push", "workflow_dispatch"]}
     },
     "forseti-deployer": {
       "purpose": "Deploy application images and conversational agent from main",
-      "project_roles": ["run.developer", "artifactregistry.writer", "aiplatform.user"],
+      "project_roles": ["run.developer", "artifactregistry.writer", "aiplatform.user", "discoveryengine.editor"],
       "act_as": ["forseti-api", "forseti-jobs", "forseti-housekeeping", "forseti-conversational-agent"],
       "workflow": {"file": "deploy.yml", "environment": "gcp-dev", "events": ["workflow_run", "workflow_dispatch"]}
     },
     "forseti-verifier": {
       "purpose": "Read-only verification; may execute the trust job with CONFIRM_COST; no secret values or table data",
-      "project_roles": ["run.viewer", "cloudsql.viewer", "secretmanager.viewer", "iam.securityReviewer", "iam.workloadIdentityPoolViewer", "logging.viewer", "monitoring.viewer", "cloudtrace.user", "cloudscheduler.viewer", "artifactregistry.reader", "aiplatform.viewer"],
+      "project_roles": ["run.viewer", "cloudsql.viewer", "secretmanager.viewer", "iam.securityReviewer", "iam.workloadIdentityPoolViewer", "logging.viewer", "monitoring.viewer", "cloudtrace.user", "cloudscheduler.viewer", "artifactregistry.reader", "aiplatform.viewer", "discoveryengine.viewer", "serviceusage.serviceUsageViewer"],
       "act_as": [],
       "workflow": {"file": "ops.yml", "environment": null, "events": ["workflow_dispatch", "schedule", "workflow_run", "issue_comment"]}
     }

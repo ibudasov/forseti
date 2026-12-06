@@ -1,0 +1,11 @@
+{
+  "bindings": [
+    {
+      "role": "roles/discoveryengine.user",
+      "members": [
+        "user:owner@example.invalid",
+        "serviceAccount:rogue-bot@forseti-test.iam.gserviceaccount.com"
+      ]
+    }
+  ]
+}

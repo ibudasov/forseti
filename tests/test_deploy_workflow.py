@@ -29,6 +29,11 @@ def agent_deploy_steps():
 
 
 @pytest.fixture
+def register_gemini_enterprise_steps():
+    return yaml.safe_load(WORKFLOW.read_text())["jobs"]["register-gemini-enterprise"]["steps"]
+
+
+@pytest.fixture
 def cloud_environment(tmp_path):
     executable = tmp_path / "gcloud"
     executable.write_text(
@@ -545,3 +550,164 @@ def test_deploy_conversational_agent_step_passes_expected_flags_and_records_summ
         "Conversational agent (updated): `projects/offline-project/locations/europe-west4/reasoningEngines/42`"
         in summary_file.read_text()
     )
+
+
+def test_deploy_conversational_agent_outputs_resource_name_and_gates_registration():
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    agent_job = workflow["jobs"]["deploy-conversational-agent"]
+    assert agent_job["outputs"]["resource_name"] == "${{ steps.deploy_agent.outputs.resource_name }}"
+
+    reg_job = workflow["jobs"]["register-gemini-enterprise"]
+    assert reg_job["needs"] == ["deployment-gate", "deploy-conversational-agent"]
+    assert (
+        reg_job["if"]
+        == "needs.deployment-gate.outputs.should_deploy == 'true' && vars.GEMINI_ENTERPRISE_ENGINE_ID != ''"
+    )
+    assert reg_job["environment"] == "gcp-dev"
+    assert reg_job["permissions"] == {"contents": "read", "id-token": "write"}
+
+    auth = next(
+        step for step in reg_job["steps"] if str(step.get("uses", "")).startswith("google-github-actions/auth@")
+    )
+    assert auth["with"]["workload_identity_provider"] == "${{ vars.GCP_WIF_PROVIDER }}"
+    assert auth["with"]["service_account"] == "${{ vars.GCP_DEPLOYER_SA }}"
+
+    reg_step = next(
+        step for step in reg_job["steps"] if step.get("name") == "Register agent in Gemini Enterprise"
+    )
+    assert reg_step["env"]["ALLOWED_PRINCIPALS_SECRET"] == "${{ secrets.GEMINI_ENTERPRISE_ALLOWED_PRINCIPALS }}"
+    assert reg_step["env"]["OWNER_EMAIL_SECRET"] == "${{ secrets.OWNER_EMAIL }}"
+    assert "secrets.OWNER_EMAIL" not in reg_step["run"]
+    assert "secrets.GEMINI_ENTERPRISE_ALLOWED_PRINCIPALS" not in reg_step["run"]
+
+
+def test_deploy_conversational_agent_writes_github_output_resource_name(agent_deploy_steps, tmp_path):
+    stub_python = tmp_path / "python"
+    stub_python.write_text(
+        '#!/bin/bash\n'
+        'out_file=""\n'
+        'while [ "$#" -gt 0 ]; do\n'
+        '  if [ "$1" = "--output-file" ]; then out_file="$2"; shift 2; continue; fi\n'
+        '  shift\n'
+        'done\n'
+        'printf \'{"action":"created",'
+        '"resource_name":"projects/p/locations/europe-west4/reasoningEngines/99"}\\n\' > "$out_file"\n'
+    )
+    stub_python.chmod(0o755)
+    stub_jq = tmp_path / "jq"
+    stub_jq.write_text(
+        '#!/bin/bash\n'
+        'python3 -c "import json,sys; d=json.load(open(sys.argv[3])); print(d.get(\'resource_name\') or \'\')" "$@"\n'
+    )
+    stub_jq.chmod(0o755)
+    outputs_file = tmp_path / "outputs"
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_OUTPUT": str(outputs_file),
+        "GCP_PROJECT_ID": "offline-project",
+        "GCP_REGION": "europe-west4",
+        "STAGING_BUCKET": "gs://offline-project-agent-engine-staging",
+        "FORSETI_API_BASE_URL": "https://forseti-api.offline.invalid",
+        "CONVERSATIONAL_AGENT_SA": "forseti-conversational-agent@offline-project.iam.gserviceaccount.com",
+    }
+
+    res = run_step(agent_deploy_steps, "Deploy conversational agent to Agent Engine", env)
+    assert res.returncode == 0
+    assert outputs_file.read_text().splitlines() == [
+        "resource_name=projects/p/locations/europe-west4/reasoningEngines/99"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("allowed_secret", "owner_secret", "expected_principals"),
+    [
+        (
+            "user:owner@example.com,group:team@example.com",
+            "fallback@example.com",
+            "user:owner@example.com,group:team@example.com",
+        ),
+        ("", "owner@example.com", "user:owner@example.com"),
+    ],
+)
+def test_register_gemini_enterprise_step_resolves_principals_and_records_redacted_summary(
+    register_gemini_enterprise_steps,
+    tmp_path,
+    allowed_secret: str,
+    owner_secret: str,
+    expected_principals: str,
+):
+    stub_python = tmp_path / "python"
+    stub_python.write_text(
+        '#!/bin/bash\n'
+        'printf "%s\\n" "$*" > "$COMMAND_LOG"\n'
+        'printf "%s\\n" "$GEMINI_ENTERPRISE_ALLOWED_PRINCIPALS" > "$PRINCIPALS_LOG"\n'
+        'out_file=""\n'
+        'while [ "$#" -gt 0 ]; do\n'
+        '  if [ "$1" = "--output-file" ]; then out_file="$2"; shift 2; continue; fi\n'
+        '  shift\n'
+        'done\n'
+        'printf \'{"action":"created","display_name":"Forseti Equity Research",'
+        '"engine_id":"forseti-enterprise","location":"eu"}\\n\' > "$out_file"\n'
+    )
+    stub_python.chmod(0o755)
+    stub_jq = tmp_path / "jq"
+    stub_jq.write_text(
+        '#!/usr/bin/env python3\n'
+        'import json, sys\n'
+        'key = sys.argv[2].split()[0].lstrip(".")\n'
+        'data = json.load(open(sys.argv[3]))\n'
+        'print(data.get(key) or "")\n'
+    )
+    stub_jq.chmod(0o755)
+    summary_file = tmp_path / "summary.md"
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "COMMAND_LOG": str(tmp_path / "argv"),
+        "PRINCIPALS_LOG": str(tmp_path / "principals"),
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_STEP_SUMMARY": str(summary_file),
+        "GCP_PROJECT_ID": "offline-project",
+        "GCP_REGION": "europe-west4",
+        "GEMINI_ENTERPRISE_LOCATION": "eu",
+        "GEMINI_ENTERPRISE_ENGINE_ID": "forseti-enterprise",
+        "AGENT_ENGINE_RESOURCE_NAME": "projects/offline-project/locations/europe-west4/reasoningEngines/42",
+        "ALLOWED_PRINCIPALS_SECRET": allowed_secret,
+        "OWNER_EMAIL_SECRET": owner_secret,
+    }
+
+    reg_res = run_step(register_gemini_enterprise_steps, "Register agent in Gemini Enterprise", env)
+    assert reg_res.returncode == 0
+    assert Path(env["PRINCIPALS_LOG"]).read_text().strip() == expected_principals
+    argv = Path(env["COMMAND_LOG"]).read_text()
+    assert "-m scripts.register_gemini_enterprise" in argv
+    assert "--project offline-project" in argv
+    assert "--location eu" in argv
+    assert "--engine-id forseti-enterprise" in argv
+    assert "--agent-location europe-west4" in argv
+    assert "--agent-resource-name projects/offline-project/locations/europe-west4/reasoningEngines/42" in argv
+
+    record_res = run_step(register_gemini_enterprise_steps, "Record Gemini Enterprise registration", env)
+    assert record_res.returncode == 0
+    summary = summary_file.read_text()
+    assert "Gemini Enterprise (created): `Forseti Equity Research` on engine `forseti-enterprise` (`eu`)" in summary
+    assert "example.com" not in summary
+
+
+def test_register_gemini_enterprise_step_rejects_empty_principals(register_gemini_enterprise_steps, tmp_path):
+    env = {
+        **os.environ,
+        "RUNNER_TEMP": str(tmp_path),
+        "GCP_PROJECT_ID": "offline-project",
+        "GCP_REGION": "europe-west4",
+        "GEMINI_ENTERPRISE_LOCATION": "eu",
+        "GEMINI_ENTERPRISE_ENGINE_ID": "forseti-enterprise",
+        "AGENT_ENGINE_RESOURCE_NAME": "projects/offline-project/locations/europe-west4/reasoningEngines/42",
+        "ALLOWED_PRINCIPALS_SECRET": "",
+        "OWNER_EMAIL_SECRET": "",
+    }
+    res = run_step(register_gemini_enterprise_steps, "Register agent in Gemini Enterprise", env)
+    assert res.returncode != 0
+    assert "Missing GEMINI_ENTERPRISE_ALLOWED_PRINCIPALS or OWNER_EMAIL secret" in res.stdout

@@ -102,7 +102,7 @@ jobs:
         run: pip-audit -r requirements.txt --require-hashes --disable-pip --ignore-vuln CVE-2026-114603
 
       - name: Syntax errors
-        run: flake8 app agents conversational_agent tests scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py scripts/cloud_scorecard --count --select=E9,F63,F7,F82 --show-source --statistics
+        run: flake8 app agents conversational_agent tests scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py scripts/register_gemini_enterprise.py scripts/cloud_scorecard --count --select=E9,F63,F7,F82 --show-source --statistics
 
       - name: Lint
         run: make lint

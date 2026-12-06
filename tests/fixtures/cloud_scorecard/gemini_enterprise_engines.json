@@ -1,0 +1,8 @@
+{
+  "engines": [
+    {
+      "name": "projects/123456789012/locations/eu/collections/default_collection/engines/forseti-enterprise",
+      "displayName": "Forseti Equity Research"
+    }
+  ]
+}

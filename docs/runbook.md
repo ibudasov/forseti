@@ -126,6 +126,109 @@ gcloud iam workload-identity-pools providers update-oidc github \
   --project=forseti-505116 --disabled
 ```
 
+## Gemini Enterprise operations
+
+Governance, identity boundaries, and scorecard checks are documented in
+[`docs/gemini-enterprise.md`](gemini-enterprise.md).
+
+### Disabling or unpublishing agent access
+
+- **Declarative path (recommended):** Open a PR setting
+  `gemini_enterprise_enabled = false` in `infra/terraform/main/` (and clear
+  repository variable `GEMINI_ENTERPRISE_ENGINE_ID` so `.github/workflows/deploy.yml`
+  skips `register-gemini-enterprise`), then approve the `gcp-infra` apply.
+- **Immediate unpublish via Discovery Engine `v1alpha` REST API (owner):**
+  Remove or unlink the assistant agent without destroying the Reasoning Engine:
+
+```bash
+# List registered agents on default_assistant (use eu- prefix for location=eu)
+curl --silent --show-error --fail \
+  -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+  "https://eu-discoveryengine.googleapis.com/v1alpha/projects/forseti-505116/locations/eu/collections/default_collection/engines/<engine_id>/assistants/default_assistant/agents"
+
+# Unpublish the registered agent immediately (DELETE)
+curl --silent --show-error --fail -X DELETE \
+  -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+  "https://eu-discoveryengine.googleapis.com/v1alpha/projects/forseti-505116/locations/eu/collections/default_collection/engines/<engine_id>/assistants/default_assistant/agents/<agent_id>"
+```
+
+  To update metadata or re-point the Reasoning Engine cleanly from CI/local
+  tooling instead of deleting, re-run `python -m scripts.register_gemini_enterprise`
+  (which issues `PATCH ...?updateMask=displayName,description,adkAgentDefinition`).
+
+### Revoking user or group IAM grants
+
+- **Owner / authorized group access (`roles/discoveryengine.agentspaceUser`):**
+  Remove or clear `gemini_enterprise_authorized_group` in Terraform `main/`
+  (or set `gemini_enterprise_enabled = false` to remove both
+  `google_discovery_engine_search_engine_iam_member.owner` and
+  `google_discovery_engine_search_engine_iam_member.authorized_group`) and approve
+  `gcp-infra`. Do **not** grant `allUsers`, `allAuthenticatedUsers`, or
+  `domain:*`.
+- **Emergency direct IAM removal (owner):**
+
+```bash
+curl --silent --show-error --fail -X POST \
+  -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+  -H "Content-Type: application/json" \
+  -d '{}' \
+  "https://eu-discoveryengine.googleapis.com/v1alpha/projects/forseti-505116/locations/eu/collections/default_collection/engines/<engine_id>:getIamPolicy"
+```
+
+  Inspect the `bindings` and submit a reviewed Terraform PR (or owner
+  `:setIamPolicy` during an active incident, followed by a matching Terraform PR
+  so drift checks stay clean).
+
+### Emergency stop for Agent Engine / WIF / service accounts (owner)
+
+1. **Stop CI/CD registration and deployments immediately:** disable the GitHub
+   WIF provider (`gcloud iam workload-identity-pools providers update-oidc github ... --disabled` above).
+2. **Cut Discovery Engine → Agent Engine invocation:** remove the
+   `google_vertex_ai_reasoning_engine_iam_member.discovery_engine_agent` binding
+   (`roles/aiplatform.user` for `service-<PROJECT_NUMBER_REDACTED>@gcp-sa-discoveryengine.iam.gserviceaccount.com`)
+   or set `agent_engine_resource_name = ""` / `gemini_enterprise_enabled = false` via `gcp-infra`.
+3. **Cut Agent Engine → `forseti-api` invocation:** remove
+   `forseti-conversational-agent` from `service/forseti-api` (`run.invoker`) in
+   `infra/terraform/bootstrap/identities.json` and run `make tf-bootstrap`
+   (or temporarily remove its `roles/run.invoker` IAM binding on `forseti-api`
+   during an incident, then reconcile via `make tf-bootstrap`).
+
+### Redacted audit-triage commands (read-only)
+
+Never print access tokens or publish raw audit logs containing user emails or
+project numbers. Filter to the specific window and redact any sensitive fields
+before sharing summaries:
+
+```bash
+# 1. Discovery Engine Admin Activity & Data Access logs (private project audit logs)
+gcloud logging read \
+  'protoPayload.serviceName="discoveryengine.googleapis.com" AND severity>=NOTICE' \
+  --project=forseti-505116 --freshness=1d --limit=20 \
+  --format='table(timestamp,severity,protoPayload.methodName,protoPayload.status.code)'
+
+# 2. Discovery Engine error events (backs forseti/gemini_enterprise_error_count)
+gcloud logging read \
+  'protoPayload.serviceName="discoveryengine.googleapis.com" AND severity>=ERROR' \
+  --project=forseti-505116 --freshness=7d --limit=20 \
+  --format='table(timestamp,protoPayload.methodName,protoPayload.status.message)'
+
+# 3. Correlate channel-tagged API runs by session_id / caller_channel / trace
+gcloud logging read \
+  'jsonPayload.event="analysis_completed" AND jsonPayload.caller_channel!=""' \
+  --project=forseti-505116 --freshness=7d --limit=10 \
+  --format='table(timestamp,jsonPayload.run_id,jsonPayload.session_id,jsonPayload.caller_channel,jsonPayload.actor_ref,trace)'
+
+# 4. Narrow to a specific opaque session_id
+gcloud logging read \
+  'jsonPayload.session_id="<session_id>"' \
+  --project=forseti-505116 --freshness=7d --limit=20 \
+  --format='table(timestamp,severity,jsonPayload.event,jsonPayload.run_id,jsonPayload.caller_channel,trace)'
+```
+
+Use the returned `run_id` with `GET /runs/{run_id}` (or SQL on `agent_runs`) and
+open `trace` in Cloud Trace (`forseti.session_id`, `forseti.caller_channel`,
+`forseti.actor_ref`).
+
 ## Monthly cost check
 
 Open the billing report for the project, compare each line with the cost table

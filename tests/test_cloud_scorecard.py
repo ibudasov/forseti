@@ -24,10 +24,12 @@ from scripts.cloud_scorecard import (
     gcp4,
     gcp5,
     gcp6,
+    gemini_enterprise,
 )
 from scripts.cloud_scorecard.environment import (
     CloudQueryError,
     Environment,
+    query_discovery_engine,
     query_gcloud,
     query_vertex_ai,
 )
@@ -65,6 +67,7 @@ def environment(
     github: Dict[Tuple[str, ...], Any] | None = None,
     vertex_ai: Dict[Tuple[str, ...], Any] | None = None,
     manifest: Dict[str, Any] | None = None,
+    discovery_engine: Dict[Tuple[str, ...], Any] | None = None,
 ) -> Environment:
     return Environment(
         project=PROJECT,
@@ -76,6 +79,7 @@ def environment(
         gcloud=RecordedQueries(gcloud),
         github=RecordedQueries(github or {}),
         vertex_ai=RecordedQueries(vertex_ai or {}),
+        discovery_engine=RecordedQueries(discovery_engine or {}),
     )
 
 
@@ -867,18 +871,22 @@ class TestMarkdown:
                 }
             ],
             ("logging", "read", 'jsonPayload.event="analysis_completed"'): [{"trace": "trace-id"}],
+            ("logging", "read", gemini_enterprise.SESSION_LINKAGE_FILTER): [],
             ("logging", "read", gcp6.API_5XX_FILTER): [],
             ("logging", "read", exit_criteria._unexpected_writers_filter(fixture("manifest"))): [],
             ("scheduler", "jobs", "describe"): None,
             ("run", "jobs", "executions", "list"): [],
             ("run", "services", "get-iam-policy", "forseti-api"): None,
             ("storage", "buckets", "describe"): None,
+            ("services", "list"): [],
         }, {
             ("repos/example/repo/actions/workflows/infra.yml/runs?event=schedule&branch=main&status=completed&per_page=1",):
                 fixture("drift_success"),
             ("repos/example/repo/actions/runs/1/jobs",): {"jobs": []},
         }, {
             ("projects", PROJECT, "locations", "europe-west4", "reasoningEngines"): None,
+        }, discovery_engine={
+            ("projects", PROJECT, "locations", "eu", "collections", "default_collection", "engines"): None,
         })
         reports = run_checks(ALL_CHECKS, env, include_paid)
         return render_markdown(reports, GROUPS, "abc1234", "forseti-api-00012-abc")
@@ -895,7 +903,7 @@ class TestMarkdown:
         markdown = self.render()
 
         assert "Commit `abc1234` · Cloud Run revision `forseti-api-00012-abc`" in markdown
-        assert "✅ 16 · ❌ 6 · ⏳ 15 · ➖ 2" in markdown
+        assert "✅ 16 · ❌ 8 · ⏳ 19 · ➖ 2" in markdown
 
     def test_full_run_includes_paid_checks(self):
         assert "➖ 0" in self.render(include_paid=True)
@@ -1028,6 +1036,7 @@ class TestUnexpectedWriters:
             "service-agent-manager@system.gserviceaccount.com",
             "cloud-filer@system.gserviceaccount.com",
             "service-123456789012@gcp-sa-aiplatform-re.iam.gserviceaccount.com",
+            "service-123456789012@gcp-sa-discoveryengine.iam.gserviceaccount.com",
             "123456789012-compute@developer.gserviceaccount.com",
             "123456789012@cloudservices.gserviceaccount.com",
             "forseti-deployer@forseti-505116.iam.gserviceaccount.com",
@@ -1042,8 +1051,41 @@ class TestUnexpectedWriters:
             "forseti-tf-plan@forseti-505116.iam.gserviceaccount.com",
             "forseti-api@forseti-505116.iam.gserviceaccount.com",
             "forseti-jobs@forseti-505116.iam.gserviceaccount.com",
+            "forseti-conversational-agent@forseti-505116.iam.gserviceaccount.com",
         ):
             assert not is_excluded(unexpected_writer), f"Expected flagged: {unexpected_writer}"
+
+    def test_reproducible_deployment_excludes_discovery_engine_sa_but_flags_human_mutation(self):
+        manifest = json.loads((ROOT / "infra/terraform/bootstrap/identities.json").read_text())
+        assert set(exit_criteria._resource_mutators(manifest)) == {"forseti-deployer", "forseti-tf-apply"}
+        audit_filter = exit_criteria._unexpected_writers_filter(manifest)
+        runs_path = (
+            "repos/example/repo/actions/workflows/infra.yml/runs"
+            "?event=schedule&branch=main&status=completed&per_page=1"
+        )
+        human_mutation = [
+            {
+                "logName": f"projects/{PROJECT}/logs/cloudaudit.googleapis.com%2Factivity",
+                "protoPayload": {
+                    "serviceName": "discoveryengine.googleapis.com",
+                    "methodName": "google.cloud.discoveryengine.v1alpha.AgentService.CreateAgent",
+                    "authenticationInfo": {"principalEmail": "owner@example.com"},
+                },
+            }
+        ]
+        env_fail = environment(
+            {("logging", "read", audit_filter): human_mutation},
+            {(runs_path,): fixture("drift_success")},
+            manifest=manifest,
+        )
+        assert exit_criteria.check_reproducible_deployment(env_fail).status is Status.FAIL
+
+        env_pass = environment(
+            {("logging", "read", audit_filter): []},
+            {(runs_path,): fixture("drift_success")},
+            manifest=manifest,
+        )
+        assert exit_criteria.check_reproducible_deployment(env_pass).status is Status.PASS
 
 
 class TestOpsWorkflow:
@@ -1064,6 +1106,8 @@ class TestOpsWorkflow:
         assert "::add-mask::$url" in url_step["run"]
         assert url_step["run"].index("::add-mask::$url") < url_step["run"].index('echo "url=$url"')
         assert check_step["env"]["SCORECARD_ID_TOKEN"] == "${{ steps.verifier_id_token.outputs.id_token }}"
+        assert check_step["env"]["GEMINI_ENTERPRISE_ENGINE_ID"] == "${{ vars.GEMINI_ENTERPRISE_ENGINE_ID }}"
+        assert check_step["env"]["GEMINI_ENTERPRISE_LOCATION"] == "${{ vars.GEMINI_ENTERPRISE_LOCATION }}"
         assert "echo \"$SCORECARD_ID_TOKEN\"" not in rendered
         assert "echo $SCORECARD_ID_TOKEN" not in rendered
         assert "50" in str(job["timeout-minutes"])
@@ -2063,3 +2107,441 @@ class TestScorecardEnvironmentEdgeCases:
         with pytest.raises(CloudQueryError, match="gcloud could not create an access token") as exc:
             scorecard_env._access_token()
         assert "secret-binary-path" not in str(exc.value)
+
+
+DISCOVERY_ENGINES = ("projects", PROJECT, "locations", "eu", "collections", "default_collection", "engines")
+DISCOVERY_AGENTS = (*DISCOVERY_ENGINES, "forseti-enterprise", "assistants", "default_assistant", "agents")
+DISCOVERY_IAM = (*DISCOVERY_ENGINES, "forseti-enterprise:getIamPolicy")
+SERVICES_LIST = ("services", "list")
+LOGGING_METRICS = ("logging", "metrics", "list")
+MONITORING_POLICIES = ("monitoring", "policies", "list")
+SESSION_LOGS = ("logging", "read", gemini_enterprise.SESSION_LINKAGE_FILTER)
+
+
+def _gemini_enterprise_environment(
+    *,
+    gcloud_overrides: Dict[Tuple[str, ...], Any] | None = None,
+    vertex_ai_overrides: Dict[Tuple[str, ...], Any] | None = None,
+    discovery_overrides: Dict[Tuple[str, ...], Any] | None = None,
+    manifest_overrides: Dict[str, Any] | None = None,
+) -> Environment:
+    manifest = fixture("agent_engine_manifest")
+    if manifest_overrides:
+        manifest.update(manifest_overrides)
+    gcloud_routes: Dict[Tuple[str, ...], Any] = {
+        SERVICES_LIST: fixture("gemini_enterprise_services_enabled"),
+        PROJECT_POLICY: fixture("gemini_enterprise_project_policy"),
+        SECRET_POLICY: fixture("secret_policy"),
+        ARTIFACTS_POLICY: fixture("agent_engine_artifacts_policy"),
+        LOGGING_METRICS: fixture("gemini_enterprise_metrics"),
+        MONITORING_POLICIES: fixture("gemini_enterprise_alerts"),
+        SESSION_LOGS: fixture("gemini_enterprise_session_logs"),
+    }
+    if gcloud_overrides:
+        gcloud_routes = {
+            **gcloud_overrides,
+            **{k: v for k, v in gcloud_routes.items() if k not in gcloud_overrides},
+        }
+    vertex_routes: Dict[Tuple[str, ...], Any] = {
+        REASONING_ENGINES: fixture("agent_engine_reasoning_engines"),
+    }
+    if vertex_ai_overrides:
+        vertex_routes = {
+            **vertex_ai_overrides,
+            **{k: v for k, v in vertex_routes.items() if k not in vertex_ai_overrides},
+        }
+    discovery_routes: Dict[Tuple[str, ...], Any] = {
+        DISCOVERY_AGENTS: fixture("gemini_enterprise_agents"),
+        DISCOVERY_IAM: fixture("gemini_enterprise_iam_policy"),
+        DISCOVERY_ENGINES: fixture("gemini_enterprise_engines"),
+    }
+    if discovery_overrides:
+        discovery_routes = {
+            **discovery_overrides,
+            **{k: v for k, v in discovery_routes.items() if k not in discovery_overrides},
+        }
+    return environment(
+        gcloud_routes,
+        vertex_ai=vertex_routes,
+        manifest=manifest,
+        discovery_engine=discovery_routes,
+    )
+
+
+class TestDiscoveryEngineQuery:
+    @pytest.mark.parametrize(
+        ("location", "expected_host"),
+        [
+            ("global", "discoveryengine.googleapis.com"),
+            ("us", "us-discoveryengine.googleapis.com"),
+            ("eu", "eu-discoveryengine.googleapis.com"),
+        ],
+    )
+    def test_paginates_get_and_maps_location_prefix(self, monkeypatch, location, expected_host):
+        token_result = subprocess.CompletedProcess(
+            args=["gcloud"], returncode=0, stdout="secret-de-token\n", stderr="",
+        )
+        monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: token_result)
+        requests_seen: list[Request] = []
+        pages = [
+            json.dumps({"engines": [{"name": "e1"}], "nextPageToken": "p2"}),
+            json.dumps({"engines": [{"name": "e2"}]}),
+        ]
+
+        def fake_urlopen(request: Request, timeout: int = 120) -> _FakeHttpResponse:
+            assert timeout == scorecard_env.QUERY_TIMEOUT_SECONDS
+            requests_seen.append(request)
+            return _FakeHttpResponse(pages[len(requests_seen) - 1])
+
+        monkeypatch.setattr(scorecard_env, "urlopen", fake_urlopen)
+
+        payload = query_discovery_engine(["projects", PROJECT, "locations", location, "engines"])
+
+        assert payload == {"engines": [{"name": "e1"}, {"name": "e2"}]}
+        assert len(requests_seen) == 2
+        assert requests_seen[0].get_method() == "GET"
+        assert requests_seen[0].full_url == (
+            f"https://{expected_host}/v1alpha/projects/{PROJECT}/locations/{location}/engines?pageSize=100"
+        )
+        assert requests_seen[1].full_url.endswith("pageSize=100&pageToken=p2")
+        assert requests_seen[0].headers["Authorization"] == "Bearer secret-de-token"
+
+    def test_post_permitted_strictly_for_get_iam_policy(self, monkeypatch):
+        token_result = subprocess.CompletedProcess(
+            args=["gcloud"], returncode=0, stdout="secret-de-token\n", stderr="",
+        )
+        monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: token_result)
+        requests_seen: list[Request] = []
+
+        def fake_urlopen(request: Request, timeout: int = 120) -> _FakeHttpResponse:
+            assert timeout == scorecard_env.QUERY_TIMEOUT_SECONDS
+            requests_seen.append(request)
+            return _FakeHttpResponse('{"bindings": []}')
+
+        monkeypatch.setattr(scorecard_env, "urlopen", fake_urlopen)
+
+        payload = query_discovery_engine(
+            ["projects", PROJECT, "locations", "eu", "collections", "default_collection", "engines", "e1:getIamPolicy"]
+        )
+
+        assert payload == {"bindings": []}
+        assert len(requests_seen) == 1
+        assert requests_seen[0].get_method() == "POST"
+        assert requests_seen[0].data == b"{}"
+        assert requests_seen[0].full_url == (
+            f"https://eu-discoveryengine.googleapis.com/v1alpha/projects/{PROJECT}"
+            "/locations/eu/collections/default_collection/engines/e1:getIamPolicy"
+        )
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            ["projects", PROJECT, "locations", "eu", "engines", "e1:setIamPolicy"],
+            ["projects", PROJECT, "locations", "eu", "engines", "e1:predict"],
+            ["projects", PROJECT, "locations", "eu", "engines", "e1:getIamPolicy", "extra"],
+            ["projects", PROJECT, "locations", "eu", "engines", ":getIamPolicy"],
+            ["projects", "..", "locations", "eu", "engines"],
+            ["projects", PROJECT, "locations", "europe-west4", "engines"],
+            ["projects", PROJECT, "engines"],
+            [],
+        ],
+    )
+    def test_rejects_mutating_suffixes_and_invalid_paths_before_token_or_network(self, monkeypatch, arguments):
+        def fail_if_called(*_args, **_kwargs):
+            raise AssertionError("token or network must not be called for invalid Discovery Engine paths")
+
+        monkeypatch.setattr(subprocess, "run", fail_if_called)
+
+        with pytest.raises(CloudQueryError, match="Discovery Engine query failed"):
+            query_discovery_engine(arguments)
+
+    def test_404_returns_none_and_errors_are_sanitized(self, monkeypatch):
+        token_result = subprocess.CompletedProcess(
+            args=["gcloud"], returncode=0, stdout="ya29.secret-de-token\n", stderr="",
+        )
+        monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: token_result)
+
+        def raise_404(request: Request, timeout: int = 120) -> None:
+            raise HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(b"missing"))
+
+        monkeypatch.setattr(scorecard_env, "urlopen", raise_404)
+        assert query_discovery_engine(["projects", PROJECT, "locations", "eu", "engines"]) is None
+
+        def raise_403(request: Request, timeout: int = 120) -> None:
+            raise HTTPError(request.full_url, 403, "Forbidden", {}, io.BytesIO(b"secret-body"))
+
+        monkeypatch.setattr(scorecard_env, "urlopen", raise_403)
+        with pytest.raises(CloudQueryError, match="Discovery Engine access denied") as denied:
+            query_discovery_engine(["projects", PROJECT, "locations", "eu", "engines"])
+        assert "ya29.secret-de-token" not in str(denied.value)
+        assert "secret-body" not in str(denied.value)
+
+        monkeypatch.setattr(scorecard_env, "urlopen", lambda *_a, **_kw: _FakeHttpResponse("{bad json"))
+        with pytest.raises(CloudQueryError, match="Discovery Engine query failed") as bad_json:
+            query_discovery_engine(["projects", PROJECT, "locations", "eu", "engines"])
+        assert "ya29.secret-de-token" not in str(bad_json.value)
+
+    def test_partial_paginated_response_404_on_next_page_raises_query_error(self, monkeypatch):
+        token_result = subprocess.CompletedProcess(
+            args=["gcloud"], returncode=0, stdout="secret-de-token\n", stderr="",
+        )
+        monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: token_result)
+        calls = 0
+
+        def fake_urlopen(request: Request, timeout: int = 120) -> _FakeHttpResponse:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return _FakeHttpResponse(json.dumps({"engines": [{"name": "e1"}], "nextPageToken": "p2"}))
+            raise HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(b""))
+
+        monkeypatch.setattr(scorecard_env, "urlopen", fake_urlopen)
+
+        with pytest.raises(CloudQueryError, match="Discovery Engine query failed"):
+            query_discovery_engine(["projects", PROJECT, "locations", "eu", "engines"])
+
+
+class TestGeminiEnterprise:
+    def test_happy_path_passes_all_gemini_enterprise_checks(self):
+        env = _gemini_enterprise_environment()
+
+        for check in gemini_enterprise.CHECKS:
+            outcome = check.run(env)
+            assert outcome.status is Status.PASS, f"{check.identifier} failed: {outcome.detail}"
+            _assert_redacted(outcome.detail)
+
+    def test_api_enabled_pending_pass_and_query_error(self):
+        assert gemini_enterprise.check_api_enabled(
+            _gemini_enterprise_environment(gcloud_overrides={SERVICES_LIST: []}),
+        ).status is Status.PENDING
+        assert gemini_enterprise.check_api_enabled(
+            _gemini_enterprise_environment(gcloud_overrides={SERVICES_LIST: None}),
+        ).status is Status.PENDING
+        assert gemini_enterprise.check_api_enabled(_gemini_enterprise_environment()).status is Status.PASS
+
+        def fail_query(_args: Sequence[str]) -> Any:
+            raise CloudQueryError("gcloud access denied")
+
+        check = next(c for c in gemini_enterprise.CHECKS if c.identifier == "gemini-enterprise.api-enabled")
+        env = Environment(
+            project=PROJECT,
+            region="europe-west4",
+            repository="example/repo",
+            repository_id="111",
+            owner_id="222",
+            manifest=fixture("agent_engine_manifest"),
+            gcloud=fail_query,
+            github=RecordedQueries({}),
+        )
+        assert run_check(check, env, include_paid=False).outcome.status is Status.FAIL
+
+    def test_registration_pending_and_failure_modes(self, monkeypatch):
+        assert gemini_enterprise.check_registration(
+            _gemini_enterprise_environment(discovery_overrides={DISCOVERY_ENGINES: None}),
+        ).status is Status.PENDING
+        assert gemini_enterprise.check_registration(
+            _gemini_enterprise_environment(discovery_overrides={DISCOVERY_ENGINES: {"engines": []}}),
+        ).status is Status.PENDING
+
+        assert gemini_enterprise.check_registration(
+            _gemini_enterprise_environment(discovery_overrides={DISCOVERY_AGENTS: {"agents": []}}),
+        ).status is Status.FAIL
+        assert gemini_enterprise.check_registration(
+            _gemini_enterprise_environment(
+                discovery_overrides={DISCOVERY_AGENTS: fixture("gemini_enterprise_agents_wrong_target")},
+            ),
+        ).status is Status.FAIL
+
+        dup_agents = fixture("gemini_enterprise_agents")["agents"] * 2
+        assert gemini_enterprise.check_registration(
+            _gemini_enterprise_environment(discovery_overrides={DISCOVERY_AGENTS: {"agents": dup_agents}}),
+        ).status is Status.FAIL
+
+        inactive_agent = fixture("gemini_enterprise_agents")
+        inactive_agent["agents"][0]["state"] = "DISABLED"
+        assert gemini_enterprise.check_registration(
+            _gemini_enterprise_environment(discovery_overrides={DISCOVERY_AGENTS: inactive_agent}),
+        ).status is Status.FAIL
+
+        assert gemini_enterprise.check_registration(
+            _gemini_enterprise_environment(vertex_ai_overrides={REASONING_ENGINES: None}),
+        ).status is Status.FAIL
+
+        monkeypatch.setenv("GEMINI_ENTERPRISE_LOCATION", "global")
+        global_engines = ("projects", PROJECT, "locations", "global", "collections", "default_collection", "engines")
+        global_agents = (*global_engines, "forseti-enterprise", "assistants", "default_assistant", "agents")
+        global_env = _gemini_enterprise_environment(
+            discovery_overrides={
+                global_agents: fixture("gemini_enterprise_agents"),
+                global_engines: fixture("gemini_enterprise_engines"),
+            },
+        )
+        assert gemini_enterprise.check_registration(global_env).status is Status.PASS
+
+    def test_access_control_pending_pass_and_rejects_public_or_unexpected_principals(self):
+        assert gemini_enterprise.check_access_control(
+            _gemini_enterprise_environment(discovery_overrides={DISCOVERY_ENGINES: None}),
+        ).status is Status.PENDING
+
+        ok = gemini_enterprise.check_access_control(_gemini_enterprise_environment())
+        assert ok.status is Status.PASS
+        assert "1 user and 1 group principal(s)" in ok.detail
+        _assert_redacted(ok.detail)
+
+        assert gemini_enterprise.check_access_control(
+            _gemini_enterprise_environment(
+                discovery_overrides={DISCOVERY_IAM: fixture("gemini_enterprise_iam_policy_public")},
+            ),
+        ).status is Status.FAIL
+        assert gemini_enterprise.check_access_control(
+            _gemini_enterprise_environment(
+                discovery_overrides={DISCOVERY_IAM: fixture("gemini_enterprise_iam_policy_unexpected_sa")},
+            ),
+        ).status is Status.FAIL
+
+        all_auth_policy = {
+            "bindings": [{"role": "roles/discoveryengine.agentspaceUser", "members": ["allAuthenticatedUsers"]}]
+        }
+        assert gemini_enterprise.check_access_control(
+            _gemini_enterprise_environment(discovery_overrides={DISCOVERY_IAM: all_auth_policy}),
+        ).status is Status.FAIL
+
+        domain_policy = {
+            "bindings": [{"role": "roles/discoveryengine.viewer", "members": ["domain:example.com"]}]
+        }
+        assert gemini_enterprise.check_access_control(
+            _gemini_enterprise_environment(discovery_overrides={DISCOVERY_IAM: domain_policy}),
+        ).status is Status.FAIL
+
+        empty_policy = {"bindings": []}
+        assert gemini_enterprise.check_access_control(
+            _gemini_enterprise_environment(discovery_overrides={DISCOVERY_IAM: empty_policy}),
+        ).status is Status.FAIL
+
+    @pytest.mark.parametrize(
+        "public_member",
+        ["allusers", "ALLUSERS", "AllAuthenticatedUsers", "DOMAIN:example.com"],
+    )
+    def test_access_control_rejects_case_variant_public_principals_on_any_role(self, public_member):
+        policy_data = {
+            "bindings": [
+                {"role": "roles/discoveryengine.agentspaceUser", "members": ["user:owner@example.invalid"]},
+                {"role": "roles/discoveryengine.admin", "members": [public_member]},
+            ]
+        }
+        outcome = gemini_enterprise.check_access_control(
+            _gemini_enterprise_environment(discovery_overrides={DISCOVERY_IAM: policy_data}),
+        )
+        assert outcome.status is Status.FAIL
+        assert "forbidden public or domain principal" in outcome.detail
+        _assert_redacted(outcome.detail)
+
+    def test_privilege_boundary_rejects_discovery_engine_and_data_grants(self):
+        forbidden = gemini_enterprise.check_privilege_boundary(
+            _gemini_enterprise_environment(
+                gcloud_overrides={PROJECT_POLICY: fixture("gemini_enterprise_project_policy_forbidden")},
+            ),
+        )
+        assert forbidden.status is Status.FAIL
+        assert "discoveryengine" in forbidden.detail
+        _assert_redacted(forbidden.detail)
+
+        manifest = fixture("agent_engine_manifest")
+        manifest["service_accounts"]["forseti-conversational-agent"]["project_roles"].append("discoveryengine.viewer")
+        manifest_fail = gemini_enterprise.check_privilege_boundary(
+            _gemini_enterprise_environment(manifest_overrides=manifest),
+        )
+        assert manifest_fail.status is Status.FAIL
+        assert "discoveryengine" in manifest_fail.detail
+        _assert_redacted(manifest_fail.detail)
+
+        pending = gemini_enterprise.check_privilege_boundary(
+            _gemini_enterprise_environment(gcloud_overrides={PROJECT_POLICY: None}),
+        )
+        assert pending.status is Status.PENDING
+
+    def test_observability_checks_metrics_alert_and_audit_config(self):
+        assert gemini_enterprise.check_observability(_gemini_enterprise_environment()).status is Status.PASS
+
+        disabled_metric = fixture("gemini_enterprise_metrics")
+        disabled_metric[0]["disabled"] = True
+        assert gemini_enterprise.check_observability(
+            _gemini_enterprise_environment(gcloud_overrides={LOGGING_METRICS: disabled_metric}),
+        ).status is Status.FAIL
+
+        disabled_alert = fixture("gemini_enterprise_alerts")
+        disabled_alert[0]["enabled"] = {"value": False}
+        assert gemini_enterprise.check_observability(
+            _gemini_enterprise_environment(gcloud_overrides={MONITORING_POLICIES: disabled_alert}),
+        ).status is Status.FAIL
+
+        incomplete_audit = fixture("gemini_enterprise_project_policy")
+        incomplete_audit["auditConfigs"][0]["auditLogConfigs"].pop()
+        assert gemini_enterprise.check_observability(
+            _gemini_enterprise_environment(gcloud_overrides={PROJECT_POLICY: incomplete_audit}),
+        ).status is Status.FAIL
+
+        exempted_audit = fixture("gemini_enterprise_project_policy")
+        exempted_audit["auditConfigs"][0]["auditLogConfigs"][0]["exemptedMembers"] = ["user:exempt@example.invalid"]
+        assert gemini_enterprise.check_observability(
+            _gemini_enterprise_environment(gcloud_overrides={PROJECT_POLICY: exempted_audit}),
+        ).status is Status.FAIL
+
+    def test_session_linkage_pending_fail_pass_and_optional_runs_verification(self, monkeypatch):
+        assert gemini_enterprise.check_session_linkage(
+            _gemini_enterprise_environment(gcloud_overrides={SESSION_LOGS: []}),
+        ).status is Status.PENDING
+
+        assert gemini_enterprise.check_session_linkage(
+            _gemini_enterprise_environment(
+                gcloud_overrides={SESSION_LOGS: fixture("gemini_enterprise_session_logs_missing")},
+            ),
+        ).status is Status.FAIL
+
+        monkeypatch.delenv("SCORECARD_ID_TOKEN", raising=False)
+        assert gemini_enterprise.check_session_linkage(_gemini_enterprise_environment()).status is Status.PASS
+
+        monkeypatch.setenv("SCORECARD_ID_TOKEN", "verifier-token")
+        monkeypatch.setattr(
+            gcp4,
+            "_http_get",
+            lambda _url, _tok=None: (
+                200,
+                json.dumps({"session_id": "ge-session-001", "caller_channel": "gemini_enterprise"}),
+            ),
+        )
+        assert gemini_enterprise.check_session_linkage(
+            _gemini_enterprise_environment(gcloud_overrides={API_SERVICE: api_service()}),
+        ).status is Status.PASS
+
+        monkeypatch.setattr(
+            gcp4,
+            "_http_get",
+            lambda _url, _tok=None: (
+                200,
+                json.dumps({"session_id": "wrong-session", "caller_channel": "gemini_enterprise"}),
+            ),
+        )
+        assert gemini_enterprise.check_session_linkage(
+            _gemini_enterprise_environment(gcloud_overrides={API_SERVICE: api_service()}),
+        ).status is Status.FAIL
+
+    def test_end_to_end_markdown_redacts_gemini_enterprise_outcomes(self):
+        env = _gemini_enterprise_environment(
+            discovery_overrides={
+                DISCOVERY_AGENTS: fixture("gemini_enterprise_agents_wrong_target"),
+                DISCOVERY_IAM: fixture("gemini_enterprise_iam_policy_public"),
+                DISCOVERY_ENGINES: fixture("gemini_enterprise_engines"),
+            },
+            gcloud_overrides={
+                PROJECT_POLICY: fixture("gemini_enterprise_project_policy_forbidden"),
+                SESSION_LOGS: fixture("gemini_enterprise_session_logs_missing"),
+            },
+        )
+        reports = run_checks(gemini_enterprise.CHECKS, env, include_paid=False)
+        markdown = redact(render_markdown(reports, [gemini_enterprise.GROUP], "abc1234", "forseti-api-00012-abc"))
+
+        assert "### Gemini Enterprise" in markdown
+        assert "✅ 2 · ❌ 4 · ⏳ 0 · ➖ 0" in markdown
+        for leaked in ("@", ".iam.gserviceaccount.com", "123456789012", "9876543210987654321", "gs://", "https://"):
+            assert leaked not in markdown

@@ -323,6 +323,11 @@ def test_custom_metric_alerts_wait_for_their_logging_metrics():
             "aiplatform.googleapis.com/ReasoningEngine",
             None,
         ),
+        "gemini_enterprise_errors": (
+            "gemini_enterprise_error_count",
+            "audited_resource",
+            None,
+        ),
     }
 
     for alert_policy, (metric, resource_type, label_filter) in expected_filters.items():
@@ -450,6 +455,7 @@ def test_dashboard_datasets_use_the_monitoring_time_series_query_schema():
     dashboard = json.loads(
         (ROOT / "infra/terraform/dashboards/forseti.json").read_text()
     )
+    filters = []
     for widget in dashboard["gridLayout"]["widgets"]:
         for dataset in widget["xyChart"]["dataSets"]:
             query = dataset["timeSeriesQuery"]
@@ -459,6 +465,17 @@ def test_dashboard_datasets_use_the_monitoring_time_series_query_schema():
             )
             assert "timeSeriesFilter" not in dataset
             assert "timeSeriesFilterRatio" not in dataset
+            if "timeSeriesFilter" in query:
+                filters.append(query["timeSeriesFilter"]["filter"])
+
+    assert any(
+        'metric.type="logging.googleapis.com/user/forseti/gemini_enterprise_session_count"' in item
+        for item in filters
+    )
+    assert any(
+        'metric.type="logging.googleapis.com/user/forseti/gemini_enterprise_error_count"' in item
+        for item in filters
+    )
 
 
 def test_document_generation_preserves_prose_and_detects_manifest_changes():
@@ -635,7 +652,48 @@ def test_architecture_doc_covers_all_declared_main_resources():
     assert "google_logging_metric.agent_engine_error_count" in declared
     assert "google_monitoring_alert_policy.agent_engine_errors" in declared
     assert "google_monitoring_alert_policy.agent_engine_5xx" in declared
+    assert "google_logging_metric.gemini_enterprise_error_count" in declared
+    assert "google_logging_metric.gemini_enterprise_session_count" in declared
+    assert "google_monitoring_alert_policy.gemini_enterprise_errors" in declared
+    assert "google_discovery_engine_data_store.forseti_placeholder" in declared
+    assert "google_discovery_engine_search_engine.forseti" in declared
+    assert "google_discovery_engine_search_engine_iam_member.owner" in declared
+    assert "google_discovery_engine_search_engine_iam_member.authorized_group" in declared
+    assert "google_vertex_ai_reasoning_engine_iam_member.discovery_engine_agent" in declared
     assert doc_coverage.undocumented(declared, document) == []
+
+
+def test_gemini_enterprise_bootstrap_and_iam_boundaries():
+    apis = (ROOT / "infra/terraform/bootstrap/apis.tf").read_text()
+    audit = (ROOT / "infra/terraform/bootstrap/audit.tf").read_text()
+    manifest = json.loads((ROOT / "infra/terraform/bootstrap/identities.json").read_text())
+    accounts = manifest["service_accounts"]
+
+    assert '"discoveryengine.googleapis.com"' in apis
+    assert 'service    = "discoveryengine.googleapis.com"' in audit
+    assert 'service    = "aiplatform.googleapis.com"' in audit
+    for log_type in ('"ADMIN_READ"', '"DATA_READ"', '"DATA_WRITE"'):
+        assert audit.count(log_type) == 2
+
+    assert "discoveryengine.viewer" in accounts["forseti-tf-plan"]["project_roles"]
+    assert "discoveryengine.admin" in accounts["forseti-tf-apply"]["project_roles"]
+    assert "aiplatform.admin" in accounts["forseti-tf-apply"]["project_roles"]
+    assert "discoveryengine.editor" in accounts["forseti-deployer"]["project_roles"]
+    assert "discoveryengine.viewer" in accounts["forseti-verifier"]["project_roles"]
+    assert "serviceusage.serviceUsageViewer" in accounts["forseti-verifier"]["project_roles"]
+    assert exit_criteria._resource_mutators(manifest) == ("forseti-deployer", "forseti-tf-apply")
+
+    for runtime_account in (
+        "forseti-api",
+        "forseti-jobs",
+        "forseti-housekeeping",
+        "forseti-scheduler",
+        "forseti-conversational-agent",
+    ):
+        assert not any(
+            role.startswith("discoveryengine.")
+            for role in accounts[runtime_account]["project_roles"]
+        )
 
 
 def test_agent_engine_staging_bucket_and_access_registration():

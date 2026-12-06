@@ -434,3 +434,61 @@ resource "google_monitoring_alert_policy" "agent_engine_5xx" {
     }
   }
 }
+
+resource "google_logging_metric" "gemini_enterprise_error_count" {
+  name   = "forseti/gemini_enterprise_error_count"
+  filter = "protoPayload.serviceName=\"discoveryengine.googleapis.com\" AND severity>=ERROR"
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+  }
+}
+
+resource "google_logging_metric" "gemini_enterprise_session_count" {
+  name   = "forseti/gemini_enterprise_session_count"
+  filter = "${local.analysis_completed_filter} AND jsonPayload.caller_channel!=\"\""
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+
+    labels {
+      key         = "caller_channel"
+      value_type  = "STRING"
+      description = "Caller channel that initiated the analysis session."
+    }
+  }
+
+  label_extractors = {
+    caller_channel = "EXTRACT(jsonPayload.caller_channel)"
+  }
+}
+
+resource "google_monitoring_alert_policy" "gemini_enterprise_errors" {
+  depends_on = [google_logging_metric.gemini_enterprise_error_count]
+
+  display_name          = "Forseti Gemini Enterprise logged an error"
+  combiner              = "OR"
+  enabled               = true
+  notification_channels = [google_monitoring_notification_channel.owner_email.name]
+
+  conditions {
+    display_name = "Discovery Engine error logs"
+    condition_threshold {
+      filter          = "metric.type=\"logging.googleapis.com/user/forseti/gemini_enterprise_error_count\" AND resource.type=\"audited_resource\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+      duration        = "0s"
+      aggregations {
+        alignment_period   = "60s"
+        per_series_aligner = "ALIGN_SUM"
+      }
+      trigger {
+        count = 1
+      }
+    }
+  }
+}

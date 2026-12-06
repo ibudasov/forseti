@@ -3,6 +3,17 @@
     "schemas": {
       "AnalysisTrace": {
         "properties": {
+          "actor_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Ref"
+          },
           "adk_event_count": {
             "default": 0,
             "title": "Adk Event Count",
@@ -34,6 +45,17 @@
               }
             ],
             "title": "As Of Date Source"
+          },
+          "caller_channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caller Channel"
           },
           "cost_breakdown": {
             "anyOf": [
@@ -131,6 +153,17 @@
           "run_id": {
             "title": "Run Id",
             "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
           },
           "steps": {
             "items": {

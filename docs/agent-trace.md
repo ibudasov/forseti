@@ -5,6 +5,20 @@ When Cloud Trace export is enabled, `AnalysisTrace.trace_id` is the OpenTelemetr
 trace identifier that links the persisted run to its request span. It is nullable
 for runs created without an active tracing provider.
 
+`AnalysisTrace` and the `agent_runs` table also persist three optional,
+nullable, indexed correlation fields added by expand-only migration
+`0016_agent_run_session`:
+
+- `session_id` (`VARCHAR(128)`, `ix_agent_runs_session_id`) — sanitized opaque session identifier from `X-Forseti-Session-Id`
+- `caller_channel` (`VARCHAR(64)`, `ix_agent_runs_caller_channel`) — validated lowercase ASCII channel slug from `X-Forseti-Caller-Channel` (e.g., `adk_agent_engine`)
+- `actor_ref` (`VARCHAR(128)`, `ix_agent_runs_actor_ref`) — pseudonymous actor identifier from `X-Forseti-Actor-Ref` (`actor_<24-hex>`, never raw emails or tokens)
+
+Legacy `agent_runs` rows created prior to `0016_agent_run_session` (or direct API
+calls without correlation headers) keep `NULL` in these columns and deserialize
+to `None` cleanly on `GET /runs/{run_id}`. See [`observability.md`](observability.md)
+and [`gemini-enterprise.md`](gemini-enterprise.md) for header validation and
+Cloud Trace / Cloud Audit Log correlation.
+
 ## Step statuses
 
 `TraceStep.status` is one of:
@@ -201,7 +215,13 @@ FROM agent_run_steps
 WHERE run_id = '<run_id>'
 ORDER BY sequence;
 
-SELECT entered_agent_layer, adk_event_count, observed_agents
+SELECT run_id, trace_id, session_id, caller_channel, actor_ref,
+       entered_agent_layer, adk_event_count, observed_agents
 FROM agent_runs
 WHERE run_id = '<run_id>';
+
+SELECT run_id, ticker, final_decision, trace_id, caller_channel, actor_ref, created_at
+FROM agent_runs
+WHERE session_id = '<session_id>'
+ORDER BY created_at DESC;
 ```

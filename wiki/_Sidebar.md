@@ -32,12 +32,15 @@
 - [ADR 007: Technical analyst authority](007-technical-analyst-authority-is-downgrade-only)
 - [ADR 008: Agent authority](008-agent-authority)
 - [ADR 009: Decision synthesizer contract](009-decision-synthesizer-contract)
+- [ADR 010: Gemini Enterprise identity and access](010-gemini-enterprise-identity-and-access)
 
 **Operations & Trust**
 - [Runbook](runbook)
 - [GCP Access & Terraform](gcp-access)
 - [Database](database)
 - [Observability](observability)
+- [Agent Trace Semantics](agent-trace)
+- [Gemini Enterprise Governance](gemini-enterprise)
 - [Scorecard](scorecard)
 - [Trust Report](trust-report)
 - [Cloud Go-Live](cloud-go-live)

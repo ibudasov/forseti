@@ -421,6 +421,53 @@
           "timeshiftDuration": "0s",
           "yAxis": { "label": "errors", "scale": "LINEAR" }
         }
+      },
+      {
+        "title": "Gemini Enterprise sessions by channel",
+        "xyChart": {
+          "dataSets": [
+            {
+              "timeSeriesQuery": {
+                "timeSeriesFilter": {
+                  "filter": "metric.type=\"logging.googleapis.com/user/forseti/gemini_enterprise_session_count\"",
+                  "aggregation": {
+                    "alignmentPeriod": "86400s",
+                    "perSeriesAligner": "ALIGN_SUM",
+                    "crossSeriesReducer": "REDUCE_SUM",
+                    "groupByFields": [
+                      "metric.label.caller_channel"
+                    ]
+                  }
+                }
+              },
+              "plotType": "STACKED_BAR"
+            }
+          ],
+          "timeshiftDuration": "0s",
+          "yAxis": { "label": "sessions", "scale": "LINEAR" }
+        }
+      },
+      {
+        "title": "Gemini Enterprise errors",
+        "xyChart": {
+          "dataSets": [
+            {
+              "timeSeriesQuery": {
+                "timeSeriesFilter": {
+                  "filter": "metric.type=\"logging.googleapis.com/user/forseti/gemini_enterprise_error_count\"",
+                  "aggregation": {
+                    "alignmentPeriod": "60s",
+                    "perSeriesAligner": "ALIGN_SUM",
+                    "crossSeriesReducer": "REDUCE_SUM"
+                  }
+                }
+              },
+              "plotType": "STACKED_BAR"
+            }
+          ],
+          "timeshiftDuration": "0s",
+          "yAxis": { "label": "errors", "scale": "LINEAR" }
+        }
       }
     ]
   }

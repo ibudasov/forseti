@@ -117,6 +117,59 @@ def test_agent_run_persists_and_loads_critic_effect_losslessly(db_engine):
     assert loaded.critic_effect == trace.critic_effect
 
 
+def test_agent_run_persists_and_loads_session_correlation_and_legacy_nulls(db_engine):
+    workflow = AgenticAnalysisWorkflow(load_agent_config(Settings(_env_file=None)), engine=db_engine)
+    correlated = AnalysisTrace(
+        run_id="correlated-roundtrip",
+        trace_id="b" * 32,
+        session_id="sess-db-1",
+        caller_channel="gemini_enterprise",
+        actor_ref="actor_0123456789abcdef01234567",
+        ticker="NVDA",
+        final_decision="watchlist",
+    )
+    workflow._persist_trace(correlated)
+
+    loaded = load_trace("correlated-roundtrip", engine=db_engine)
+    assert loaded is not None
+    assert loaded.session_id == "sess-db-1"
+    assert loaded.caller_channel == "gemini_enterprise"
+    assert loaded.actor_ref == "actor_0123456789abcdef01234567"
+
+    save_agent_run(
+        AgentRun(
+            run_id="legacy-null-correlation",
+            ticker="NVDA",
+            final_decision="watchlist",
+            token_usage={},
+            warnings=[],
+            observed_agents=[],
+        ),
+        [],
+        engine=db_engine,
+    )
+    legacy_loaded = load_trace("legacy-null-correlation", engine=db_engine)
+    assert legacy_loaded is not None
+    assert legacy_loaded.session_id is None
+    assert legacy_loaded.caller_channel is None
+    assert legacy_loaded.actor_ref is None
+
+    app.dependency_overrides[get_analysis_engine] = lambda: db_engine
+    try:
+        client = TestClient(app)
+        corr_body = client.get("/runs/correlated-roundtrip").json()
+        legacy_body = client.get("/runs/legacy-null-correlation").json()
+    finally:
+        app.dependency_overrides.clear()
+
+    assert corr_body["session_id"] == "sess-db-1"
+    assert corr_body["caller_channel"] == "gemini_enterprise"
+    assert corr_body["actor_ref"] == "actor_0123456789abcdef01234567"
+    assert legacy_body["session_id"] is None
+    assert legacy_body["caller_channel"] is None
+    assert legacy_body["actor_ref"] is None
+
+
 def test_load_trace_tolerates_legacy_null_critic_effect(db_engine):
     save_agent_run(
         AgentRun(

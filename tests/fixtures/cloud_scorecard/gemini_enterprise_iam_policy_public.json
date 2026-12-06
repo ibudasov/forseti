@@ -1,0 +1,11 @@
+{
+  "bindings": [
+    {
+      "role": "roles/discoveryengine.agentspaceUser",
+      "members": [
+        "allUsers",
+        "user:owner@example.invalid"
+      ]
+    }
+  ]
+}
