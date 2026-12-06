@@ -556,6 +556,54 @@ class TestRunTraceEndpoint:
         body = response.json()
         assert body["trace"] is None
 
+    def test_agentic_post_analyze_persists_correlation_headers_to_get_run(self, db_client, db_engine, monkeypatch):
+        self._seed_security(db_engine)
+        app.dependency_overrides[get_pipeline_override_allowed] = lambda: True
+
+        class _NoopWorkflow(AgenticAnalysisWorkflow):
+            def __init__(self, config, engine=None, **kwargs):
+                super().__init__(config, engine=engine, runner_factory=lambda _reg, _t: iter([]))
+
+        monkeypatch.setattr("agents.orchestration.workflow.AgenticAnalysisWorkflow", _NoopWorkflow)
+        monkeypatch.setattr("app.services.pipeline.build_configured_embedding_client", lambda: None)
+
+        post_resp = db_client.post(
+            "/analyze?pipeline=agentic&include_trace=true",
+            json={"ticker": "NVDA"},
+            headers={
+                "X-Forseti-Session-Id": "sess-e2e-42",
+                "X-Forseti-Caller-Channel": "gemini_enterprise",
+                "X-Forseti-Actor-Ref": "actor_0123456789abcdef01234567",
+            },
+        )
+        assert post_resp.status_code == 200
+        post_trace = post_resp.json()["trace"]
+        assert post_trace["session_id"] == "sess-e2e-42"
+        assert post_trace["caller_channel"] == "gemini_enterprise"
+        assert post_trace["actor_ref"] == "actor_0123456789abcdef01234567"
+
+        run_resp = db_client.get(f"/runs/{post_trace['run_id']}")
+        assert run_resp.status_code == 200
+        run_body = run_resp.json()
+        assert run_body["session_id"] == "sess-e2e-42"
+        assert run_body["caller_channel"] == "gemini_enterprise"
+        assert run_body["actor_ref"] == "actor_0123456789abcdef01234567"
+
+        unsafe_resp = db_client.post(
+            "/analyze?pipeline=agentic&include_trace=true",
+            json={"ticker": "NVDA"},
+            headers={
+                "X-Forseti-Session-Id": "sess-e2e-43",
+                "X-Forseti-Caller-Channel": "BadChannel",
+                "X-Forseti-Actor-Ref": "alice@example.com",
+            },
+        )
+        assert unsafe_resp.status_code == 200
+        unsafe_run = db_client.get(f"/runs/{unsafe_resp.json()['trace']['run_id']}").json()
+        assert unsafe_run["session_id"] == "sess-e2e-43"
+        assert unsafe_run["caller_channel"] is None
+        assert unsafe_run["actor_ref"] is None
+
 
 class TestScreeningEndpoint:
     def test_get_screening_returns_summary_and_priority_order(self, db_client, db_engine, monkeypatch):

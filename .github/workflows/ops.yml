@@ -94,6 +94,8 @@ jobs:
       - name: Run checks
         env:
           SCORECARD_ID_TOKEN: ${{ steps.verifier_id_token.outputs.id_token }}
+          GEMINI_ENTERPRISE_ENGINE_ID: ${{ vars.GEMINI_ENTERPRISE_ENGINE_ID }}
+          GEMINI_ENTERPRISE_LOCATION: ${{ vars.GEMINI_ENTERPRISE_LOCATION }}
         run: |
           full=()
           if [ "$RUN_PAID_CHECKS" = true ]; then full=(--full); fi

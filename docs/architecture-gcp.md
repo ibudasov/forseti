@@ -7,11 +7,14 @@ infrastructure is Terraform applied through reviewed pipelines.
 ```mermaid
 flowchart LR
   Owner([Owner / verifier]) -->|ID token| API[Cloud Run: forseti-api]
-  AgentEngine[Vertex AI Agent Engine: forseti-conversational-agent] -->|ID token| API
+  AuthorizedUser([Authorized user / group]) -->|agentspaceUser| GeminiEnt[Gemini Enterprise / Discovery Engine: eu]
+  GeminiEnt -->|aiplatform.user| AgentEngine[Vertex AI Agent Engine: forseti-conversational-agent]
+  AgentEngine -->|ID token| API
   Scheduler[Cloud Scheduler] -.->|GCP-5| Refresh[Cloud Run job: daily refresh]
   API --> SQL[(Cloud SQL Postgres 15 + pgvector)]
   API --> Vertex[Vertex AI Gemini]
   API --> Trace[Cloud Trace / Logging]
+  GeminiEnt --> AuditLogs[Cloud Audit Logs]
   AgentEngine --> Trace
   AgentEngine --> Logs
   Housekeeping[Job: forseti-housekeeping] -->|migrations| SQL
@@ -20,11 +23,13 @@ flowchart LR
   Trust -->|reports| GCS[(GCS artifacts bucket)]
   Refresh --> SQL
   Logs[Log-based metrics] --> Monitoring[Dashboard + alerts]
+  AuditLogs --> Logs
   API --> Logs
   Secrets[Secret Manager] --> API
   Secrets --> Housekeeping
   Deploy[GitHub Actions: deploy / infra / ops] -->|OIDC federation| API
   Deploy -->|staging bundle| StagingGCS[(GCS staging bucket)]
+  Deploy -->|v1alpha registration| GeminiEnt
 ```
 
 ## Components and reasoning
@@ -33,6 +38,7 @@ flowchart LR
 |---|---|---|
 | API | Cloud Run service `forseti-api`, 1 vCPU / 1 GiB, 0–2 instances, concurrency 4 | Scale-to-zero keeps cost near nothing for a single-user system. The deterministic spine (ADR 005) and Cloud SQL boundary stay in Cloud Run, while the conversational ADK agent runs separately on Vertex AI Agent Engine and calls `forseti-api` over ID-token-authenticated HTTPS. |
 | Conversational Agent | Vertex AI Agent Engine (`europe-west4`) as `forseti-conversational-agent` | Hosts the managed ADK conversational session loop using only the private `forseti-api` contract, with zero direct access to Cloud SQL, Secret Manager, or raw artifacts. |
+| Gemini Enterprise | Discovery Engine (`eu` multi-region, gated by `var.gemini_enterprise_enabled`) + `v1alpha` REST registration | Exposes `forseti-conversational-agent` in an enterprise assistant catalogue with `NO_CONTENT` placeholder context store, `roles/discoveryengine.agentspaceUser` restricted to `user:<owner_email>` / optional `group:<authorized_group>`, cross-location bridging (`eu` → `europe-west4`), and non-delegated `forseti-api` access ([ADR 010](adr/010-gemini-enterprise-identity-and-access.md), [`docs/gemini-enterprise.md`](gemini-enterprise.md)). |
 | Database | Cloud SQL Postgres 15, `db-f1-micro`, zonal | Cheapest tier that supports pgvector (ADR 001). Data is reproducible from ingestion, so HA is not worth its cost yet. |
 | Jobs | Cloud Run jobs `forseti-housekeeping`, `forseti-trust-check`, and `forseti-daily-refresh` | Same image as the API; `forseti-daily-refresh` runs daily after the post-close schedule (gen2, 2 GiB, 3600s, 1 retry; non-trading days only log a heartbeat) and archives raw inputs to GCS. |
 | Models | Vertex AI Gemini through the `forseti-api`/`forseti-jobs` identities | No API keys; billed to the project. |
@@ -117,6 +123,7 @@ Every resource in `infra/terraform/main` must be mentioned here; the nightly
 | `google_monitoring_alert_policy.unpriced_run` | Unpriced model usage alert |
 | `google_monitoring_alert_policy.agent_engine_errors` | Agent Engine error log alert |
 | `google_monitoring_alert_policy.agent_engine_5xx` | Agent Engine 5xx alert |
+| `google_monitoring_alert_policy.gemini_enterprise_errors` | Gemini Enterprise error log alert |
 | `google_logging_metric.analysis_count` | Analyses by decision and cost status |
 | `google_logging_metric.analysis_latency_ms` | Analysis latency |
 | `google_logging_metric.analysis_cost_usd` | Analysis cost |
@@ -126,6 +133,13 @@ Every resource in `infra/terraform/main` must be mentioned here; the nightly
 | `google_logging_metric.agent_downgrade_count` | Downgrades per agent |
 | `google_logging_metric.daily_refresh_status` | Refresh outcome |
 | `google_logging_metric.agent_engine_error_count` | Agent Engine error log count |
+| `google_logging_metric.gemini_enterprise_error_count` | Gemini Enterprise error log count |
+| `google_logging_metric.gemini_enterprise_session_count` | Analyses by caller channel |
+| `google_discovery_engine_data_store.forseti_placeholder` | Placeholder no-content Discovery Engine data store for Gemini Enterprise (gated) |
+| `google_discovery_engine_search_engine.forseti` | Gemini Enterprise search engine / assistant host (gated) |
+| `google_discovery_engine_search_engine_iam_member.owner` | Owner `agentspaceUser` grant on the Gemini Enterprise engine (gated) |
+| `google_discovery_engine_search_engine_iam_member.authorized_group` | Optional authorized Google group `agentspaceUser` grant on the Gemini Enterprise engine (gated) |
+| `google_vertex_ai_reasoning_engine_iam_member.discovery_engine_agent` | Discovery Engine service agent `aiplatform.user` grant on the Reasoning Engine (gated) |
 
 ## Cost
 
@@ -151,4 +165,5 @@ The budget in bootstrap alerts but does not cap spending.
 
 ## Next steps
 
-- Gemini Enterprise integration.
+- **Week 12 / Epic #275 repository implementation complete:** ADR 010, gated Discovery Engine Terraform + audit config, idempotent `v1alpha` CI registration (`scripts/register_gemini_enterprise.py`), cross-boundary session/channel/actor correlation + Cloud Monitoring metrics/alerting, six `gemini-enterprise.*` Cloud Scorecard checks, and governance/runbook/Agent Marketplace path docs (`docs/gemini-enterprise.md`) are in place.
+- **Owner-gated external activation prerequisites:** Live Gemini Enterprise provisioning on `forseti-505116` remains opt-in (`gemini_enterprise_enabled = false`, `GEMINI_ENTERPRISE_ENGINE_ID` unset) until the owner provisions a GCP Organization / Cloud Identity or Google Workspace tenant, approves a seat SKU against the `€30/month` budget (`infra/terraform/bootstrap/budget.tf`), runs `make tf-bootstrap`, and enables `gemini_enterprise_enabled = true` + `GEMINI_ENTERPRISE_ENGINE_ID`.

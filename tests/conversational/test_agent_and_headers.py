@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import socket
@@ -18,7 +19,15 @@ from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags, Trace
 
 from conversational_agent import build_openapi_toolset, build_root_agent, load_config, root_agent
 from conversational_agent.config import ConversationalAgentConfig, load_openapi_spec
-from conversational_agent.headers import build_header_provider, sanitize_session_id
+from conversational_agent.headers import (
+    ACTOR_REF_HEADER,
+    CALLER_CHANNEL_HEADER,
+    build_header_provider,
+    derive_opaque_actor_ref,
+    extract_caller_channel,
+    sanitize_caller_channel,
+    sanitize_session_id,
+)
 
 EXPECTED_TOOL_NAMES = {
     "analyze_ticker",
@@ -218,3 +227,99 @@ def test_private_network_access_rules():
     assert load_config(
         {"FORSETI_API_BASE_URL": "https://forseti-api-ew.a.run.app", "FORSETI_API_AUTH_MODE": "gcp_id_token"}
     ).allow_private_network_access is False
+
+
+def test_caller_channel_sanitization_and_resolution_precedence(monkeypatch):
+    assert sanitize_caller_channel("gemini_enterprise") == "gemini_enterprise"
+    assert sanitize_caller_channel("adk_agent_engine") == "adk_agent_engine"
+    assert sanitize_caller_channel("cli.v1-beta") == "cli.v1-beta"
+    assert sanitize_caller_channel("Gemini_Enterprise") is None
+    assert sanitize_caller_channel("alice@example.com") is None
+    assert sanitize_caller_channel("Bearer secret") is None
+    assert sanitize_caller_channel("a" * 65) is None
+    assert sanitize_caller_channel("   ") is None
+
+    monkeypatch.delenv("FORSETI_CALLER_CHANNEL", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY", raising=False)
+    assert extract_caller_channel(SimpleNamespace(state={})) is None
+
+    monkeypatch.setenv("GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY", "false")
+    assert extract_caller_channel(SimpleNamespace(state={})) is None
+
+    monkeypatch.setenv("GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY", "true")
+    assert extract_caller_channel(SimpleNamespace(state={})) == "adk_agent_engine"
+
+    monkeypatch.setenv("FORSETI_CALLER_CHANNEL", "gemini_enterprise")
+    assert extract_caller_channel(SimpleNamespace(state={})) == "gemini_enterprise"
+
+    state_override = SimpleNamespace(state={"caller_channel": "enterprise_web"})
+    assert extract_caller_channel(state_override) == "enterprise_web"
+
+    unsafe_state = SimpleNamespace(state={"caller_channel": "alice@example.com"})
+    assert extract_caller_channel(unsafe_state) is None
+
+
+def test_derive_opaque_actor_ref_hashes_emails_deterministically_and_omits_secrets():
+    expected_alice = f"actor_{hashlib.sha256(b'alice@example.com').hexdigest()[:24]}"
+
+    session_ctx = SimpleNamespace(session=SimpleNamespace(user_id="alice@example.com"))
+    assert derive_opaque_actor_ref(session_ctx) == expected_alice
+
+    inv_ctx = SimpleNamespace(
+        _invocation_context=SimpleNamespace(session=SimpleNamespace(user_id="  alice@example.com  "))
+    )
+    assert derive_opaque_actor_ref(inv_ctx) == expected_alice
+
+    direct_ctx = SimpleNamespace(user_id="alice@example.com")
+    assert derive_opaque_actor_ref(direct_ctx) == expected_alice
+
+    state_ctx = SimpleNamespace(state={"actor_ref": "alice@example.com"})
+    assert derive_opaque_actor_ref(state_ctx) == expected_alice
+
+    assert "alice@example.com" not in expected_alice
+    assert expected_alice.startswith("actor_")
+    assert len(expected_alice) == 30
+
+    for unsafe in (
+        "Bearer secret-token",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig",
+        "sk-proj-secret123",
+        "AIzaSy12345678",
+        "token:xyz",
+        "user\nheader-inject",
+        "   ",
+    ):
+        assert derive_opaque_actor_ref(SimpleNamespace(user_id=unsafe)) is None
+
+    assert derive_opaque_actor_ref(None) is None
+
+
+def test_header_provider_propagates_channel_and_hashed_actor_without_raw_pii(monkeypatch):
+    _block_sockets(monkeypatch)
+    monkeypatch.delenv("FORSETI_CALLER_CHANNEL", raising=False)
+    monkeypatch.setenv("GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY", "true")
+
+    cfg = ConversationalAgentConfig(
+        forseti_api_base_url="http://app:8000",
+        auth_mode="none",
+    )
+    provider = build_header_provider(cfg)
+    ctx = SimpleNamespace(
+        session=SimpleNamespace(id="sess-ge-1", user_id="analyst@example.com"),
+        state={"caller_channel": "gemini_enterprise"},
+    )
+
+    headers = provider(ctx)
+    expected_actor = f"actor_{hashlib.sha256(b'analyst@example.com').hexdigest()[:24]}"
+    assert headers["X-Forseti-Session-Id"] == "sess-ge-1"
+    assert headers[CALLER_CHANNEL_HEADER] == "gemini_enterprise"
+    assert headers[ACTOR_REF_HEADER] == expected_actor
+    assert "analyst@example.com" not in json.dumps(headers)
+
+    fallback_ctx = SimpleNamespace(
+        session=SimpleNamespace(id="sess-ae-2", user_id="eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"),
+        state={},
+    )
+    fallback_headers = provider(fallback_ctx)
+    assert fallback_headers[CALLER_CHANNEL_HEADER] == "adk_agent_engine"
+    assert ACTOR_REF_HEADER not in fallback_headers

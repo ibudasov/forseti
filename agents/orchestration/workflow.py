@@ -1621,6 +1621,8 @@ class AgenticAnalysisWorkflow:
         observed_agents: list[str],
         typed_synthesis: _TypedSynthesisRun | None = None,
     ) -> AnalysisTrace:
+        from app.observability.tracing import get_actor_ref, get_caller_channel, get_session_id
+
         steps = trace_recorder.steps()
         embedding_usage = embedding_usage_of(self.embedding_client)
         cost, cost_breakdown = price_trace(
@@ -1631,6 +1633,9 @@ class AgenticAnalysisWorkflow:
         )
         return AnalysisTrace(
             run_id=run_id,
+            session_id=get_session_id(),
+            caller_channel=get_caller_channel(),
+            actor_ref=get_actor_ref(),
             ticker=ticker,
             as_of_date=as_of_date,
             as_of_date_source="request" if as_of_date is not None else None,
@@ -1683,7 +1688,12 @@ class AgenticAnalysisWorkflow:
         )
 
     def _persist_trace(self, trace: AnalysisTrace) -> None:
-        from app.observability.tracing import current_trace_id
+        from app.observability.tracing import (
+            current_trace_id,
+            set_actor_ref_span_attribute,
+            set_caller_channel_span_attribute,
+            set_session_span_attribute,
+        )
 
         trace.trace_id = current_trace_id() or trace.trace_id
         if trace.trace_id is not None:
@@ -1693,9 +1703,15 @@ class AgenticAnalysisWorkflow:
             if active_span.is_recording():
                 active_span.set_attribute("forseti.run_id", trace.run_id)
                 active_span.set_attribute("ticker", trace.ticker)
+                set_session_span_attribute(trace.session_id, span=active_span)
+                set_caller_channel_span_attribute(trace.caller_channel, span=active_span)
+                set_actor_ref_span_attribute(trace.actor_ref, span=active_span)
         run = AgentRun(
             run_id=trace.run_id,
             trace_id=trace.trace_id,
+            session_id=trace.session_id,
+            caller_channel=trace.caller_channel,
+            actor_ref=trace.actor_ref,
             ticker=trace.ticker,
             created_at=datetime.now(timezone.utc),
             as_of_date=trace.as_of_date,
@@ -1753,6 +1769,9 @@ def load_trace(run_id: str, engine=None) -> Optional[AnalysisTrace]:
     return AnalysisTrace(
         run_id=run.run_id,
         trace_id=run.trace_id,
+        session_id=run.session_id,
+        caller_channel=run.caller_channel,
+        actor_ref=run.actor_ref,
         ticker=run.ticker,
         as_of_date=resolve_agent_run_as_of_date(run),
         as_of_date_source=run.as_of_date_source,

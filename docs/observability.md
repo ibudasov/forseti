@@ -22,12 +22,21 @@ through ADK's `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS=false` and
    log filter. Search Cloud Logging for the matching `run_id` and ticker.
 2. Open the log entry's trace link in **Trace Explorer**. The API request span
    contains `forseti.run_id`, `ticker`, `forseti.pipeline`, agent modes, final
-   decision, and degraded-state attributes. The `forseti.analysis` child span
-   groups the workflow's agent, model, SQL, and outbound HTTP spans.
+   decision, degraded-state attributes, and — when propagated by a caller such
+   as `forseti-conversational-agent` — `forseti.session_id`,
+   `forseti.caller_channel`, and `forseti.actor_ref`. The `forseti.analysis`
+   child span groups the workflow's agent, model, SQL, and outbound HTTP spans.
 3. Use the `run_id` to inspect `GET /runs/{run_id}` or query
    `agent_runs` and `agent_run_steps`. The response includes the OpenTelemetry
-   `trace_id`; it is distinct from the `run_id` and links the persisted record
-   to Cloud Trace. Older runs can have a null `trace_id`.
+   `trace_id`, `session_id`, `caller_channel`, and `actor_ref` (`trace_id` is
+   distinct from `run_id` and links the persisted record to Cloud Trace). Older
+   runs can have null values for these correlation fields.
+
+### Caller correlation headers (privacy-preserving)
+
+- `X-Forseti-Session-Id` → `forseti.session_id` span attribute, `session_id` log field, and `agent_runs.session_id`.
+- `X-Forseti-Caller-Channel` → `forseti.caller_channel` span attribute, `caller_channel` log field, and `agent_runs.caller_channel` (validated lowercase ASCII slug, e.g., `adk_agent_engine` when `GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY=true` or explicit `FORSETI_CALLER_CHANNEL`).
+- `X-Forseti-Actor-Ref` → `forseti.actor_ref` span attribute, `actor_ref` log field, and `agent_runs.actor_ref`. `conversational_agent/headers.py` (`derive_opaque_actor_ref`) hashes raw user identifiers into an opaque `actor_<24-hex>` token (SHA-256 prefix) and rejects secret/JWT-like inputs; server-side `SessionContextMiddleware` rejects `@`, whitespace, control characters, JWTs, and token/secret patterns so raw emails and credentials never enter spans, logs, or `agent_runs`.
 
 The `analysis_completed` structured event is emitted once per completed run.
 Its `cost_usd`, cost status, and `pricing_version` come from the trace cost
@@ -52,6 +61,23 @@ pipeline, and cost-status labels; latency, cost, and confidence are
 distributions. Degradation metrics label agent and reason, while downgrade
 metrics label the agent. `daily_refresh_status` is defined for the refresh workflow added by GCP-5 and
 distinguishes success from failure.
+
+Gemini Enterprise and Discovery Engine observability adds:
+
+- `forseti/gemini_enterprise_error_count` (`DELTA` / `INT64`): counts
+  `protoPayload.serviceName="discoveryengine.googleapis.com" AND severity>=ERROR`
+  from private Cloud Audit Logs (`infra/terraform/bootstrap/audit.tf`).
+- `forseti/gemini_enterprise_session_count` (`DELTA` / `INT64`, label
+  `caller_channel`): counts `analysis_completed` structured events with a
+  non-empty `jsonPayload.caller_channel`.
+- `Forseti Gemini Enterprise logged an error`: alert policy firing on
+  `logging.googleapis.com/user/forseti/gemini_enterprise_error_count`
+  (`resource.type="audited_resource"`, threshold `> 0`) to the owner email
+  notification channel.
+- Dashboard widgets in `infra/terraform/dashboards/forseti.json`: `Gemini Enterprise sessions by channel` and `Gemini Enterprise errors`.
+
+See [`gemini-enterprise.md`](gemini-enterprise.md) for the end-to-end audit
+walkthrough and the six `gemini-enterprise.*` Cloud Scorecard checks.
 
 The email alert channel notifies the configured owner for refresh failures or
 missing refreshes, API 5xx responses, Cloud SQL disk/connections thresholds,

@@ -45,7 +45,7 @@ run "foundation_plan" {
       contains(keys(google_project_iam_member.project_roles), "forseti-conversational-agent/logging.logWriter") &&
       length([
         for role in local.accounts["forseti-conversational-agent"].project_roles : role
-        if startswith(role, "cloudsql.") || startswith(role, "secretmanager.") || startswith(role, "storage.") || startswith(role, "run.")
+        if startswith(role, "cloudsql.") || startswith(role, "secretmanager.") || startswith(role, "storage.") || startswith(role, "run.") || startswith(role, "discoveryengine.")
       ]) == 0
     )
     error_message = "The conversational agent identity must stay non-federated with only aiplatform.user, cloudtrace.agent and logging.logWriter."
@@ -74,6 +74,34 @@ run "foundation_plan" {
       contains(keys(google_project_iam_member.project_roles), "forseti-verifier/aiplatform.viewer")
     )
     error_message = "The deployer must deploy Agent Engine as forseti-conversational-agent and the verifier must hold read-only aiplatform.viewer."
+  }
+  assert {
+    condition = (
+      contains(keys(google_project_service.apis), "discoveryengine.googleapis.com") &&
+      length(google_project_service.apis) == 17 &&
+      google_project_iam_audit_config.discoveryengine.service == "discoveryengine.googleapis.com" &&
+      toset([for cfg in google_project_iam_audit_config.discoveryengine.audit_log_config : cfg.log_type]) == toset(["ADMIN_READ", "DATA_READ", "DATA_WRITE"]) &&
+      google_project_iam_audit_config.aiplatform.service == "aiplatform.googleapis.com" &&
+      toset([for cfg in google_project_iam_audit_config.aiplatform.audit_log_config : cfg.log_type]) == toset(["ADMIN_READ", "DATA_READ", "DATA_WRITE"])
+    )
+    error_message = "Bootstrap must enable discoveryengine.googleapis.com and configure ADMIN_READ, DATA_READ, and DATA_WRITE audit logs for discoveryengine and aiplatform."
+  }
+  assert {
+    condition = (
+      contains(keys(google_project_iam_member.project_roles), "forseti-deployer/discoveryengine.editor") &&
+      contains(keys(google_project_iam_member.project_roles), "forseti-tf-apply/discoveryengine.admin") &&
+      contains(keys(google_project_iam_member.project_roles), "forseti-tf-apply/aiplatform.admin") &&
+      [
+        for role in local.accounts["forseti-tf-plan"].project_roles : role
+        if startswith(role, "discoveryengine.")
+      ] == ["discoveryengine.viewer"] &&
+      [
+        for role in local.accounts["forseti-verifier"].project_roles : role
+        if startswith(role, "discoveryengine.")
+      ] == ["discoveryengine.viewer"] &&
+      contains(keys(google_project_iam_member.project_roles), "forseti-verifier/serviceusage.serviceUsageViewer")
+    )
+    error_message = "Discovery Engine roles must preserve least privilege across deployer, apply, plan, and verifier identities."
   }
   assert {
     condition = alltrue([

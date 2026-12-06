@@ -290,6 +290,18 @@ class AgentRun(SQLModel, table=True):
         default=None,
         sa_column=Column(sa.String(length=32), nullable=True),
     )
+    session_id: Optional[str] = Field(
+        default=None,
+        sa_column=Column(sa.String(length=128), nullable=True, index=True),
+    )
+    caller_channel: Optional[str] = Field(
+        default=None,
+        sa_column=Column(sa.String(length=64), nullable=True, index=True),
+    )
+    actor_ref: Optional[str] = Field(
+        default=None,
+        sa_column=Column(sa.String(length=128), nullable=True, index=True),
+    )
     ticker: str = Field(sa_column=Column(sa.String(length=16), nullable=False, index=True))
     created_at: datetime = Field(
         default_factory=_utc_now,

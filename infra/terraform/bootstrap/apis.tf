@@ -6,6 +6,7 @@ resource "google_project_service" "apis" {
     "sts.googleapis.com", "cloudtrace.googleapis.com", "monitoring.googleapis.com",
     "logging.googleapis.com", "storage.googleapis.com", "billingbudgets.googleapis.com",
     "cloudresourcemanager.googleapis.com", "serviceusage.googleapis.com",
+    "discoveryengine.googleapis.com",
   ])
   project            = var.project_id
   service            = each.value

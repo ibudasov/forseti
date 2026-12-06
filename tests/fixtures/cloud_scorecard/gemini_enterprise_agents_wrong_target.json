@@ -1,0 +1,14 @@
+{
+  "agents": [
+    {
+      "name": "projects/123456789012/locations/eu/collections/default_collection/engines/forseti-enterprise/assistants/default_assistant/agents/forseti-conversational-agent",
+      "displayName": "Forseti Equity Research",
+      "state": "ACTIVE",
+      "adkAgentDefinition": {
+        "provisionedReasoningEngine": {
+          "reasoningEngine": "projects/123456789012/locations/europe-west4/reasoningEngines/0000000000000000000"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+[
+  {
+    "trace": "projects/forseti-test/traces/0123456789abcdef0123456789abcdef",
+    "jsonPayload": {
+      "event": "analysis_completed",
+      "run_id": "run-ge-002",
+      "caller_channel": "gemini_enterprise"
+    }
+  }
+]

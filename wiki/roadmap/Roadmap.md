@@ -487,20 +487,20 @@ Make the Week 11 agent available in Gemini Enterprise, with explicit access cont
 
 ### Tasks
 
-- set up Gemini Enterprise access for the GCP project "Forseti" (check licensing and cost first)
-- register the Agent Engine–hosted ADK agent in Gemini Enterprise
-- access control: only Igor's identity, or a dedicated Google group, can discover and use the agent
-- agent identity: document which service account calls Cloud Run, and whether user identity is delegated or not
+- set up Gemini Enterprise access for the GCP project "Forseti" (check licensing and cost first — see [ADR 010](010-gemini-enterprise-identity-and-access) for the `€30/month` budget gate and Cloud Identity/Workspace Org prerequisite)
+- register the Agent Engine–hosted ADK agent in Gemini Enterprise (`scripts/register_gemini_enterprise.py` in `deploy.yml`, gated on `GEMINI_ENTERPRISE_ENGINE_ID`)
+- access control: only Igor's identity, or a dedicated Google group, can discover and use the agent (`roles/discoveryengine.agentspaceUser`, zero `allUsers`/`allAuthenticatedUsers`/`domain:*`)
+- agent identity: document which service account calls Cloud Run, and whether user identity is delegated or not (non-delegated `forseti-conversational-agent` ID token to `forseti-api`; Discovery Engine service agent `roles/aiplatform.user` on the Reasoning Engine)
 - data scope: the agent can reach the Forseti API only, with no direct database or bucket access
-- governance and audit: enable audit logs, record who asked what and when, and link it to `AgentRun` records
+- governance and audit: enable audit logs (`discoveryengine.googleapis.com` & `aiplatform.googleapis.com`), record who asked what and when, and link it to `AgentRun` records via `session_id`, `caller_channel`, and pseudonymous `actor_ref` (`actor_<24-hex>`)
 - write down the governance model and the steps for later marketplace publication (partner onboarding, listing, pricing, support terms; a commercial process, not just a deploy step)
 
-### Exit criteria
+### Exit criteria & verified artifacts
 
-- Forseti is usable from Gemini Enterprise by an authorised user only
-- access control, identity and data-scope model documented and enforced
-- audit trail connects Gemini Enterprise questions to Forseti runs
-- marketplace path documented as a future business milestone
+- **Access control, identity, and data-scope model documented and enforced:** [ADR 010](010-gemini-enterprise-identity-and-access), [Gemini Enterprise Governance](gemini-enterprise), [GCP Architecture](architecture-gcp), and [Runbook](runbook) (`Gemini Enterprise operations`); enforced by Terraform policy checks and Cloud Scorecard checks `gemini-enterprise.access-control` and `gemini-enterprise.privilege-boundary` on [#121](https://github.com/ibudasov/forseti/issues/121).
+- **Audit trail connects Gemini Enterprise questions to Forseti runs:** [Observability](observability) and [Agent Trace Semantics](agent-trace) (`session_id`, `caller_channel`, `actor_ref` on `AnalysisTrace` / `agent_runs` and Cloud Trace spans, with message content capture disabled); verified by `gemini-enterprise.observability` and `gemini-enterprise.session-linkage` on [#121](https://github.com/ibudasov/forseti/issues/121).
+- **Reproducible registration and live activation gate:** `gemini-enterprise.api-enabled` and `gemini-enterprise.registration` checks on [#121](https://github.com/ibudasov/forseti/issues/121); live activation remains opt-in (`gemini_enterprise_enabled = false`, `GEMINI_ENTERPRISE_ENGINE_ID` unset) until the owner resolves the external Org/Cloud Identity/SKU gate and runs `make tf-bootstrap` + `gcp-infra` apply.
+- **Marketplace path documented as a future business milestone:** [Gemini Enterprise Governance — Future Agent Marketplace commercial path](gemini-enterprise#5-future-agent-marketplace-commercial-path-docs-only) (partner onboarding, compliance artifacts, `app/pricing/catalog.json` metering alignment, Cloud SQL HA/PITR SLA prerequisites, and multi-tenant isolation gaps; docs-only).
 
 ## Suggested module breakdown
 

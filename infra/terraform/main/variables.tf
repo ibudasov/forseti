@@ -80,3 +80,65 @@ variable "edgar_user_agent" {
   type        = string
   default     = "Forseti/0.1 (gazer-flair9o@icloud.com)"
 }
+
+variable "gemini_enterprise_enabled" {
+  description = "Whether to provision Discovery Engine / Gemini Enterprise workload resources."
+  type        = bool
+  default     = false
+}
+
+variable "gemini_enterprise_location" {
+  description = "Discovery Engine multi-region location (eu, us, or global)."
+  type        = string
+  default     = "eu"
+
+  validation {
+    condition     = contains(["global", "us", "eu"], var.gemini_enterprise_location)
+    error_message = "gemini_enterprise_location must be one of global, us, or eu."
+  }
+}
+
+variable "gemini_enterprise_engine_id" {
+  description = "Discovery Engine search engine identifier for Gemini Enterprise."
+  type        = string
+  default     = "forseti-enterprise"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{2,61}[a-z0-9]$", var.gemini_enterprise_engine_id))
+    error_message = "gemini_enterprise_engine_id must be 4-63 lowercase alphanumeric or hyphen characters starting with a letter and ending with an alphanumeric character."
+  }
+}
+
+variable "gemini_enterprise_display_name" {
+  description = "Display name for the Gemini Enterprise engine and placeholder context."
+  type        = string
+  default     = "Forseti Equity Research"
+}
+
+variable "gemini_enterprise_authorized_group" {
+  description = "Optional dedicated Google group email granted Gemini Enterprise access."
+  type        = string
+  default     = ""
+
+  validation {
+    condition = (
+      var.gemini_enterprise_authorized_group == "" ||
+      can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.gemini_enterprise_authorized_group))
+    )
+    error_message = "gemini_enterprise_authorized_group must be empty or a valid group email address, never a public principal."
+  }
+}
+
+variable "agent_engine_resource_name" {
+  description = "Optional Vertex AI Agent Engine Reasoning Engine resource name to grant Discovery Engine invocation access."
+  type        = string
+  default     = ""
+
+  validation {
+    condition = (
+      var.agent_engine_resource_name == "" ||
+      can(regex("^projects/[a-z0-9-]+/locations/europe-west4/reasoningEngines/[A-Za-z0-9._-]+$", var.agent_engine_resource_name))
+    )
+    error_message = "agent_engine_resource_name must be empty or match projects/<project>/locations/europe-west4/reasoningEngines/<id>."
+  }
+}

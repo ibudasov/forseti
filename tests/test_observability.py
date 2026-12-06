@@ -18,15 +18,29 @@ from app.observability import tracing
 from app.observability.events import log_analysis_completed
 from app.observability.logging import JsonFormatter
 from app.observability.tracing import (
+    ACTOR_REF_HEADER,
+    ACTOR_REF_SPAN_ATTRIBUTE,
+    CALLER_CHANNEL_HEADER,
+    CALLER_CHANNEL_SPAN_ATTRIBUTE,
     SESSION_ID_HEADER,
     SESSION_ID_SPAN_ATTRIBUTE,
     SessionContextMiddleware,
     analysis_span,
+    extract_actor_ref_from_headers,
+    extract_caller_channel_from_headers,
     extract_session_id_from_headers,
+    get_actor_ref,
+    get_caller_channel,
     get_session_id,
+    reset_actor_ref,
+    reset_caller_channel,
     reset_session_id,
+    set_actor_ref,
     set_analysis_span_attributes,
+    set_caller_channel,
     set_session_id,
+    validate_actor_ref,
+    validate_caller_channel,
     validate_session_id,
 )
 from app.schemas.analyze import AnalysisTrace, AnalyzeResponse, TraceStep
@@ -514,3 +528,274 @@ def test_session_context_middleware_resets_on_exception_and_drops_raw_asgi_bad_h
         ("http", None),
     ]
     assert get_session_id() is None
+
+
+@pytest.mark.parametrize(
+    "valid_channel",
+    [
+        "a",
+        "adk_agent_engine",
+        "gemini_enterprise",
+        "cli-tool.v1",
+        "0channel",
+        "a" * 64,
+    ],
+)
+def test_validate_caller_channel_accepts_safe_slugs(valid_channel):
+    assert validate_caller_channel(valid_channel) == valid_channel
+
+
+@pytest.mark.parametrize(
+    "invalid_channel",
+    [
+        None,
+        123,
+        "",
+        " ",
+        "gemini_enterprise ",
+        " gemini_enterprise",
+        "Gemini_Enterprise",
+        "-leading-dash",
+        ".leading-dot",
+        "_leading_underscore",
+        "chan:1",
+        "chan/1",
+        "alice@example.com",
+        "a" * 65,
+        "chan\n",
+        "chan\r\nX-Evil: 1",
+        "chan\x001",
+        "eyjhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig",
+        "bearer:abc",
+        "token.xyz",
+        "secret_123",
+        "sk-1234567890abcdef1234",
+        "ghp_1234567890abcdef",
+    ],
+)
+def test_validate_caller_channel_rejects_unsafe_values(invalid_channel):
+    assert validate_caller_channel(invalid_channel) is None
+
+
+@pytest.mark.parametrize(
+    "valid_actor",
+    [
+        "actor_0123456789abcdef01234567",
+        "actor-1:sub.2",
+        "a" * 128,
+    ],
+)
+def test_validate_actor_ref_accepts_safe_opaque_refs(valid_actor):
+    assert validate_actor_ref(valid_actor) == valid_actor
+
+
+@pytest.mark.parametrize(
+    "invalid_actor",
+    [
+        None,
+        123,
+        "",
+        "   ",
+        "actor 1",
+        "actor\n1",
+        "actor\x001",
+        "a" * 129,
+        "---",
+        ":::",
+        "alice@example.com",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln",
+        "Bearer secret",
+        "token:xyz",
+        "secret_123",
+        "AIzaSy12345678",
+        "sk-proj-secret123",
+    ],
+)
+def test_validate_actor_ref_rejects_pii_and_secret_values(invalid_actor):
+    assert validate_actor_ref(invalid_actor) is None
+
+
+def test_extract_caller_channel_and_actor_ref_from_headers():
+    assert (
+        extract_caller_channel_from_headers([(b"x-forseti-caller-channel", b"gemini_enterprise")])
+        == "gemini_enterprise"
+    )
+    assert (
+        extract_caller_channel_from_headers(
+            [
+                (b"x-forseti-caller-channel", b"gemini_enterprise"),
+                (b"X-Forseti-Caller-Channel", b"adk_agent_engine"),
+            ]
+        )
+        is None
+    )
+    assert extract_caller_channel_from_headers([(b"x-forseti-caller-channel", b"BadChannel")]) is None
+
+    assert (
+        extract_actor_ref_from_headers([(b"X-FORSETI-ACTOR-REF", b"actor_0123456789abcdef01234567")])
+        == "actor_0123456789abcdef01234567"
+    )
+    assert (
+        extract_actor_ref_from_headers(
+            [
+                (b"x-forseti-actor-ref", b"actor_1"),
+                (b"x-forseti-actor-ref", b"actor_2"),
+            ]
+        )
+        is None
+    )
+    assert extract_actor_ref_from_headers([(b"x-forseti-actor-ref", b"alice@example.com")]) is None
+
+
+def test_json_formatter_emits_and_validates_caller_channel_and_actor_ref():
+    record = logging.makeLogRecord(
+        {
+            "name": "app.api",
+            "level": logging.INFO,
+            "levelno": logging.INFO,
+            "levelname": "INFO",
+            "msg": "analysis_completed",
+            "args": (),
+            "run_id": "run-corr-1",
+            "ticker": "NVDA",
+        }
+    )
+    chan_token = set_caller_channel("gemini_enterprise")
+    actor_token = set_actor_ref("actor_0123456789abcdef01234567")
+    try:
+        payload = json.loads(JsonFormatter().format(record))
+        assert payload["caller_channel"] == "gemini_enterprise"
+        assert payload["actor_ref"] == "actor_0123456789abcdef01234567"
+    finally:
+        reset_actor_ref(actor_token)
+        reset_caller_channel(chan_token)
+
+    after_reset = json.loads(JsonFormatter().format(record))
+    assert "caller_channel" not in after_reset
+    assert "actor_ref" not in after_reset
+
+    unsafe_record = logging.makeLogRecord(
+        {
+            "name": "app.api",
+            "level": logging.INFO,
+            "levelno": logging.INFO,
+            "levelname": "INFO",
+            "msg": "event",
+            "args": (),
+            "caller_channel": "Bearer leaked",
+            "actor_ref": "alice@example.com",
+        }
+    )
+    chan_token = set_caller_channel("gemini_enterprise")
+    actor_token = set_actor_ref("actor_0123456789abcdef01234567")
+    try:
+        unsafe_payload = json.loads(JsonFormatter().format(unsafe_record))
+    finally:
+        reset_actor_ref(actor_token)
+        reset_caller_channel(chan_token)
+
+    assert "caller_channel" not in unsafe_payload
+    assert "actor_ref" not in unsafe_payload
+    assert "alice@example.com" not in json.dumps(unsafe_payload)
+    assert "leaked" not in json.dumps(unsafe_payload)
+
+
+def test_analyze_endpoint_propagates_all_correlation_headers_and_resets_on_exception(monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(tracing, "_configured", True)
+    monkeypatch.setattr(trace, "get_tracer", lambda name: provider.get_tracer(name))
+
+    fake_response = AnalyzeResponse(
+        ticker="NVDA",
+        decision="watchlist",
+        confidence=0.65,
+        reasons=["Steady trend"],
+        warnings=[],
+        engine_version="test",
+        trace_id="run-corr-2",
+    )
+    fake_pipeline = SimpleNamespace(analyze=lambda request: fake_response.model_copy(deep=True))
+    monkeypatch.setattr(app_main, "select_pipeline", lambda *args, **kwargs: fake_pipeline)
+    app_main.app.dependency_overrides[app_main.get_analysis_engine] = lambda: object()
+
+    formatted_events: list[str] = []
+
+    class _CaptureHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            formatted_events.append(JsonFormatter().format(record))
+
+    events_logger = logging.getLogger("app.observability.events")
+    capture_handler = _CaptureHandler()
+    events_logger.addHandler(capture_handler)
+    original_level = events_logger.level
+    events_logger.setLevel(logging.INFO)
+
+    FastAPIInstrumentor.instrument_app(
+        app_main.app,
+        tracer_provider=provider,
+        exclude_spans=["receive", "send"],
+    )
+    app_main.app.middleware_stack = None
+    try:
+        client = TestClient(app_main.app)
+        resp = client.post(
+            "/analyze",
+            json={"ticker": "NVDA"},
+            headers={
+                SESSION_ID_HEADER: "sess-corr-7",
+                CALLER_CHANNEL_HEADER: "gemini_enterprise",
+                ACTOR_REF_HEADER: "actor_0123456789abcdef01234567",
+            },
+        )
+        assert resp.status_code == 200
+    finally:
+        FastAPIInstrumentor.uninstrument_app(app_main.app)
+        app_main.app.middleware_stack = None
+        events_logger.removeHandler(capture_handler)
+        events_logger.setLevel(original_level)
+        app_main.app.dependency_overrides.clear()
+
+    spans = exporter.get_finished_spans()
+    analysis_spans = [span for span in spans if span.name == "forseti.analysis"]
+    server_spans = [span for span in spans if span.name != "forseti.analysis"]
+    assert analysis_spans[0].attributes[SESSION_ID_SPAN_ATTRIBUTE] == "sess-corr-7"
+    assert analysis_spans[0].attributes[CALLER_CHANNEL_SPAN_ATTRIBUTE] == "gemini_enterprise"
+    assert analysis_spans[0].attributes[ACTOR_REF_SPAN_ATTRIBUTE] == "actor_0123456789abcdef01234567"
+    assert server_spans[0].attributes[CALLER_CHANNEL_SPAN_ATTRIBUTE] == "gemini_enterprise"
+    assert server_spans[0].attributes[ACTOR_REF_SPAN_ATTRIBUTE] == "actor_0123456789abcdef01234567"
+
+    completed_logs = [
+        json.loads(entry)
+        for entry in formatted_events
+        if json.loads(entry).get("event") == "analysis_completed"
+    ]
+    assert len(completed_logs) == 1
+    assert completed_logs[0]["session_id"] == "sess-corr-7"
+    assert completed_logs[0]["caller_channel"] == "gemini_enterprise"
+    assert completed_logs[0]["actor_ref"] == "actor_0123456789abcdef01234567"
+
+    mini_app = FastAPI()
+    mini_app.add_middleware(SessionContextMiddleware)
+
+    @mini_app.get("/boom")
+    def _boom():
+        assert get_session_id() == "sess-boom-2"
+        assert get_caller_channel() == "adk_agent_engine"
+        assert get_actor_ref() == "actor_fedcba9876543210fedcba98"
+        raise RuntimeError("boom")
+
+    boom_client = TestClient(mini_app, raise_server_exceptions=False)
+    boom_res = boom_client.get(
+        "/boom",
+        headers={
+            SESSION_ID_HEADER: "sess-boom-2",
+            CALLER_CHANNEL_HEADER: "adk_agent_engine",
+            ACTOR_REF_HEADER: "actor_fedcba9876543210fedcba98",
+        },
+    )
+    assert boom_res.status_code == 500
+    assert get_session_id() is None
+    assert get_caller_channel() is None
+    assert get_actor_ref() is None
