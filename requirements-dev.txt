@@ -1764,9 +1764,9 @@ opentelemetry-instrumentation-asgi==0.66b2 \
     --hash=sha256:9c5ec36e6b898f18e6b07b5077c2a3bafa9abf69de98e729797b9efa465f8aa3 \
     --hash=sha256:da8a2df4589976ad483feaec150a78ec7d1947754e420b838a4942361e465bfb
     # via opentelemetry-instrumentation-fastapi
-opentelemetry-instrumentation-fastapi==0.66b2 \
-    --hash=sha256:401eb9fe58cc86015ac0a6682dcaf1b4bcea32c428969853d02171d6650d1774 \
-    --hash=sha256:bd226e0196990999eef77380a64527a26f35b621e681c3cad860984ecc3c23f5
+opentelemetry-instrumentation-fastapi==0.66b3 \
+    --hash=sha256:ed3cc921b8f6aef6f74d505cf619c6cbb221d2a53ec655d60d0cb589190fd950 \
+    --hash=sha256:fed9b49f183a0f205475c3dcf8d3b516726e93153bf7f3eba562b1dd95b6c9c7
     # via forseti (pyproject.toml)
 opentelemetry-instrumentation-requests==0.66b2 \
     --hash=sha256:b0ba903a0bd7ebb234c8b32d3d957efc4061ba8571916558dc3f3dcdabb5e5e1 \

@@ -30,7 +30,7 @@ dependencies = [
   "opentelemetry-sdk>=1.45.2",
   "opentelemetry-exporter-gcp-trace>=1.15.0",
   "opentelemetry-propagator-gcp>=1.15.0",
-  "opentelemetry-instrumentation-fastapi>=0.66b2",
+  "opentelemetry-instrumentation-fastapi>=0.66b3",
   "opentelemetry-instrumentation-sqlalchemy>=0.66b2",
   "opentelemetry-instrumentation-requests>=0.66b2"
 ]
