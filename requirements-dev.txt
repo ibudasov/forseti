@@ -1755,29 +1755,29 @@ opentelemetry-exporter-gcp-trace==1.15.0 \
     --hash=sha256:70db6b807756c0815dce6af2f230663a07983f73bde0b7302e21f3a241b512cd \
     --hash=sha256:bab0bda41a74c9ece16611da2e1dd442d9d6f45238a734e62fee796e2c3b122c
     # via forseti (pyproject.toml)
-opentelemetry-instrumentation==0.67b0 \
-    --hash=sha256:e881515a193e1f2bc25c307bd06f48f1cfb7aa165dd1b2199a34c863205958c1 \
-    --hash=sha256:f5b0c71bebebfe9a82183e1ffe31843322a29c463de64c9db6a3b6def09d1c0b
+opentelemetry-instrumentation==0.66b2 \
+    --hash=sha256:02b094150e53b76f5906d75e628dbb3833bbc6e62fa109b5c7ba0c081865e923 \
+    --hash=sha256:fa9ccfdab147a14af8107d19ef0a7b5015675273c5adced7a1fc38f28b42ec4c
     # via
     #   opentelemetry-instrumentation-asgi
     #   opentelemetry-instrumentation-fastapi
     #   opentelemetry-instrumentation-requests
     #   opentelemetry-instrumentation-sqlalchemy
-opentelemetry-instrumentation-asgi==0.67b0 \
-    --hash=sha256:116eb04aacaa3c62dfe38b0bfdbf5cee43836586644d4957636af9326b2eac46 \
-    --hash=sha256:5cfec00c2c5fe48fd2c91c6d2cde97d890a15e370c2facce27c948fc355578cb
+opentelemetry-instrumentation-asgi==0.66b2 \
+    --hash=sha256:9c5ec36e6b898f18e6b07b5077c2a3bafa9abf69de98e729797b9efa465f8aa3 \
+    --hash=sha256:da8a2df4589976ad483feaec150a78ec7d1947754e420b838a4942361e465bfb
     # via opentelemetry-instrumentation-fastapi
-opentelemetry-instrumentation-fastapi==0.67b0 \
-    --hash=sha256:6153df021b92f5e49713aa9dfa27c7c87a218d503500c5400528bfa0ed89c551 \
-    --hash=sha256:d0d14d7f785246843a313ccd5fbc8096d276cf8d881b2324dde852f1394cef99
+opentelemetry-instrumentation-fastapi==0.66b2 \
+    --hash=sha256:401eb9fe58cc86015ac0a6682dcaf1b4bcea32c428969853d02171d6650d1774 \
+    --hash=sha256:bd226e0196990999eef77380a64527a26f35b621e681c3cad860984ecc3c23f5
     # via forseti (pyproject.toml)
-opentelemetry-instrumentation-requests==0.67b0 \
-    --hash=sha256:552a51485dc3560fd718276d0b024d4f09a20423ac45736e0c10e90c9956d3d1 \
-    --hash=sha256:f258000ad80ee6137cde72618eeafa2a0012c40b133ebbf66d2fd447975c2440
+opentelemetry-instrumentation-requests==0.66b2 \
+    --hash=sha256:b0ba903a0bd7ebb234c8b32d3d957efc4061ba8571916558dc3f3dcdabb5e5e1 \
+    --hash=sha256:bcfbdc3ff3ec8524044908788f0e7f3c25e219053b496fd9926d75f8d7c7bc96
     # via forseti (pyproject.toml)
-opentelemetry-instrumentation-sqlalchemy==0.67b0 \
-    --hash=sha256:6aafbeee07a063cda3274d11bab2cf076ef0fe9771f5617274d7b2fcb640129d \
-    --hash=sha256:c9ae534c07249ae10c2c26299cb7436b41a026f0301e056d38f9c9b8ef371f94
+opentelemetry-instrumentation-sqlalchemy==0.66b2 \
+    --hash=sha256:463bb3b0e185b65d8728d62de717e94374276497d7632622a6a873edbc0d7f90 \
+    --hash=sha256:8c6388bb6d72d74eebe034ad132b6c198a7bad5e0462057807edf543454cb21e
     # via forseti (pyproject.toml)
 opentelemetry-propagator-gcp==1.15.0 \
     --hash=sha256:130a6d6b6d75a21e3b4239a115836271a12df9a53342e9d27fde4f9853fb67c0 \
@@ -1795,9 +1795,9 @@ opentelemetry-sdk==1.45.2 \
     #   google-adk
     #   opentelemetry-exporter-gcp-trace
     #   opentelemetry-resourcedetector-gcp
-opentelemetry-semantic-conventions==0.67b0 \
-    --hash=sha256:cb9706d04687c3db3e86e7eff596a23a11ef7b1f2b9e0f2b6708d8f208021839 \
-    --hash=sha256:d625919d1fec09e56f1d44a5451634114a28ed07aa343db4751b2600a9d6320f
+opentelemetry-semantic-conventions==0.66b2 \
+    --hash=sha256:4cbe61e5f9275d57ab31708446e7938ef4291ebbe6a7fca6f7a629c5acae87d8 \
+    --hash=sha256:7da5f1a5dc4383eb66711d4d3d3e71824d9403ac1559fea021cc103c1a4c4976
     # via
     #   opentelemetry-instrumentation
     #   opentelemetry-instrumentation-asgi
@@ -1805,9 +1805,9 @@ opentelemetry-semantic-conventions==0.67b0 \
     #   opentelemetry-instrumentation-requests
     #   opentelemetry-instrumentation-sqlalchemy
     #   opentelemetry-sdk
-opentelemetry-util-http==0.67b0 \
-    --hash=sha256:494dac2ccd2b2d44f2249d6fd88760ef94cf1a3aa4c542d9ea658024802a4d58 \
-    --hash=sha256:eb32912240857d6aaf9ee678ea49312d4ada046806811e716f74ca662e6f5bfc
+opentelemetry-util-http==0.66b2 \
+    --hash=sha256:7ba066ea609202e474679ddf1d0f753a1e6619bd206b36afaecba4bbb86e25d0 \
+    --hash=sha256:c4bb5d6744e60353bcaa3e325bc529a1515346b51cb4d9c8e5b730579337e06d
     # via
     #   opentelemetry-instrumentation-asgi
     #   opentelemetry-instrumentation-fastapi

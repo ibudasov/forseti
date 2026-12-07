@@ -33,6 +33,27 @@ updates:
         versions: [">= 1.45.3"]
       - dependency-name: "opentelemetry-exporter-otlp-proto-http"
         versions: [">= 1.45.3"]
+      # google-adk<=2.16.0 caps opentelemetry-api<=1.45.2 and opentelemetry-sdk<=1.45.2;
+      # 0.66b3/0.67b0 instrumentations, semantic-conventions, and util-http pull
+      # opentelemetry-api==1.45.3/1.46.0 or conflict with opentelemetry-sdk==1.45.2.
+      - dependency-name: "opentelemetry-semantic-conventions"
+        versions: [">= 0.66b3"]
+      - dependency-name: "opentelemetry-util-http"
+        versions: [">= 0.66b3"]
+      - dependency-name: "opentelemetry-instrumentation"
+        versions: [">= 0.66b3"]
+      - dependency-name: "opentelemetry-instrumentation-asgi"
+        versions: [">= 0.66b3"]
+      - dependency-name: "opentelemetry-instrumentation-fastapi"
+        versions: [">= 0.66b3"]
+      - dependency-name: "opentelemetry-instrumentation-sqlalchemy"
+        versions: [">= 0.66b3"]
+      - dependency-name: "opentelemetry-instrumentation-requests"
+        versions: [">= 0.66b3"]
+      - dependency-name: "opentelemetry-instrumentation-grpc"
+        versions: [">= 0.66b3"]
+      - dependency-name: "opentelemetry-instrumentation-httpx"
+        versions: [">= 0.66b3"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
