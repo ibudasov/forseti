@@ -3,12 +3,12 @@ multi-ecosystem-groups:
   monthly-dependencies:
     schedule:
       interval: monthly
+    open-pull-requests-limit: 1
 updates:
   - package-ecosystem: pip
     directory: "/"
     schedule:
       interval: monthly
-    open-pull-requests-limit: 1
     patterns: ["*"]
     multi-ecosystem-group: monthly-dependencies
     ignore:
@@ -22,17 +22,26 @@ updates:
       # until google-adk supports >=16.
       - dependency-name: "websockets"
         update-types: ["version-update:semver-major"]
+      # google-genai 2.34.0 enforces tenacity<9.2.0,>=8.2.3; blocks 9.2.x.
+      - dependency-name: "tenacity"
+        versions: [">= 9.2.0"]
+      # google-adk<=2.16.0 enforces opentelemetry-api<=1.45.2 and opentelemetry-sdk<=1.45.2;
+      # opentelemetry-exporter-otlp-proto-http>=1.45.3 requires opentelemetry-sdk~=1.45.3.
+      - dependency-name: "opentelemetry-api"
+        versions: [">= 1.45.3"]
+      - dependency-name: "opentelemetry-sdk"
+        versions: [">= 1.45.3"]
+      - dependency-name: "opentelemetry-exporter-otlp-proto-http"
+        versions: [">= 1.45.3"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: monthly
-    open-pull-requests-limit: 1
     patterns: ["*"]
     multi-ecosystem-group: monthly-dependencies
   - package-ecosystem: docker
     directory: "/"
     schedule:
       interval: monthly
-    open-pull-requests-limit: 1
     patterns: ["*"]
     multi-ecosystem-group: monthly-dependencies

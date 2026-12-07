@@ -403,7 +403,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
-          pip install -r conversational_agent/requirements.txt "google-cloud-aiplatform[agent_engines]==2.10.0"
+          pip install -r conversational_agent/requirements.txt "google-cloud-aiplatform[agent_engines]==2.11.0"
 
       - name: Deploy conversational agent to Agent Engine
         id: deploy_agent
