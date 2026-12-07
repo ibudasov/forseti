@@ -437,7 +437,7 @@ def test_deploy_job_exposes_service_url_and_gates_conversational_agent():
         step for step in agent_job["steps"] if step.get("name") == "Install conversational agent deployment dependencies"
     )
     assert "conversational_agent/requirements.txt" in install_step["run"]
-    assert "google-cloud-aiplatform[agent_engines]==2.10.0" in install_step["run"]
+    assert "google-cloud-aiplatform[agent_engines]==2.11.0" in install_step["run"]
 
 
 @pytest.mark.parametrize("bucket_exists", [True, False])
