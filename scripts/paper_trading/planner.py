@@ -9,14 +9,18 @@ from typing import Any, Literal
 
 from scripts.paper_trading.models import (
     BracketOrderPlan,
+    CriticSummary,
     Decision,
+    ScreeningSummary,
     SkippedSignal,
     TimeInForce,
     TradeSignal,
+    WatchlistRunnerUp,
 )
 
 PRICE_PRECISION = Decimal("0.01")
 MIN_BRACKET_SPREAD = Decimal("0.01")
+RUNNER_UP_MIN_SCORE = 8
 DECISION_LOOKUP: dict[str, Decision] = {
     "trade": "trade",
     "watchlist": "watchlist",
@@ -53,6 +57,46 @@ def parse_forseti_payload(payload: Any) -> list[TradeSignal]:
         return [_parse_signal_item(item, generated_at=generated_at) for item in items]
 
     return [_parse_signal_item(payload, generated_at=None)]
+
+
+def extract_screening_summary(payload: Any) -> ScreeningSummary:
+    """Summarize a Forseti GET /screening response into totals, trade candidates, and runners-up."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+        raise SignalParseError("Screening payload must be a JSON object containing an 'items' list.")
+
+    generated_at = _optional_str(payload.get("generated_at"))
+    engine_version = _optional_str(payload.get("engine_version"))
+    signals = [_parse_signal_item(item, generated_at=generated_at) for item in payload["items"]]
+
+    trade_candidates = tuple(
+        signal.ticker for signal in signals if signal.status == "ok" and signal.decision == "trade"
+    )
+    runners_up = tuple(
+        WatchlistRunnerUp(
+            ticker=signal.ticker,
+            sector_tag=signal.sector_tag,
+            checklist_score=signal.checklist_score,
+            debug_reason=signal.debug_reason,
+        )
+        for signal in signals
+        if (
+            signal.status == "ok"
+            and signal.decision == "watchlist"
+            and signal.checklist_score is not None
+            and signal.checklist_score >= RUNNER_UP_MIN_SCORE
+        )
+    )
+    return ScreeningSummary(
+        generated_at=generated_at,
+        engine_version=engine_version,
+        total=len(signals),
+        trade_count=len(trade_candidates),
+        watchlist_count=sum(1 for signal in signals if signal.status == "ok" and signal.decision == "watchlist"),
+        no_trade_count=sum(1 for signal in signals if signal.status == "ok" and signal.decision == "no_trade"),
+        error_count=sum(1 for signal in signals if signal.status == "error"),
+        trade_candidates=trade_candidates,
+        watchlist_runners_up=runners_up,
+    )
 
 
 def build_order_plan(
@@ -197,6 +241,11 @@ def _parse_signal_item(raw: Any, *, generated_at: str | None) -> TradeSignal:
     ticker = _parse_ticker(raw.get("ticker"))
     status = _parse_status(raw.get("status"))
     decision = _parse_decision(raw.get("decision"), status=status)
+    raw_trace = raw.get("trace")
+    trace_payload: dict[str, Any] = raw_trace if isinstance(raw_trace, dict) else {}
+    raw_synthesizer = trace_payload.get("synthesizer_effect")
+    synthesizer_payload: dict[str, Any] = raw_synthesizer if isinstance(raw_synthesizer, dict) else {}
+    critic_raw = raw.get("critic_effect") or trace_payload.get("critic_effect")
     return TradeSignal(
         ticker=ticker,
         decision=decision,
@@ -212,6 +261,14 @@ def _parse_signal_item(raw: Any, *, generated_at: str | None) -> TradeSignal:
         generated_at=generated_at or _optional_str(raw.get("created_at")),
         warnings=_parse_warnings(raw.get("warnings")),
         error=_optional_str(raw.get("error")),
+        sector_tag=_optional_str(raw.get("sector_tag")),
+        checklist_score=_parse_optional_int(raw.get("checklist_score")),
+        debug_reason=_optional_str(raw.get("debug_reason")),
+        critic_effect=_parse_critic_summary(critic_raw),
+        fundamental_signal=_extract_overall_signal(raw.get("fundamental_agent_effect")),
+        technical_signal=_extract_overall_signal(raw.get("technical_agent_effect")),
+        synthesizer_fallback=_parse_optional_bool(synthesizer_payload.get("fallback_used")),
+        estimated_cost_usd=_parse_lenient_decimal(trace_payload.get("estimated_cost_usd")),
     )
 
 
@@ -294,6 +351,50 @@ def _optional_str(value: Any) -> str | None:
         return None
     text = str(value).strip()
     return text if text else None
+
+
+def _parse_optional_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    return None
+
+
+def _parse_optional_bool(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _parse_lenient_decimal(value: Any) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+def _extract_overall_signal(effect: Any) -> str | None:
+    if not isinstance(effect, dict):
+        return None
+    return _optional_str(effect.get("overall_signal"))
+
+
+def _parse_critic_summary(raw: Any) -> CriticSummary | None:
+    if not isinstance(raw, dict):
+        return None
+    penalty = _parse_lenient_decimal(raw.get("applied_confidence_penalty")) or Decimal("0")
+    raw_codes = raw.get("reason_codes")
+    reason_codes = tuple(str(code) for code in raw_codes) if isinstance(raw_codes, list) else ()
+    return CriticSummary(
+        status=_optional_str(raw.get("status")),
+        verdict=_optional_str(raw.get("verdict")),
+        applied_confidence_penalty=penalty,
+        decision_changed=bool(raw.get("decision_changed", False)),
+        proposed_decision=_optional_str(raw.get("proposed_decision")),
+        reason_codes=reason_codes,
+    )
 
 
 def _missing_trade_fields(signal: TradeSignal) -> list[str]:

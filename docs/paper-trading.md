@@ -101,3 +101,44 @@ Inspect Alpaca Paper account balance, open positions, and open orders:
 make paper-status
 make paper-status json=1
 ```
+
+## 5. Automated Two-Stage Screening & GitHub Actions Schedule
+
+To run the full two-stage loop (`GET /screening?verbose=true` ->
+`POST /analyze?include_trace=true` on deterministic `trade` candidates ->
+Critic-gated Alpaca Paper execution -> post-run account status) locally against
+`make cloud-proxy`:
+
+```bash
+# Dry-run preview (default)
+make paper-screen-trade url=http://host.docker.internal:8080
+
+# Auto-submit clean trades (skips trades where Critic applied a penalty/revision)
+make paper-screen-trade url=http://host.docker.internal:8080 execute=1
+
+# Override the Critic pause gate explicitly
+make paper-screen-trade url=http://host.docker.internal:8080 execute=1 allow_critic_penalty=1
+```
+
+### Scheduled GitHub Actions Job (`ops.yml` -> `paper_trade`)
+
+`.github/workflows/ops.yml` includes a `paper_trade` job that reuses the
+existing `forseti-verifier` WIF identity (`roles/run.invoker` on `forseti-api`,
+zero Terraform bootstrap changes required):
+
+- **Schedule:** `15 0 * * 2-6` UTC (`19:15 EST` / `20:15 EDT` Mon–Fri, right
+  after the `18:30 America/New_York` `forseti-daily-refresh` job) with
+  `--trading-days-only` so US market holidays are skipped at zero LLM cost.
+- **Critic gate:** On schedule, `--execute` submits bracket orders **only**
+  when the final `POST /analyze` verdict is `trade` and Critic applied zero
+  confidence penalty or revision; penalized trades are logged in the workflow
+  Job Summary (`critic_penalty_requires_review`) with their planned levels.
+- **Manual dispatch:** In **Actions -> Ops -> Run workflow**, set
+  `run_paper_trade=true` (dry-run by default; optionally set
+  `paper_trade_execute=true` and/or `allow_critic_penalty=true`).
+- **One-time GitHub setup:** Add two **Repository Secrets** (not Environment
+  secrets, because `forseti-verifier`'s WIF binding uses no environment) under
+  **Settings -> Secrets and variables -> Actions**:
+  - `ALPACA_PAPER_API_KEY`
+  - `ALPACA_PAPER_API_SECRET`
+

@@ -6,7 +6,7 @@ from typing import Any
 import httpx
 
 DEFAULT_FORSETI_BASE_URL = "http://127.0.0.1:8000"
-DEFAULT_FORSETI_TIMEOUT_SECONDS = 60.0
+DEFAULT_FORSETI_TIMEOUT_SECONDS = 300.0
 
 
 class ForsetiApiError(RuntimeError):
@@ -51,9 +51,17 @@ class ForsetiApiClient:
     def close(self) -> None:
         self._client.close()
 
-    def analyze_ticker(self, ticker: str, *, pipeline: str | None = None) -> dict[str, Any]:
+    def analyze_ticker(
+        self,
+        ticker: str,
+        *,
+        pipeline: str | None = None,
+        include_trace: bool = False,
+    ) -> dict[str, Any]:
         """Call POST /analyze for a single ticker and return the parsed JSON response."""
         params: dict[str, str] = {}
+        if include_trace:
+            params["include_trace"] = "true"
         if pipeline is not None:
             params["pipeline"] = pipeline
         payload = self._request_json("POST", "/analyze", json_body={"ticker": ticker}, params=params)
@@ -61,9 +69,10 @@ class ForsetiApiClient:
             raise ForsetiApiError(f"POST /analyze for {ticker} returned a non-object JSON payload.")
         return payload
 
-    def screen_universe(self) -> dict[str, Any]:
+    def screen_universe(self, *, verbose: bool = False) -> dict[str, Any]:
         """Call GET /screening and return the parsed JSON response."""
-        payload = self._request_json("GET", "/screening")
+        params = {"verbose": "true"} if verbose else None
+        payload = self._request_json("GET", "/screening", params=params)
         if not isinstance(payload, dict):
             raise ForsetiApiError("GET /screening returned a non-object JSON payload.")
         return payload
@@ -79,8 +88,9 @@ class ForsetiApiClient:
         try:
             response = self._client.request(method, path, json=json_body, params=params)
         except httpx.HTTPError as exc:
+            # Deliberately omit self._base_url so private Cloud Run URLs never leak into CI logs.
             raise ForsetiApiError(
-                f"Forseti API request {method} {path} against {self._base_url} failed: {exc.__class__.__name__}"
+                f"Forseti API request {method} {path} failed: {exc.__class__.__name__}"
             ) from exc
 
         if response.status_code < 200 or response.status_code >= 300:

@@ -51,6 +51,7 @@ def execute_signals(
     time_in_force: TimeInForce = "gtc",
     allow_duplicate: bool = False,
     duplicate_suffix: str | None = None,
+    require_clean_critic: bool = False,
 ) -> ExecutionReport:
     """Plan and optionally submit Alpaca Paper bracket orders for parsed Forseti signals."""
     if execute and broker is None:
@@ -76,6 +77,7 @@ def execute_signals(
             time_in_force=time_in_force,
             allow_duplicate=allow_duplicate,
             id_suffix=item_suffix,
+            require_clean_critic=require_clean_critic,
         )
         results.append(item_result)
 
@@ -197,6 +199,7 @@ def _process_signal(
     time_in_force: TimeInForce,
     allow_duplicate: bool,
     id_suffix: str | None,
+    require_clean_critic: bool = False,
 ) -> ExecutionItemResult:
     planned = build_order_plan(signal, time_in_force=time_in_force, id_suffix=id_suffix)
     if isinstance(planned, SkippedSignal):
@@ -207,6 +210,10 @@ def _process_signal(
             reason=planned.reason,
             detail=planned.detail,
         )
+
+    critic_skip = _check_critic_gate(signal, planned, require_clean_critic=require_clean_critic)
+    if critic_skip is not None:
+        return critic_skip
 
     duplicate_skip = _check_duplicate_symbol(
         planned.symbol,
@@ -249,6 +256,28 @@ def _process_signal(
         broker=broker,
         broker_context=broker_context,
         seen_trade_symbols=seen_trade_symbols,
+    )
+
+
+def _check_critic_gate(
+    signal: TradeSignal,
+    plan: BracketOrderPlan,
+    *,
+    require_clean_critic: bool,
+) -> ExecutionItemResult | None:
+    if not require_clean_critic or signal.critic_effect is None:
+        return None
+    if not signal.critic_effect.blocks_auto_execute:
+        return None
+    return ExecutionItemResult(
+        ticker=plan.symbol,
+        outcome="skipped",
+        reason="critic_penalty_requires_review",
+        detail=(
+            f"Paused auto-execution because Critic flagged this trade ({signal.critic_effect.describe()}); "
+            "pass --allow-critic-penalty to submit anyway."
+        ),
+        plan=plan,
     )
 
 

@@ -16,6 +16,11 @@ from scripts.paper_trading.alpaca_client import (
     UnsafeBrokerUrlError,
     validate_paper_base_url,
 )
+from scripts.paper_trading.automation import (
+    redact_public_text,
+    render_auto_markdown,
+    run_screen_and_trade,
+)
 from scripts.paper_trading.forseti_client import (
     DEFAULT_FORSETI_BASE_URL,
     ForsetiApiClient,
@@ -52,6 +57,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Query GET /screening and plan bracket orders for all 'trade' verdicts.",
     )
     source_group.add_argument(
+        "--screen-and-analyze",
+        action="store_true",
+        help=(
+            "Run the two-stage cloud loop: GET /screening?verbose=true, then POST /analyze?include_trace=true "
+            "on every deterministic trade candidate before Critic-gated Alpaca Paper execution."
+        ),
+    )
+    source_group.add_argument(
         "--input-file",
         help="Read a saved Forseti JSON response from a file path, or '-' to read from stdin.",
     )
@@ -81,6 +94,29 @@ def build_parser() -> argparse.ArgumentParser:
         "--skip-broker-check",
         action="store_true",
         help="In dry-run mode, skip querying Alpaca Paper for existing positions and open orders.",
+    )
+    parser.add_argument(
+        "--allow-critic-penalty",
+        action="store_true",
+        help=(
+            "In --screen-and-analyze mode, allow submitting trade verdicts even when Critic applied a "
+            "confidence penalty or requested revision (default: pause/skip penalized trades)."
+        ),
+    )
+    parser.add_argument(
+        "--trading-days-only",
+        action="store_true",
+        help="In --screen-and-analyze mode, exit 0 without API calls when today (America/New_York) is not an XNYS session.",
+    )
+    parser.add_argument(
+        "--markdown",
+        action="store_true",
+        help="Render a redacted Markdown summary (supported by --screen-and-analyze).",
+    )
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="Optional file path to write rendered output to (in addition to stdout unless empty).",
     )
     parser.add_argument(
         "--forseti-url",
@@ -120,7 +156,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ValueError,
         OSError,
     ) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(f"Error: {redact_public_text(str(exc))}", file=sys.stderr)
         return 1
 
 
@@ -130,6 +166,8 @@ def run_cli(args: argparse.Namespace) -> int:
     )
     if args.status:
         return _run_status(alpaca_url=alpaca_url, output_json=bool(args.output_json))
+    if args.screen_and_analyze:
+        return _run_screen_and_analyze(args, alpaca_url=alpaca_url)
 
     signals = _load_signals(args)
     broker = _build_optional_broker(
@@ -151,12 +189,48 @@ def run_cli(args: argparse.Namespace) -> int:
         if broker is not None:
             broker.close()
 
-    if args.output_json:
-        print(json.dumps(report.to_dict(), indent=2))
-    else:
-        print(render_execution_report(report), end="")
-
+    rendered = json.dumps(report.to_dict(), indent=2) + "\n" if args.output_json else render_execution_report(report)
+    _emit_output(rendered, output_path=args.output)
     return 1 if report.has_failures else 0
+
+
+def _run_screen_and_analyze(args: argparse.Namespace, *, alpaca_url: str) -> int:
+    forseti_url = args.forseti_url or os.getenv("FORSETI_API_BASE_URL") or DEFAULT_FORSETI_BASE_URL
+    bearer_token = os.getenv("FORSETI_API_BEARER_TOKEN") or os.getenv("FORSETI_API_ID_TOKEN")
+    broker = _build_optional_broker(
+        alpaca_url=alpaca_url,
+        execute=bool(args.execute),
+        skip_broker_check=bool(args.skip_broker_check),
+    )
+    time_in_force = TIME_IN_FORCE_LOOKUP[args.time_in_force]
+    try:
+        with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as forseti:
+            report = run_screen_and_trade(
+                forseti=forseti,
+                broker=broker,
+                execute=bool(args.execute),
+                time_in_force=time_in_force,
+                pipeline=args.pipeline,
+                allow_duplicate=bool(args.allow_duplicate),
+                require_clean_critic=not bool(args.allow_critic_penalty),
+                trading_days_only=bool(args.trading_days_only),
+            )
+    finally:
+        if broker is not None:
+            broker.close()
+
+    if args.output_json:
+        rendered = redact_public_text(json.dumps(report.to_dict(), indent=2)) + "\n"
+    else:
+        rendered = render_auto_markdown(report)
+    _emit_output(rendered, output_path=args.output)
+    return 1 if report.has_failures else 0
+
+
+def _emit_output(rendered: str, *, output_path: str | None) -> None:
+    if output_path:
+        Path(output_path).write_text(rendered, encoding="utf-8")
+    print(rendered, end="")
 
 
 def _run_status(*, alpaca_url: str, output_json: bool) -> int:
@@ -185,7 +259,7 @@ def _load_signals(args: argparse.Namespace) -> list[TradeSignal]:
         return parse_forseti_payload(payload)
 
     forseti_url = args.forseti_url or os.getenv("FORSETI_API_BASE_URL") or DEFAULT_FORSETI_BASE_URL
-    bearer_token = os.getenv("FORSETI_API_BEARER_TOKEN")
+    bearer_token = os.getenv("FORSETI_API_BEARER_TOKEN") or os.getenv("FORSETI_API_ID_TOKEN")
 
     with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as client:
         if args.screening:

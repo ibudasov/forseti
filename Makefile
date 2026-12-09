@@ -5,7 +5,7 @@ DOCKER_COMPOSE ?= $(shell if docker compose version >/dev/null 2>&1; then echo "
 POSTGRES_TEST_DB ?= forseti_test
 TEST_DATABASE_URL ?= postgresql+psycopg2://$${POSTGRES_USER:-user}:$${POSTGRES_PASSWORD:-password}@postgresql:5432/$(POSTGRES_TEST_DB)
 
-.PHONY: lock check-compose reports-dir preflight-dir help migrate housekeeping migration db-shell test-runtime test test-live-preflight replay ingest ingest-earnings ingest-rag rag-coverage analyze cloud-proxy cloud-analyze paper-trade paper-status fundamental-context technical-context critique-context assess-fundamentals assess-technicals review-draft synthesize-draft eval-synthesizer eval-synthesizer-live eval-fundamental-agent eval-fundamental-agent-live fundamental-shadow-report eval-critic eval-critic-live critic-shadow-report critic-shadow-batch eval-technical-agent eval-technical-agent-live technical-shadow-report technical-backtest technical-shadow-batch trust-e2e trust-consistency live-preflight gcloud-login cloud-logout up down adk-web eval-conversational-agent lint typecheck check scorecard scorecard-baseline live-scorecard cloudsql-proxy cloud-db-shell
+.PHONY: lock check-compose reports-dir preflight-dir help migrate housekeeping migration db-shell test-runtime test test-live-preflight replay ingest ingest-earnings ingest-rag rag-coverage analyze cloud-proxy cloud-analyze paper-trade paper-screen-trade paper-status fundamental-context technical-context critique-context assess-fundamentals assess-technicals review-draft synthesize-draft eval-synthesizer eval-synthesizer-live eval-fundamental-agent eval-fundamental-agent-live fundamental-shadow-report eval-critic eval-critic-live critic-shadow-report critic-shadow-batch eval-technical-agent eval-technical-agent-live technical-shadow-report technical-backtest technical-shadow-batch trust-e2e trust-consistency live-preflight gcloud-login cloud-logout up down adk-web eval-conversational-agent lint typecheck check scorecard scorecard-baseline live-scorecard cloudsql-proxy cloud-db-shell
 
 check-compose:
 	@if [ -z "$(DOCKER_COMPOSE)" ]; then \
@@ -29,6 +29,7 @@ help:
 	@echo "  make cloud-proxy      # Proxy the private Cloud Run API to localhost:8080"
 	@echo "  make cloud-analyze    # Analyze one ticker through the Cloud Run proxy (use ticker=NVDA)"
 	@echo "  make paper-trade      # Plan/place Alpaca Paper bracket orders from Forseti (ticker=NVDA | screening=1 | file=path.json [execute=1])"
+	@echo "  make paper-screen-trade # Run two-stage screening -> /analyze -> Critic-gated Alpaca Paper loop ([url=...] [execute=1] [allow_critic_penalty=1])"
 	@echo "  make paper-status     # Show Alpaca Paper account balance, open positions, and open orders"
 	@echo "  make fundamental-context # Build one immutable fundamental-agent context (use ticker=NVDA [as_of=2026-09-08])"
 	@echo "  make technical-context # Build one immutable technical-agent context (use ticker=NVDA [as_of=2026-09-08])"
@@ -220,6 +221,25 @@ paper-trade: check-compose
 			$(if $(allow_duplicate),--allow-duplicate,) \
 			$(if $(skip_broker_check),--skip-broker-check,) \
 			$(if $(json),--json,))
+
+paper-screen-trade: check-compose
+	$(DOCKER_COMPOSE) run --rm --no-deps --env-from-file .env \
+		$(if $(ALPACA_PAPER_API_KEY),-e ALPACA_PAPER_API_KEY,) \
+		$(if $(ALPACA_PAPER_API_SECRET),-e ALPACA_PAPER_API_SECRET,) \
+		$(if $(ALPACA_PAPER_BASE_URL),-e ALPACA_PAPER_BASE_URL,) \
+		$(if $(FORSETI_API_BEARER_TOKEN),-e FORSETI_API_BEARER_TOKEN,) \
+		$(if $(FORSETI_API_ID_TOKEN),-e FORSETI_API_ID_TOKEN,) \
+		-v "$$PWD/scripts:/app/scripts:ro" \
+		app python -m scripts.paper_trading --screen-and-analyze --markdown \
+		$(if $(url),--forseti-url "$(url)",) \
+		$(if $(pipeline),--pipeline "$(pipeline)",) \
+		$(if $(execute),--execute,) \
+		$(if $(tif),--time-in-force "$(tif)",) \
+		$(if $(allow_duplicate),--allow-duplicate,) \
+		$(if $(allow_critic_penalty),--allow-critic-penalty,) \
+		$(if $(trading_days_only),--trading-days-only,) \
+		$(if $(skip_broker_check),--skip-broker-check,) \
+		$(if $(json),--json,)
 
 paper-status: check-compose
 	$(DOCKER_COMPOSE) run --rm --no-deps --env-from-file .env \
