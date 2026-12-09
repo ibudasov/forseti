@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import io
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+import yaml
 
 from scripts.paper_trading import (
     ALPACA_PAPER_BASE_URL,
@@ -17,6 +18,7 @@ from scripts.paper_trading import (
     AlpacaCredentials,
     AlpacaPaperClient,
     BracketOrderPlan,
+    CriticSummary,
     ForsetiApiClient,
     ForsetiApiError,
     PaperAccount,
@@ -27,7 +29,11 @@ from scripts.paper_trading import (
     SubmittedOrder,
     UnsafeBrokerUrlError,
     build_order_plan,
+    extract_screening_summary,
     parse_forseti_payload,
+    redact_public_text,
+    render_auto_markdown,
+    run_screen_and_trade,
     validate_paper_base_url,
 )
 from scripts.paper_trading import __main__ as cli_main
@@ -669,3 +675,458 @@ def test_cli_rejects_live_alpaca_url_and_missing_execute_credentials(
     creds_exit = cli_main.main(["--input-file", str(response_file), "--execute"])
     assert creds_exit == 1
     assert "ALPACA_PAPER_API_KEY" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Two-stage automated workflow, Critic gate, XNYS gate, redaction & ops.yml
+# ---------------------------------------------------------------------------
+
+
+class FakeForsetiReader:
+    """In-memory ForsetiReader stub for deterministic two-stage workflow tests."""
+
+    def __init__(
+        self,
+        *,
+        screening_payload: dict[str, Any],
+        analyze_by_ticker: dict[str, dict[str, Any] | Exception] | None = None,
+    ) -> None:
+        self.screening_payload = screening_payload
+        self.analyze_by_ticker = analyze_by_ticker or {}
+        self.screen_calls: list[bool] = []
+        self.analyze_calls: list[tuple[str, str | None, bool]] = []
+
+    def screen_universe(self, *, verbose: bool = False) -> dict[str, Any]:
+        self.screen_calls.append(verbose)
+        return self.screening_payload
+
+    def analyze_ticker(
+        self,
+        ticker: str,
+        *,
+        pipeline: str | None = None,
+        include_trace: bool = False,
+    ) -> dict[str, Any]:
+        self.analyze_calls.append((ticker, pipeline, include_trace))
+        outcome = self.analyze_by_ticker[ticker]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def _screening_payload_multi() -> dict[str, Any]:
+    return {
+        "generated_at": "2026-12-09T00:15:00Z",
+        "engine_version": "v1.rules.0",
+        "items": [
+            {
+                "ticker": "CLEAN",
+                "sector_tag": "ai",
+                "status": "ok",
+                "decision": "trade",
+                "checklist_score": 10,
+                "entry_range": [100.0, 102.0],
+                "stop_loss": 92.0,
+                "take_profit": [128.0, 120.0],
+                "risk_reward": 2.6,
+                "position_size_eur": 510.0,
+                "confidence": 0.91,
+                "warnings": [],
+            },
+            {
+                "ticker": "PENAL",
+                "sector_tag": "ai",
+                "status": "ok",
+                "decision": "trade",
+                "checklist_score": 9,
+                "entry_range": [200.0, 204.0],
+                "stop_loss": 185.0,
+                "take_profit": [250.0, 240.0],
+                "risk_reward": 2.4,
+                "position_size_eur": 612.0,
+                "confidence": 0.82,
+                "warnings": [],
+            },
+            {
+                "ticker": "DOWN",
+                "sector_tag": "robotics",
+                "status": "ok",
+                "decision": "trade",
+                "checklist_score": 8,
+                "entry_range": [50.0, 51.0],
+                "stop_loss": 45.0,
+                "take_profit": [65.0, 62.0],
+                "risk_reward": 2.2,
+                "position_size_eur": 255.0,
+                "confidence": 0.73,
+                "warnings": [],
+            },
+            {
+                "ticker": "PLTR",
+                "sector_tag": "ai",
+                "status": "ok",
+                "decision": "watchlist",
+                "checklist_score": 9,
+                "debug_reason": "risk_math/risk_reward_below_min: risk_reward: 0.98 < 1.50 min",
+                "confidence": 0.82,
+                "warnings": [],
+            },
+            {
+                "ticker": "IBM",
+                "sector_tag": "quantum",
+                "status": "ok",
+                "decision": "watchlist",
+                "checklist_score": 6,
+                "debug_reason": "checklist/score_below_trade: score 6/11",
+                "confidence": 0.55,
+                "warnings": [],
+            },
+            {
+                "ticker": "LMT",
+                "sector_tag": "defence",
+                "status": "ok",
+                "decision": "no_trade",
+                "checklist_score": 4,
+                "confidence": 0.36,
+                "warnings": [],
+            },
+        ],
+    }
+
+
+def test_critic_summary_blocks_on_penalty_revision_or_downgrade_proposal():
+    clean = CriticSummary(status="completed", verdict="accept", applied_confidence_penalty=Decimal("0"))
+    assert not clean.blocks_auto_execute
+    assert clean.describe() == "verdict=accept"
+
+    penalized = CriticSummary(
+        status="completed",
+        verdict="revise",
+        applied_confidence_penalty=Decimal("0.20"),
+        proposed_decision="watchlist",
+    )
+    assert penalized.blocks_auto_execute
+    assert "penalty=-0.2" in penalized.describe()
+    assert "proposed=watchlist" in penalized.describe()
+
+
+def test_extract_screening_summary_captures_trade_candidates_and_high_score_runners_up():
+    summary = extract_screening_summary(_screening_payload_multi())
+    assert summary.total == 6
+    assert summary.trade_count == 3
+    assert summary.watchlist_count == 2
+    assert summary.no_trade_count == 1
+    assert summary.error_count == 0
+    assert summary.trade_candidates == ("CLEAN", "PENAL", "DOWN")
+    assert [item.ticker for item in summary.watchlist_runners_up] == ["PLTR"]
+
+
+def test_run_screen_and_trade_skips_non_trading_day_using_ny_date():
+    seen_dates: list[date] = []
+
+    def checker(target: date) -> bool:
+        seen_dates.append(target)
+        return False
+
+    forseti = FakeForsetiReader(screening_payload=_screening_payload_multi())
+    broker = FakeBroker()
+    # 00:15 UTC on Wednesday 2026-12-09 is Tuesday 2026-12-08 19:15 EST in America/New_York.
+    report = run_screen_and_trade(
+        forseti=forseti,
+        broker=broker,
+        execute=True,
+        trading_days_only=True,
+        now_utc=datetime(2026, 12, 9, 0, 15, tzinfo=timezone.utc),
+        trading_day_checker=checker,
+    )
+    assert seen_dates == [date(2026, 12, 8)]
+    assert report.trading_day_skipped is True
+    assert report.skip_reason == "market_closed_xnys"
+    assert forseti.screen_calls == []
+    assert forseti.analyze_calls == []
+    assert broker.submitted_plans == []
+    md = render_auto_markdown(report)
+    assert "market_closed_xnys" in md
+    assert "2026-12-08" in md
+
+
+def test_run_screen_and_trade_zero_candidates_skips_analyze_and_reports_account():
+    screening = {
+        "generated_at": "2026-12-09T00:15:00Z",
+        "engine_version": "v1.rules.0",
+        "items": [{"ticker": "LMT", "status": "ok", "decision": "no_trade", "warnings": []}],
+    }
+    forseti = FakeForsetiReader(screening_payload=screening)
+    broker = FakeBroker()
+    report = run_screen_and_trade(forseti=forseti, broker=broker, execute=True)
+    assert forseti.screen_calls == [True]
+    assert forseti.analyze_calls == []
+    assert report.execution_report is None
+    assert report.account_after is not None
+    assert "PA3PAPER001" not in render_auto_markdown(report)
+
+
+def test_run_screen_and_trade_enforces_critic_gate_and_redacts_markdown():
+    clean_resp = _sample_trade_response(
+        ticker="CLEAN",
+        entry_range=[100.0, 102.0],
+        stop_loss=92.0,
+        take_profit=[128.0, 120.0],
+        position_size_eur=510.0,
+        trace_id="trace-clean-001",
+    )
+    clean_resp["fundamental_agent_effect"] = {"overall_signal": "positive"}
+    clean_resp["technical_agent_effect"] = {"overall_signal": "positive"}
+    clean_resp["critic_effect"] = {
+        "status": "completed",
+        "verdict": "accept",
+        "applied_confidence_penalty": 0,
+        "decision_changed": False,
+        "proposed_decision": "trade",
+    }
+
+    penalized_resp = _sample_trade_response(
+        ticker="PENAL",
+        entry_range=[200.0, 204.0],
+        stop_loss=185.0,
+        take_profit=[250.0, 240.0],
+        position_size_eur=612.0,
+        trace_id="trace-penal-001",
+    )
+    penalized_resp["critic_effect"] = {
+        "status": "completed",
+        "verdict": "revise",
+        "applied_confidence_penalty": 0.2,
+        "decision_changed": False,
+        "proposed_decision": "watchlist",
+    }
+
+    downgraded_resp = {
+        "ticker": "DOWN",
+        "decision": "watchlist",
+        "entry_range": None,
+        "stop_loss": None,
+        "take_profit": None,
+        "risk_reward": None,
+        "position_size_eur": None,
+        "confidence": 0.49,
+        "warnings": [],
+        "trace_id": "trace-down-001",
+    }
+
+    forseti = FakeForsetiReader(
+        screening_payload=_screening_payload_multi(),
+        analyze_by_ticker={"CLEAN": clean_resp, "PENAL": penalized_resp, "DOWN": downgraded_resp},
+    )
+    broker = FakeBroker()
+    report = run_screen_and_trade(
+        forseti=forseti,
+        broker=broker,
+        execute=True,
+        require_clean_critic=True,
+    )
+    assert forseti.analyze_calls == [
+        ("CLEAN", None, True),
+        ("PENAL", None, True),
+        ("DOWN", None, True),
+    ]
+    assert [plan.symbol for plan in broker.submitted_plans] == ["CLEAN"]
+    assert report.execution_report is not None
+    by_ticker = {item.ticker: item for item in report.execution_report.results}
+    assert by_ticker["CLEAN"].outcome == "submitted"
+    assert by_ticker["PENAL"].outcome == "skipped"
+    assert by_ticker["PENAL"].reason == "critic_penalty_requires_review"
+    assert by_ticker["PENAL"].plan is not None
+    assert by_ticker["DOWN"].outcome == "skipped"
+    assert by_ticker["DOWN"].reason == "decision_watchlist"
+
+    md = render_auto_markdown(report)
+    assert "critic_penalty_requires_review" in md
+    assert "PLTR" in md
+    assert "PA3PAPER001" not in md
+
+    # Overriding require_clean_critic=False submits PENAL as well.
+    broker_permissive = FakeBroker()
+    report_permissive = run_screen_and_trade(
+        forseti=forseti,
+        broker=broker_permissive,
+        execute=True,
+        require_clean_critic=False,
+    )
+    assert [plan.symbol for plan in broker_permissive.submitted_plans] == ["CLEAN", "PENAL"]
+    assert not report_permissive.has_failures
+
+
+def test_run_screen_and_trade_isolates_per_ticker_analyze_errors():
+    forseti = FakeForsetiReader(
+        screening_payload=_screening_payload_multi(),
+        analyze_by_ticker={
+            "CLEAN": _sample_trade_response(
+                ticker="CLEAN",
+                entry_range=[100.0, 102.0],
+                stop_loss=92.0,
+                take_profit=[128.0, 120.0],
+                position_size_eur=510.0,
+            ),
+            "PENAL": ForsetiApiError("upstream error at https://forseti-api-secret.a.run.app for owner@example.com"),
+            "DOWN": {"ticker": "DOWN", "decision": "no_trade", "warnings": []},
+        },
+    )
+    broker = FakeBroker()
+    report = run_screen_and_trade(forseti=forseti, broker=broker, execute=False)
+    assert report.has_failures is True
+    assert report.execution_report is not None
+    by_ticker = {item.ticker: item for item in report.execution_report.results}
+    assert by_ticker["CLEAN"].outcome == "dry_run"
+    assert by_ticker["PENAL"].outcome == "rejected"
+    assert by_ticker["PENAL"].reason == "screening_error"
+    md = render_auto_markdown(report)
+    assert "forseti-api-secret.a.run.app" not in md
+    assert "owner@example.com" not in md
+
+
+def test_forseti_client_omits_private_base_url_on_transport_error():
+    def fail_transport(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("timed out")
+
+    with ForsetiApiClient(
+        "https://forseti-api-private-xyz.a.run.app",
+        transport=httpx.MockTransport(fail_transport),
+    ) as client:
+        with pytest.raises(ForsetiApiError) as exc_info:
+            client.screen_universe(verbose=True)
+    assert "forseti-api-private-xyz.a.run.app" not in str(exc_info.value)
+
+
+def test_redact_public_text_scrubs_urls_emails_jwts_and_project_numbers():
+    raw = (
+        "Failed https://forseti-api-7kv.a.run.app for user@example.com "
+        "token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig projects/123456789012"
+    )
+    scrubbed = redact_public_text(raw)
+    for secret in ("a.run.app", "user@example.com", "eyJhbGciOi", "123456789012"):
+        assert secret not in scrubbed
+
+
+def test_cli_screen_and_analyze_supports_id_token_and_markdown_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    monkeypatch.setenv("FORSETI_API_BASE_URL", "https://forseti-api-private.a.run.app")
+    monkeypatch.delenv("FORSETI_API_BEARER_TOKEN", raising=False)
+    monkeypatch.setenv("FORSETI_API_ID_TOKEN", "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJ0ZXN0In0.sig")
+    monkeypatch.setenv("ALPACA_PAPER_API_KEY", "PK-TEST-KEY")
+    monkeypatch.setenv("ALPACA_PAPER_API_SECRET", "TEST-SECRET")
+    monkeypatch.setenv("ALPACA_PAPER_BASE_URL", ALPACA_PAPER_BASE_URL)
+
+    seen_auth: list[str] = []
+
+    def forseti_handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("authorization", ""))
+        if request.method == "GET" and request.url.path == "/screening":
+            assert request.url.params.get("verbose") == "true"
+            return httpx.Response(200, json={
+                "generated_at": "2026-12-09T00:15:00Z",
+                "engine_version": "v1.rules.0",
+                "items": [{
+                    "ticker": "NVDA",
+                    "sector_tag": "ai",
+                    "status": "ok",
+                    "decision": "trade",
+                    "checklist_score": 9,
+                    "entry_range": [120.0, 124.0],
+                    "stop_loss": 112.0,
+                    "take_profit": [145.0, 152.0],
+                    "risk_reward": 2.08,
+                    "position_size_eur": 868.0,
+                    "confidence": 0.82,
+                    "warnings": [],
+                }],
+            })
+        if request.method == "POST" and request.url.path == "/analyze":
+            assert request.url.params.get("include_trace") == "true"
+            return httpx.Response(200, json=_sample_trade_response(ticker="NVDA"))
+        return httpx.Response(404)
+
+    def alpaca_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v2/account":
+            return httpx.Response(200, json={
+                "account_number": "PA3SECRET99",
+                "status": "ACTIVE",
+                "currency": "USD",
+                "buying_power": "50000.00",
+                "cash": "50000.00",
+                "equity": "50000.00",
+                "portfolio_value": "50000.00",
+                "trading_blocked": False,
+                "account_blocked": False,
+            })
+        if request.url.path == "/v2/positions":
+            return httpx.Response(200, json=[])
+        if request.method == "GET" and request.url.path == "/v2/orders":
+            return httpx.Response(200, json=[])
+        return httpx.Response(404)
+
+    original_forseti = cli_main.ForsetiApiClient
+    original_alpaca = cli_main.AlpacaPaperClient
+    monkeypatch.setattr(
+        cli_main,
+        "ForsetiApiClient",
+        lambda base_url, **kwargs: original_forseti(base_url, transport=httpx.MockTransport(forseti_handler), **kwargs),
+    )
+    monkeypatch.setattr(
+        cli_main,
+        "AlpacaPaperClient",
+        lambda creds, **kwargs: original_alpaca(creds, transport=httpx.MockTransport(alpaca_handler), **kwargs),
+    )
+
+    out_file = tmp_path / "summary.md"
+    exit_code = cli_main.main(["--screen-and-analyze", "--markdown", "--output", str(out_file)])
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert len(seen_auth) == 2
+    assert all(header == "Bearer eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJ0ZXN0In0.sig" for header in seen_auth)
+    report_text = out_file.read_text(encoding="utf-8")
+    assert report_text == captured.out
+    assert "Forseti Automated Paper Trading Summary" in report_text
+    for leaked in ("forseti-api-private.a.run.app", "eyJhbGciOi", "PK-TEST-KEY", "TEST-SECRET", "PA3SECRET99"):
+        assert leaked not in report_text
+        assert leaked not in captured.err
+
+
+def test_ops_workflow_schedules_and_gates_paper_trade_job():
+    ops_path = Path(__file__).resolve().parents[1] / ".github/workflows/ops.yml"
+    workflow = yaml.safe_load(ops_path.read_text(encoding="utf-8"))
+    on_block = workflow.get("on") or workflow.get(True)
+    crons = [entry["cron"] for entry in on_block["schedule"]]
+    assert "37 5 * * *" in crons
+    assert "15 0 * * 2-6" in crons
+
+    scorecard_if = workflow["jobs"]["scorecard"]["if"]
+    assert "github.event.schedule == '37 5 * * *'" in scorecard_if
+    assert "!inputs.run_paper_trade" in scorecard_if
+
+    job = workflow["jobs"]["paper_trade"]
+    assert "environment" not in job
+    assert "github.event.schedule == '15 0 * * 2-6'" in job["if"]
+    assert "inputs.run_paper_trade" in job["if"]
+
+    steps = job["steps"]
+    url_step = next(step for step in steps if step.get("id") == "service_url")
+    assert "::add-mask::$url" in url_step["run"]
+    token_step = next(step for step in steps if step.get("id") == "verifier_id_token")
+    assert token_step["with"]["service_account"] == "${{ vars.GCP_VERIFIER_SA }}"
+    assert token_step["with"]["token_format"] == "id_token"
+    assert token_step["with"]["create_credentials_file"] is False
+
+    run_step = next(step for step in steps if step.get("name") == "Run cloud screening and paper trading")
+    assert run_step["env"]["ALPACA_PAPER_BASE_URL"] == ALPACA_PAPER_BASE_URL
+    assert "--screen-and-analyze" in run_step["run"]
+    assert "--trading-days-only" in run_step["run"]
+    assert "--execute" in run_step["run"]
+    assert "--allow-critic-penalty" in run_step["run"]
+
+    assert steps[-1]["name"] == "Remove runner-local captures"
+    assert steps[-1]["if"] == "always()"
+    assert steps[-1]["run"].strip() == "rm -f paper-trade-report.md"

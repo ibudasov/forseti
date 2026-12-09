@@ -3,6 +3,7 @@ name: Ops
 on:
   schedule:
     - cron: '37 5 * * *'
+    - cron: '15 0 * * 2-6'
   workflow_run:
     workflows: [Deploy]
     types: [completed]
@@ -20,6 +21,18 @@ on:
         description: Type yes, 1, or true to confirm live Gemini/Vertex API cost
         type: string
         default: ''
+      run_paper_trade:
+        description: Run automated cloud screening, agentic analysis, and Alpaca Paper Trading
+        type: boolean
+        default: false
+      paper_trade_execute:
+        description: Submit Alpaca Paper bracket orders (false = dry-run preview)
+        type: boolean
+        default: false
+      allow_critic_penalty:
+        description: Allow submitting trades even when Critic applied a confidence penalty or revision
+        type: boolean
+        default: false
   issue_comment:
     types: [created]
 
@@ -38,7 +51,8 @@ jobs:
     name: Cloud scorecard
     # Comment commands are owner-only and exact. The comment body is only compared here, never passed to a shell.
     if: >-
-      (github.event_name != 'workflow_dispatch' || !inputs.eval_conversational_agent) &&
+      (github.event_name != 'schedule' || github.event.schedule == '37 5 * * *') &&
+      (github.event_name != 'workflow_dispatch' || (!inputs.eval_conversational_agent && !inputs.run_paper_trade)) &&
       (github.event_name != 'issue_comment' ||
       (github.event.issue.number == 121 &&
       github.event.comment.author_association == 'OWNER' &&
@@ -245,3 +259,77 @@ jobs:
           reaction=confused
           if [ "$JOB_STATUS" = success ]; then reaction=rocket; fi
           gh api "repos/$GH_REPO/issues/comments/$COMMENT_ID/reactions" -f content="$reaction" > /dev/null
+
+  paper_trade:
+    name: Paper trade screening
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '15 0 * * 2-6') ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_paper_trade)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      GCP_REGION: ${{ vars.GCP_REGION }}
+      CLOUDSDK_CORE_DISABLE_PROMPTS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_VERIFIER_SA }}
+      - name: Resolve the private API URL
+        id: service_url
+        run: |
+          set -euo pipefail
+          url="$(gcloud run services describe forseti-api --region "$GCP_REGION" --project "$GCP_PROJECT_ID" --format='value(status.url)' --quiet)"
+          echo "::add-mask::$url"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - name: Mint the verifier identity token
+        id: verifier_id_token
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_VERIFIER_SA }}
+          token_format: id_token
+          id_token_audience: ${{ steps.service_url.outputs.url }}
+          id_token_include_email: true
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Install paper trading dependencies
+        run: python3 -m pip install --quiet httpx exchange-calendars pandas
+      - name: Run cloud screening and paper trading
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PAPER_TRADE_EXECUTE: ${{ inputs.paper_trade_execute }}
+          ALLOW_CRITIC_PENALTY: ${{ inputs.allow_critic_penalty }}
+          FORSETI_API_BASE_URL: ${{ steps.service_url.outputs.url }}
+          FORSETI_API_ID_TOKEN: ${{ steps.verifier_id_token.outputs.id_token }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_API_SECRET: ${{ secrets.ALPACA_PAPER_API_SECRET }}
+          ALPACA_PAPER_BASE_URL: https://paper-api.alpaca.markets
+        run: |
+          set -euo pipefail
+          args=(--screen-and-analyze --markdown --output paper-trade-report.md)
+          if [ "$EVENT_NAME" = schedule ]; then
+            args+=(--trading-days-only --execute)
+          elif [ "$PAPER_TRADE_EXECUTE" = true ]; then
+            args+=(--execute)
+          fi
+          if [ "$ALLOW_CRITIC_PENALTY" = true ]; then
+            args+=(--allow-critic-penalty)
+          fi
+          python3 -m scripts.paper_trading "${args[@]}"
+      - name: Publish paper trading summary
+        if: always()
+        run: |
+          if [ -f paper-trade-report.md ]; then
+            cat paper-trade-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Remove runner-local captures
+        if: always()
+        run: rm -f paper-trade-report.md
