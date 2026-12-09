@@ -809,6 +809,15 @@ def test_critic_summary_blocks_on_penalty_revision_or_downgrade_proposal():
     assert "penalty=-0.2" in penalized.describe()
     assert "proposed=watchlist" in penalized.describe()
 
+    noisy_float_penalty = CriticSummary(
+        status="completed",
+        verdict="revise",
+        applied_confidence_penalty=Decimal(str(0.15000000000000002)),
+        proposed_decision="watchlist",
+    )
+    assert "penalty=-0.15" in noisy_float_penalty.describe()
+    assert "0.150000000" not in noisy_float_penalty.describe()
+
 
 def test_extract_screening_summary_captures_trade_candidates_and_high_score_runners_up():
     summary = extract_screening_summary(_screening_payload_multi())
@@ -893,10 +902,11 @@ def test_run_screen_and_trade_enforces_critic_gate_and_redacts_markdown():
         position_size_eur=612.0,
         trace_id="trace-penal-001",
     )
+    penalized_resp["confidence"] = 0.3400000000000001
     penalized_resp["critic_effect"] = {
         "status": "completed",
         "verdict": "revise",
-        "applied_confidence_penalty": 0.2,
+        "applied_confidence_penalty": 0.15000000000000002,
         "decision_changed": False,
         "proposed_decision": "watchlist",
     }
@@ -944,6 +954,9 @@ def test_run_screen_and_trade_enforces_critic_gate_and_redacts_markdown():
     assert "critic_penalty_requires_review" in md
     assert "PLTR" in md
     assert "PA3PAPER001" not in md
+    assert "`0.34`" in md
+    assert "penalty=-0.15" in md
+    assert "[id]" not in md
 
     # Overriding require_clean_critic=False submits PENAL as well.
     broker_permissive = FakeBroker()
@@ -1001,11 +1014,15 @@ def test_forseti_client_omits_private_base_url_on_transport_error():
 def test_redact_public_text_scrubs_urls_emails_jwts_and_project_numbers():
     raw = (
         "Failed https://forseti-api-7kv.a.run.app for user@example.com "
-        "token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig projects/123456789012"
+        "token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig projects/123456789012 "
+        "id=987654321012 conf=0.3400000000000001 penalty=-0.15000000000000002"
     )
     scrubbed = redact_public_text(raw)
-    for secret in ("a.run.app", "user@example.com", "eyJhbGciOi", "123456789012"):
+    for secret in ("a.run.app", "user@example.com", "eyJhbGciOi", "123456789012", "987654321012"):
         assert secret not in scrubbed
+    assert "conf=0.3400000000000001" in scrubbed
+    assert "penalty=-0.15000000000000002" in scrubbed
+    assert "0.[id]" not in scrubbed
 
 
 def test_cli_screen_and_analyze_supports_id_token_and_markdown_output(

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from functools import lru_cache
 from typing import Any, Callable, Literal, Protocol, Sequence
 from zoneinfo import ZoneInfo
@@ -16,6 +17,7 @@ from scripts.paper_trading.models import (
     ScreeningSummary,
     TimeInForce,
     TradeSignal,
+    format_decimal,
 )
 from scripts.paper_trading.planner import (
     SignalParseError,
@@ -30,7 +32,7 @@ _URL_RE = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://\S+")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?")
 _PROJECT_NUMBER_RE = re.compile(r"(projects/)\d+")
-_LONG_NUMBER_RE = re.compile(r"\b\d{9,}\b")
+_LONG_NUMBER_RE = re.compile(r"(?<!\.)\b\d{9,}\b")
 
 
 class ForsetiReader(Protocol):
@@ -248,11 +250,15 @@ def _render_analysis_markdown(signals: Sequence[TradeSignal]) -> list[str]:
 
 
 def _fmt_opt(value: Any) -> str:
-    return str(value) if value is not None else "null"
+    if value is None:
+        return "null"
+    if isinstance(value, Decimal):
+        return format_decimal(value)
+    return str(value)
 
 
 def _fmt_pair(pair: tuple[Any, Any] | None) -> str:
-    return f"[{pair[0]}, {pair[1]}]" if pair is not None else "null"
+    return f"[{_fmt_opt(pair[0])}, {_fmt_opt(pair[1])}]" if pair is not None else "null"
 
 
 def _format_analysis_row(signal: TradeSignal) -> str:
