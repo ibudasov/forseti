@@ -3,12 +3,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Literal
 
 TimeInForce = Literal["gtc", "day"]
 Decision = Literal["trade", "watchlist", "no_trade"]
 ExecutionOutcome = Literal["dry_run", "submitted", "skipped", "rejected", "failed"]
+
+
+def format_decimal(value: Decimal, *, max_decimals: int = 4) -> str:
+    """Format a Decimal with bounded precision and no trailing fractional zeros."""
+    quantized = value.quantize(Decimal(10) ** -max_decimals, rounding=ROUND_HALF_UP)
+    text = f"{quantized:f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return "0" if text in {"", "-0"} else text
 
 
 @dataclass(frozen=True)
@@ -41,7 +50,7 @@ class CriticSummary:
         if self.verdict:
             parts.append(f"verdict={self.verdict}")
         if self.applied_confidence_penalty > 0:
-            parts.append(f"penalty=-{self.applied_confidence_penalty.normalize():f}")
+            parts.append(f"penalty=-{format_decimal(self.applied_confidence_penalty)}")
         if self.proposed_decision and self.proposed_decision != "trade":
             parts.append(f"proposed={self.proposed_decision}")
         if self.status and self.status != "completed":
