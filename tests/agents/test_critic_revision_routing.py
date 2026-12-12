@@ -1271,3 +1271,115 @@ def test_revision_fallback_does_not_preserve_initial_memo_after_decision_downgra
     assert synth_step.output["used_fallback"] is True
     assert synth_step.output["reason"] == "synthesis_fallback"
     assert "unknown_warning_code" in synth_step.output["detail"]
+
+
+def test_apply_revision_memo_preserves_dropped_what_would_change_and_key_risks():
+    from agents.orchestration.blackboard import _apply_revision_memo
+    from app.schemas.memo import DecisionMemoItem
+    from app.services.decision_synthesizer import build_decision_synthesis_request
+
+    baseline = _baseline(decision="watchlist", with_risk=False)
+    typed_req = build_decision_synthesis_request(
+        run_id="run-rev-preserve",
+        ticker="NVDA",
+        as_of_date=AS_OF,
+        snapshot_at=datetime(2026, 9, 8, tzinfo=timezone.utc),
+        baseline_decision="watchlist",
+        baseline_confidence=0.6,
+        entry_range=None,
+        stop_loss=None,
+        take_profit=None,
+        risk_reward=None,
+        position_size_eur=None,
+        time_stop_at=None,
+        reasons=["Fundamental growth remains solid."],
+        warnings=[],
+        diagnosis=None,
+        analyst_views=[],
+        known_metric_ids=["revenue_growth:2026-06-30", "sma_200:2026-09-08"],
+        known_chunk_ids=[10],
+        known_warning_codes=[],
+        allowed_decisions=["watchlist", "no_trade"],
+        max_confidence=0.6,
+    )
+    initial_resp = DecisionMemoResponse(
+        run_id=typed_req.run_id,
+        context_hash=typed_req.context_hash,
+        proposed_decision="watchlist",
+        confidence=0.6,
+        thesis="Strong fundamentals face technical headwinds.",
+        key_reasons=[DecisionMemoItem(claim="Revenue grew steadily.", metric_ids=["revenue_growth:2026-06-30"])],
+        key_risks=[DecisionMemoItem(claim="Price trades below the 200-day SMA.", metric_ids=["sma_200:2026-09-08"])],
+        what_would_change=[
+            DecisionMemoItem(
+                claim="Reclaiming the 200-day SMA with stabilizing momentum.",
+                metric_ids=["sma_200:2026-09-08"],
+            )
+        ],
+    )
+    initial_result = DecisionMemoResult(
+        response=initial_resp,
+        validation=DecisionMemoValidation(accepted=True),
+        rendered_memo=render_decision_memo(initial_resp, typed_req),
+        used_fallback=False,
+        model_name="offline-synth",
+        prompt_version="decision-synthesizer.v1",
+    )
+
+    revised_empty_resp = DecisionMemoResponse(
+        run_id=typed_req.run_id,
+        context_hash=typed_req.context_hash,
+        proposed_decision="watchlist",
+        confidence=0.5,
+        thesis="Revised thesis addressing critic objections.",
+        key_reasons=[DecisionMemoItem(claim="Revenue grew steadily.", metric_ids=["revenue_growth:2026-06-30"])],
+        key_risks=[],
+        what_would_change=[],
+    )
+    revised_empty_result = DecisionMemoResult(
+        response=revised_empty_resp,
+        validation=DecisionMemoValidation(accepted=True),
+        rendered_memo=render_decision_memo(revised_empty_resp, typed_req),
+        used_fallback=False,
+        model_name="offline-synth",
+        prompt_version="decision-synthesizer.v1",
+    )
+
+    session_state: dict = {}
+    effective, rendered = _apply_revision_memo(
+        response=baseline.model_copy(deep=True),
+        session_state=session_state,
+        typed_result=revised_empty_result,
+        typed_request=typed_req,
+        raw_output=revised_empty_result.rendered_memo,
+        initial_memo_result=initial_result,
+    )
+    assert len(effective.response.what_would_change) == 1
+    assert "200-day SMA" in effective.response.what_would_change[0].claim
+    assert len(effective.response.key_risks) == 1
+    assert "What would change:" in rendered
+    assert "Key risks:" in rendered
+
+    # When revision provides its own what_would_change and key_risks, preserve the revision verbatim.
+    revised_full_resp = revised_empty_resp.model_copy(
+        update={
+            "key_risks": [DecisionMemoItem(claim="Updated technical risk.", metric_ids=["sma_200:2026-09-08"])],
+            "what_would_change": [DecisionMemoItem(claim="Updated trigger.", chunk_ids=[10])],
+        }
+    )
+    revised_full_result = revised_empty_result.model_copy(
+        update={
+            "response": revised_full_resp,
+            "rendered_memo": render_decision_memo(revised_full_resp, typed_req),
+        }
+    )
+    kept, _ = _apply_revision_memo(
+        response=baseline.model_copy(deep=True),
+        session_state={},
+        typed_result=revised_full_result,
+        typed_request=typed_req,
+        raw_output=revised_full_result.rendered_memo,
+        initial_memo_result=initial_result,
+    )
+    assert [item.claim for item in kept.response.what_would_change] == ["Updated trigger."]
+    assert [item.claim for item in kept.response.key_risks] == ["Updated technical risk."]

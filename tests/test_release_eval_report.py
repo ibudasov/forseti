@@ -767,3 +767,41 @@ def test_bad_claim_recall_below_threshold_preserved_while_secrets_scrubbed():
     assert "bad_claim_recall_below_threshold:0.7000<0.85" in markdown
     assert "internal.example.com" not in markdown
     assert "owner@example.com" not in markdown
+
+
+def test_committed_empirical_baseline_passes_measured_live_metrics_and_flags_drops():
+    baseline = load_release_eval_baseline(COMMITTED_BASELINE)
+
+    passing = aggregate_release_eval_report(
+        baseline=baseline,
+        component_report=_component_report(faithfulness=1.0, overstatement=0.0, unsupported=0.0),
+        system_report=_system_report(
+            judge_a_rate=0.85,
+            judge_b_rate=0.55,
+            judge_c_rate=0.95,
+            judge_d_rate=0.75,
+            overall_rate=0.20,
+        ),
+    )
+    assert passing.verdict == "PASS"
+    assert passing.failure_reasons == []
+
+    regressed = aggregate_release_eval_report(
+        baseline=baseline,
+        component_report=_component_report(faithfulness=1.0, overstatement=0.0, unsupported=0.0909),
+        system_report=_system_report(
+            judge_a_rate=0.85,
+            judge_b_rate=0.45,
+            judge_c_rate=0.95,
+            judge_d_rate=0.65,
+            overall_rate=0.15,
+        ),
+    )
+    assert regressed.verdict == "FAIL"
+    regressed_names = {c.metric_name for c in regressed.comparisons if c.status == "regression"}
+    assert regressed_names == {
+        "component.semantic_unsupported_rate",
+        "system.judge_b_pass_rate",
+        "system.judge_d_consistency_rate",
+        "system.overall_system_pass_rate",
+    }
