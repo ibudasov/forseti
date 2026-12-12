@@ -1,0 +1,550 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1760" height="1148" viewBox="0 0 1760 1148" role="img" aria-labelledby="diagram-title diagram-desc">
+<title id="diagram-title">Forseti — Google Cloud Infrastructure Architecture</title>
+<desc id="diagram-desc">Google Cloud styled architecture diagram of Forseti (project forseti-505116, region europe-west4), showing private Cloud Run API and jobs, Cloud SQL pgvector, Vertex AI Agent Engine and Gemini models, opt-in Gemini Enterprise (eu), Secret Manager, keyless OIDC GitHub Actions CI/CD, and Cloud Observability.</desc>
+
+  <defs>
+    <filter id="cardShadow" x="-6%" y="-6%" width="114%" height="118%">
+      <feDropShadow dx="0" dy="1.2" stdDeviation="2.0" flood-color="#3C4043" flood-opacity="0.11"/>
+    </filter>
+    <pattern id="dotGrid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="0.8" fill="#E8EAED"/>
+    </pattern>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1,1.5 L8.8,5 L1,8.5 L2.8,5 Z" fill="#1A73E8"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1,1.5 L8.8,5 L1,8.5 L2.8,5 Z" fill="#1E8E3E"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1,1.5 L8.8,5 L1,8.5 L2.8,5 Z" fill="#8430CE"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1,1.5 L8.8,5 L1,8.5 L2.8,5 Z" fill="#E37400"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1,1.5 L8.8,5 L1,8.5 L2.8,5 Z" fill="#007B83"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1,1.5 L8.8,5 L1,8.5 L2.8,5 Z" fill="#5F6368"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1,1.5 L8.8,5 L1,8.5 L2.8,5 Z" fill="#D93025"/>
+    </marker>
+  </defs>
+        
+<rect x="0" y="0" width="1760" height="1148" fill="#FFFFFF"/>
+<rect x="0" y="84" width="1760" height="1064" fill="url(#dotGrid)" opacity="0.65"/>
+<rect x="0" y="0" width="1760" height="84" fill="#FFFFFF"/>
+<rect x="0" y="0" width="440" height="3.5" fill="#4285F4"/>
+<rect x="440" y="0" width="440" height="3.5" fill="#EA4335"/>
+<rect x="880" y="0" width="440" height="3.5" fill="#FBBC04"/>
+<rect x="1320" y="0" width="440" height="3.5" fill="#34A853"/>
+<line x1="0" y1="84" x2="1760" y2="84" stroke="#E8EAED" stroke-width="1.2"/>
+
+    <g transform="translate(30,23) scale(1.5)">
+      <!-- Top Red arc -->
+      <path d="M14 2.5C10.2 2.5 6.8 4.6 5.1 7.9l3.7 2.2C9.8 8.1 11.7 6.8 14 6.8c1.8 0 3.4.8 4.4 2.2l3.4-2.8C19.9 3.9 17.1 2.5 14 2.5z" fill="#EA4335"/>
+      <!-- Right & Bottom Blue cloud loop -->
+      <path d="M21.8 6.2l-3.4 2.8c.8 1 1.2 2.2 1.3 3.5v.6h3c1.7 0 3 1.3 3 3s-1.3 3-3 3H14v4.3h8.7c4 0 7.3-3.3 7.3-7.3 0-3.5-2.5-6.5-6-7.1-.5-1.1-1.3-2-2.2-2.8z" fill="#4285F4"/>
+      <!-- Bottom-left Green base -->
+      <path d="M7.2 19.1c-1.2 0-2.3-.5-3-1.4l-3.2 2.7c1.5 1.9 3.7 3 6.2 3H14v-4.3H7.2z" fill="#34A853"/>
+      <!-- Left Yellow arc -->
+      <path d="M5.1 7.9C2.1 8.8 0 11.6 0 15c0 2.1.8 4 2.1 5.4l3.1-2.6c-.8-.7-1.3-1.7-1.3-2.8 0-1.9 1.4-3.5 3.3-3.8l1.6-1.1-3.7-2.2z" fill="#FBBC04"/>
+    </g>
+    
+<text x="88" y="42" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#202124">Forseti — Google Cloud Infrastructure Architecture</text>
+<text x="88" y="64" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#5F6368">Project <tspan font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-weight="600" fill="#1967D2">forseti-505116</tspan>  ·  Primary Region <tspan font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-weight="600" fill="#1967D2">europe-west4</tspan>  ·  Private IAM-Only  ·  Terraform-Managed (bootstrap + main)</text>
+<g><rect x="1502.2" y="33.0" width="229.8" height="18.5" rx="9.25" fill="#FEF7E0" stroke="#F6D58E" stroke-width="1"/><text x="1617.1" y="45.6" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.0" font-weight="600" fill="#B06000">Budget Alert: €30/mo (Nov &#x27;26: ~€7.60)</text></g>
+<g><rect x="1374.4" y="33.0" width="117.8" height="18.5" rx="9.25" fill="#E6F4EA" stroke="#A8DAB5" stroke-width="1"/><text x="1433.3" y="45.6" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.0" font-weight="600" fill="#137333">Keyless OIDC CI/CD</text></g>
+<g><rect x="1241.0" y="33.0" width="123.4" height="18.5" rx="9.25" fill="#E8F0FE" stroke="#AECBFA" stroke-width="1"/><text x="1302.7" y="45.6" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.0" font-weight="600" fill="#1967D2">Zero Public Ingress</text></g>
+<rect x="30" y="98" width="278" height="268" rx="12" fill="#F8F9FA" stroke="#DADCE0" stroke-width="1.25"/>
+<text x="44" y="118" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.2" font-weight="700" letter-spacing="0.06em" fill="#5F6368">EXTERNAL CLIENTS</text>
+<g>
+<rect x="44" y="132" width="250" height="102" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" stroke-dasharray="5,3" filter="url(#cardShadow)"/>
+<rect x="44" y="139" width="3.5" height="88" rx="1.75" fill="#F9AB00"/>
+<g><rect x="56" y="143" width="32" height="32" rx="8" fill="#F1F3F4"/><g transform="translate(56,143) scale(0.9412)">
+        <circle cx="13.5" cy="13" r="3.4" fill="#4285F4"/>
+        <circle cx="21.5" cy="14" r="2.7" fill="#FBBC04"/>
+        <path d="M7.5 24.5 C7.5 19.8 19.5 19.8 19.5 24.5" fill="#4285F4"/>
+        <path d="M18.5 24.5 C18.5 20.8 26.5 20.8 26.5 24.5" fill="#EA8600"/>
+        </g></g>
+<text x="98" y="155" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Authorized Users</text>
+<g><rect x="239.1" y="141.5" width="45.9" height="18.5" rx="9.25" fill="#FEF7E0"/><text x="262.1" y="154.1" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.6" font-weight="600" fill="#B06000">Opt-in</text></g>
+<text x="98" y="169.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#B06000">user:&lt;owner&gt; · group:&lt;auth&gt;</text>
+<text x="58" y="184.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Gemini Enterprise intranet surface</text>
+<text x="58" y="197.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">roles/discoveryengine.agentspaceUser</text>
+<text x="58" y="211.60000000000002" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Zero public / domain-wide grants</text>
+</g>
+<g>
+<rect x="44" y="248" width="250" height="104" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="44" y="255" width="3.5" height="90" rx="1.75" fill="#4285F4"/>
+<g><rect x="56" y="259" width="32" height="32" rx="8" fill="#F1F3F4"/><g transform="translate(56,259) scale(0.9412)">
+        <circle cx="17" cy="12.5" r="4.2" fill="#5F6368"/>
+        <path d="M9 25 C9 19.5 25 19.5 25 25" fill="#5F6368"/>
+        </g></g>
+<text x="98" y="271" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Owner / Operator</text>
+<text x="98" y="285.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#1967D2">gcloud run services proxy</text>
+<text x="58" y="300.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Private HTTPS + short-lived ID token</text>
+<text x="58" y="313.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">roles/run.invoker on forseti-api</text>
+<text x="58" y="327.6" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">No public Cloud Run URL</text>
+</g>
+<rect x="30" y="384" width="278" height="248" rx="12" fill="#F8F9FA" stroke="#DADCE0" stroke-width="1.25"/>
+<text x="44" y="404" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.2" font-weight="700" letter-spacing="0.06em" fill="#5F6368">EXTERNAL DATA &amp; BROKER</text>
+<g>
+<rect x="44" y="416" width="250" height="62" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="44" y="423" width="3.5" height="48" rx="1.75" fill="#5F6368"/>
+<g><rect x="56" y="427" width="28" height="28" rx="8" fill="#F1F3F4"/><g transform="translate(56,427) scale(0.8235)">
+        <path d="M10 8 H20 L24 12 V26 H10 Z" fill="none" stroke="#3C4043" stroke-width="2" stroke-linejoin="round"/>
+        <line x1="13" y1="16" x2="21" y2="16" stroke="#5F6368" stroke-width="1.8" stroke-linecap="round"/>
+        <line x1="13" y1="20" x2="21" y2="20" stroke="#5F6368" stroke-width="1.8" stroke-linecap="round"/>
+        <line x1="13" y1="23.5" x2="18" y2="23.5" stroke="#80868B" stroke-width="1.8" stroke-linecap="round"/>
+        </g></g>
+<text x="94" y="439" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">SEC EDGAR Filings</text>
+<text x="94" y="453.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#3C4043">10-K · 10-Q · 8-K / 6-K</text>
+<text x="58" y="468.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Primary regulatory RAG evidence</text>
+</g>
+<g>
+<rect x="44" y="486" width="250" height="64" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="44" y="493" width="3.5" height="50" rx="1.75" fill="#34A853"/>
+<g><rect x="56" y="497" width="28" height="28" rx="8" fill="#F1F3F4"/><g transform="translate(56,497) scale(0.8235)">
+        <polyline points="8,23 13,17 17,20 25,10" fill="none" stroke="#1E8E3E" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <polyline points="20,10 25,10 25,15" fill="none" stroke="#1E8E3E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </g></g>
+<text x="94" y="509" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Yahoo Finance &amp; Alpha Vantage</text>
+<text x="94" y="523.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#137333">OHLCV · VIX · News · Earnings</text>
+<text x="58" y="538.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Structured market data &amp; fallback</text>
+</g>
+<g>
+<rect x="44" y="558" width="250" height="62" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" stroke-dasharray="5,3" filter="url(#cardShadow)"/>
+<rect x="44" y="565" width="3.5" height="48" rx="1.75" fill="#F9AB00"/>
+<g><rect x="56" y="569" width="28" height="28" rx="8" fill="#F1F3F4"/><g transform="translate(56,569) scale(0.8235)">
+        <rect x="8" y="9" width="18" height="16" rx="2.5" fill="none" stroke="#EA8600" stroke-width="2"/>
+        <line x1="11" y1="14" x2="23" y2="14" stroke="#1E8E3E" stroke-width="2" stroke-linecap="round"/>
+        <line x1="11" y1="18" x2="23" y2="18" stroke="#5F6368" stroke-width="1.8" stroke-linecap="round"/>
+        <line x1="11" y1="22" x2="23" y2="22" stroke="#D93025" stroke-width="2" stroke-linecap="round"/>
+        </g></g>
+<text x="94" y="581" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Alpaca Paper</text>
+<g><rect x="239.1" y="567.5" width="45.9" height="18.5" rx="9.25" fill="#FEF7E0"/><text x="262.1" y="580.1" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.6" font-weight="600" fill="#B06000">Opt-in</text></g>
+<text x="94" y="595.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#B06000">paper-api.alpaca.markets</text>
+<text x="58" y="610.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Paper bracket orders → TradingView</text>
+</g>
+<rect x="30" y="650" width="278" height="406" rx="12" fill="#F8F9FA" stroke="#DADCE0" stroke-width="1.25"/>
+<text x="44" y="670" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.2" font-weight="700" letter-spacing="0.06em" fill="#5F6368">CI/CD &amp; IAC CONTROL PLANE</text>
+<g>
+<rect x="44" y="684" width="250" height="80" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="44" y="691" width="3.5" height="66" rx="1.75" fill="#4285F4"/>
+<g><rect x="56" y="695" width="30" height="30" rx="8" fill="#F1F3F4"/><g transform="translate(56,695) scale(0.8824)">
+        <circle cx="17" cy="17" r="9.5" fill="none" stroke="#202124" stroke-width="2"/>
+        <circle cx="13" cy="15" r="2" fill="#202124"/>
+        <circle cx="21" cy="15" r="2" fill="#202124"/>
+        <circle cx="17" cy="21.5" r="2" fill="#4285F4"/>
+        <line x1="14" y1="17" x2="16" y2="20.5" stroke="#5F6368" stroke-width="1.6"/>
+        <line x1="20" y1="17" x2="18" y2="20.5" stroke="#5F6368" stroke-width="1.6"/>
+        </g></g>
+<text x="96" y="707" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Infrastructure (infra.yml)</text>
+<text x="96" y="721.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#1967D2">tf-plan · tf-apply (gcp-infra)</text>
+<text x="58" y="736.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">PR plans + nightly drift checks</text>
+<text x="58" y="749.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">One-click approval for main applies</text>
+</g>
+<g>
+<rect x="44" y="774" width="250" height="80" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="44" y="781" width="3.5" height="66" rx="1.75" fill="#4285F4"/>
+<g><rect x="56" y="785" width="30" height="30" rx="8" fill="#F1F3F4"/><g transform="translate(56,785) scale(0.8824)">
+        <circle cx="17" cy="17" r="9.5" fill="none" stroke="#202124" stroke-width="2"/>
+        <circle cx="13" cy="15" r="2" fill="#202124"/>
+        <circle cx="21" cy="15" r="2" fill="#202124"/>
+        <circle cx="17" cy="21.5" r="2" fill="#4285F4"/>
+        <line x1="14" y1="17" x2="16" y2="20.5" stroke="#5F6368" stroke-width="1.6"/>
+        <line x1="20" y1="17" x2="18" y2="20.5" stroke="#5F6368" stroke-width="1.6"/>
+        </g></g>
+<text x="96" y="797" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Deploy (deploy.yml)</text>
+<text x="96" y="811.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#1967D2">forseti-deployer (gcp-dev)</text>
+<text x="58" y="826.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Docker → Housekeeping → API &amp; Jobs</text>
+<text x="58" y="839.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Agent Engine + Gemini Ent. v1alpha</text>
+</g>
+<g>
+<rect x="44" y="864" width="250" height="82" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="44" y="871" width="3.5" height="68" rx="1.75" fill="#34A853"/>
+<g><rect x="56" y="875" width="30" height="30" rx="8" fill="#F1F3F4"/><g transform="translate(56,875) scale(0.8824)">
+        <circle cx="17" cy="17" r="9.5" fill="none" stroke="#202124" stroke-width="2"/>
+        <circle cx="13" cy="15" r="2" fill="#202124"/>
+        <circle cx="21" cy="15" r="2" fill="#202124"/>
+        <circle cx="17" cy="21.5" r="2" fill="#4285F4"/>
+        <line x1="14" y1="17" x2="16" y2="20.5" stroke="#5F6368" stroke-width="1.6"/>
+        <line x1="20" y1="17" x2="18" y2="20.5" stroke="#5F6368" stroke-width="1.6"/>
+        </g></g>
+<text x="96" y="887" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Ops &amp; Scorecard (ops.yml)</text>
+<text x="96" y="901.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#137333">forseti-verifier (read-only)</text>
+<text x="58" y="916.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Nightly / /verify scorecard → #121</text>
+<text x="58" y="929.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Runs trust-check &amp; paper-trade</text>
+</g>
+<g>
+<rect x="44" y="956" width="250" height="86" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="44" y="963" width="3.5" height="72" rx="1.75" fill="#5F6368"/>
+<g><rect x="56" y="967" width="30" height="30" rx="8" fill="#F1F3F4"/><g transform="translate(56,967) scale(0.8824)">
+        <rect x="8" y="9" width="18" height="15" rx="2.5" fill="none" stroke="#3C4043" stroke-width="2"/>
+        <polyline points="12,14.5 15.5,17.5 12,20.5" fill="none" stroke="#4285F4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <line x1="18" y1="20.5" x2="22.5" y2="20.5" stroke="#3C4043" stroke-width="2" stroke-linecap="round"/>
+        </g></g>
+<text x="96" y="979" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Owner Bootstrap (Local)</text>
+<text x="96" y="993.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#3C4043">make tf-bootstrap (owner-only)</text>
+<text x="58" y="1008.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">APIs · identities.json · WIF Pool</text>
+<text x="58" y="1021.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Audit configs · tfstate · €30 budget</text>
+</g>
+<rect x="396" y="98" width="1336" height="958" rx="14" fill="#FFFFFF" stroke="#4285F4" stroke-width="1.75"/>
+<path d="M410,98 H1718 Q1732,98 1732,112 V138 H396 V112 Q396,98 410,98 Z" fill="#E8F0FE"/>
+<line x1="396" y1="138" x2="1732" y2="138" stroke="#C2DBFE" stroke-width="1"/>
+
+    <g transform="translate(412,106) scale(0.88)">
+      <!-- Top Red arc -->
+      <path d="M14 2.5C10.2 2.5 6.8 4.6 5.1 7.9l3.7 2.2C9.8 8.1 11.7 6.8 14 6.8c1.8 0 3.4.8 4.4 2.2l3.4-2.8C19.9 3.9 17.1 2.5 14 2.5z" fill="#EA4335"/>
+      <!-- Right & Bottom Blue cloud loop -->
+      <path d="M21.8 6.2l-3.4 2.8c.8 1 1.2 2.2 1.3 3.5v.6h3c1.7 0 3 1.3 3 3s-1.3 3-3 3H14v4.3h8.7c4 0 7.3-3.3 7.3-7.3 0-3.5-2.5-6.5-6-7.1-.5-1.1-1.3-2-2.2-2.8z" fill="#4285F4"/>
+      <!-- Bottom-left Green base -->
+      <path d="M7.2 19.1c-1.2 0-2.3-.5-3-1.4l-3.2 2.7c1.5 1.9 3.7 3 6.2 3H14v-4.3H7.2z" fill="#34A853"/>
+      <!-- Left Yellow arc -->
+      <path d="M5.1 7.9C2.1 8.8 0 11.6 0 15c0 2.1.8 4 2.1 5.4l3.1-2.6c-.8-.7-1.3-1.7-1.3-2.8 0-1.9 1.4-3.5 3.3-3.8l1.6-1.1-3.7-2.2z" fill="#FBBC04"/>
+    </g>
+    
+<text x="448" y="123" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1967D2">Google Cloud Platform</text>
+<text x="606" y="123" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#3C4043">project: forseti-505116</text>
+<g><rect x="1435.0" y="109.0" width="283.0" height="18.5" rx="9.25" fill="#FFFFFF" stroke="#AECBFA" stroke-width="1"/><text x="1576.5" y="121.6" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.5" font-weight="600" fill="#1967D2">All Workloads Private · Short-Lived IAM Identities</text></g>
+<rect x="414" y="152" width="396" height="124" rx="10" fill="#FFFDF5" stroke="#F9AB00" stroke-width="1.25" stroke-dasharray="6,4"/>
+<text x="428" y="172" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.2" font-weight="700" letter-spacing="0.06em" fill="#B06000">MULTI-REGION: EU · GEMINI ENTERPRISE</text>
+<g><rect x="684.4" y="158.5" width="115.6" height="18.5" rx="9.25" fill="#FEF7E0"/><text x="742.2" y="171.1" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.8" font-weight="600" fill="#B06000">Gated: enabled=false</text></g>
+<g>
+<rect x="428" y="182" width="368" height="82" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" stroke-dasharray="5,3" filter="url(#cardShadow)"/>
+<rect x="428" y="189" width="3.5" height="68" rx="1.75" fill="#F9AB00"/>
+<g><rect x="440" y="193" width="32" height="32" rx="8" fill="#F3E8FD"/><g transform="translate(440,193) scale(0.9412)">
+        <circle cx="15" cy="15" r="7.5" fill="none" stroke="#E37400" stroke-width="2.2"/>
+        <line x1="20.5" y1="20.5" x2="26.5" y2="26.5" stroke="#E37400" stroke-width="2.6" stroke-linecap="round"/>
+        <path d="M15 10.5 L16.3 13.7 L19.5 15 L16.3 16.3 L15 19.5 L13.7 16.3 L10.5 15 L13.7 13.7 Z" fill="#7627BB"/>
+        </g></g>
+<text x="482" y="205" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Gemini Enterprise (Discovery Engine)</text>
+<text x="482" y="219.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#B06000">forseti-enterprise · APP_TYPE_INTRANET</text>
+<text x="442" y="234.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Placeholder Data Store: forseti-enterprise-ds (NO_CONTENT)</text>
+<text x="442" y="247.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Non-delegated identity bridge (eu → europe-west4, ADR 010)</text>
+</g>
+<rect x="850" y="152" width="864" height="124" rx="10" fill="#F3FBFC" stroke="#78D9EC" stroke-width="1.25"/>
+<text x="864" y="172" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.2" font-weight="700" letter-spacing="0.06em" fill="#007B83">OBSERVABILITY, AUDIT &amp; COST GOVERNANCE · PROJECT SCOPE</text>
+<g><rect x="1598.3" y="158.5" width="105.7" height="18.5" rx="9.25" fill="#E4F7FB"/><text x="1651.1" y="171.1" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.8" font-weight="600" fill="#007B83">Owner Email Alerts</text></g>
+<g>
+<rect x="864" y="182" width="268" height="82" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="864" y="189" width="3.5" height="68" rx="1.75" fill="#12B5CB"/>
+<g><rect x="876" y="193" width="30" height="30" rx="8" fill="#E4F7FB"/><g transform="translate(876,193) scale(0.8824)">
+        <rect x="7" y="9" width="11" height="3.5" rx="1.5" fill="#005E66"/>
+        <rect x="12" y="15.2" width="13" height="3.5" rx="1.5" fill="#007B83"/>
+        <rect x="17" y="21.5" width="10" height="3.5" rx="1.5" fill="#12B5CB"/>
+        <line x1="10" y1="12.5" x2="10" y2="23" stroke="#005E66" stroke-width="1.2" stroke-dasharray="2,2"/>
+        </g></g>
+<text x="916" y="205" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Cloud Trace (OTel)</text>
+<text x="916" y="219.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#007B83">OTEL_TRACES_EXPORTER=gcp</text>
+<text x="878" y="234.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Request · Agent · SQL · HTTP spans</text>
+<text x="878" y="247.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">NO_CONTENT · session_id / actor_ref</text>
+</g>
+<g>
+<rect x="1146" y="182" width="276" height="82" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="1146" y="189" width="3.5" height="68" rx="1.75" fill="#12B5CB"/>
+<g><rect x="1158" y="193" width="30" height="30" rx="8" fill="#E4F7FB"/><g transform="translate(1158,193) scale(0.8824)">
+        <rect x="8" y="8" width="18" height="18" rx="2.5" fill="none" stroke="#007B83" stroke-width="2"/>
+        <line x1="12" y1="13" x2="22" y2="13" stroke="#005E66" stroke-width="2" stroke-linecap="round"/>
+        <line x1="12" y1="17.5" x2="22" y2="17.5" stroke="#007B83" stroke-width="2" stroke-linecap="round"/>
+        <line x1="12" y1="22" x2="18" y2="22" stroke="#12B5CB" stroke-width="2" stroke-linecap="round"/>
+        </g></g>
+<text x="1198" y="205" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Cloud Logging &amp; Audit Logs</text>
+<text x="1198" y="219.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#007B83">11 forseti/* log-based metrics</text>
+<text x="1160" y="234.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">JSON analysis_completed &amp; refresh</text>
+<text x="1160" y="247.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Data Access Audit: aiplatform, discovery</text>
+</g>
+<g>
+<rect x="1436" y="182" width="264" height="82" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="1436" y="189" width="3.5" height="68" rx="1.75" fill="#007B83"/>
+<g><rect x="1448" y="193" width="30" height="30" rx="8" fill="#E4F7FB"/><g transform="translate(1448,193) scale(0.8824)">
+        <rect x="7" y="8" width="20" height="18" rx="2.5" fill="none" stroke="#007B83" stroke-width="2"/>
+        <polyline points="10,20 14,15 17.5,18 23.5,11.5" fill="none" stroke="#005E66" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </g></g>
+<text x="1488" y="205" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Cloud Monitoring &amp; Budget</text>
+<text x="1488" y="219.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#007B83">Forseti dashboard · 10 alerts</text>
+<text x="1450" y="234.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">5xx · LLM cost · SQL · refresh · errors</text>
+<text x="1450" y="247.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Billing Budget: €30/mo (50/90/100%)</text>
+</g>
+<rect x="414" y="312" width="1300" height="510" rx="12" fill="#F8FAFD" stroke="#AECBFA" stroke-width="1.25"/>
+<text x="428" y="332" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.2" font-weight="700" letter-spacing="0.06em" fill="#1967D2">REGION: EUROPE-WEST4 · PRIMARY RUNTIME, AI &amp; DATA PLANE</text>
+<g><rect x="1568.7" y="318.5" width="135.3" height="18.5" rx="9.25" fill="#E8F0FE"/><text x="1636.4" y="331.1" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.8" font-weight="600" fill="#1967D2">Single-Region · Zonal DB</text></g>
+<g>
+<rect x="432" y="346" width="368" height="122" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="432" y="353" width="3.5" height="108" rx="1.75" fill="#8430CE"/>
+<g><rect x="444" y="357" width="32" height="32" rx="8" fill="#F3E8FD"/><g transform="translate(444,357) scale(0.9412)">
+        <circle cx="17" cy="17" r="4.2" fill="#7627BB"/>
+        <circle cx="9" cy="10" r="2.6" fill="#4285F4"/>
+        <circle cx="25" cy="10" r="2.6" fill="#A142F4"/>
+        <circle cx="9" cy="24" r="2.6" fill="#A142F4"/>
+        <circle cx="25" cy="24" r="2.6" fill="#4285F4"/>
+        <line x1="11" y1="11.5" x2="14" y2="14.5" stroke="#7627BB" stroke-width="1.6"/>
+        <line x1="23" y1="11.5" x2="20" y2="14.5" stroke="#7627BB" stroke-width="1.6"/>
+        <line x1="11" y1="22.5" x2="14" y2="19.5" stroke="#7627BB" stroke-width="1.6"/>
+        <line x1="23" y1="22.5" x2="20" y2="19.5" stroke="#7627BB" stroke-width="1.6"/>
+        </g></g>
+<text x="486" y="369" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Vertex AI Agent Engine</text>
+<g><rect x="735.5" y="355.5" width="55.5" height="18.5" rx="9.25" fill="#F3E8FD"/><text x="763.2" y="368.1" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.6" font-weight="600" fill="#7627BB">Isolated</text></g>
+<text x="486" y="383.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#7627BB">forseti-conversational-agent</text>
+<text x="446" y="398.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Managed ADK multi-turn loop (OpenAPI toolset)</text>
+<text x="446" y="411.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">SA: forseti-conversational-agent (aiplatform.user)</text>
+<text x="446" y="425.6" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Zero Cloud SQL, Secret Manager, or artifacts grants</text>
+</g>
+<g>
+<rect x="432" y="510" width="368" height="128" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="432" y="517" width="3.5" height="114" rx="1.75" fill="#4285F4"/>
+<g><rect x="444" y="521" width="32" height="32" rx="8" fill="#E8F0FE"/><g transform="translate(444,521) scale(0.9412)">
+        <polygon points="10,8 20,17 10,26 14,17" fill="#669DF6"/>
+        <polygon points="16,7 27,17 16,27 20,17" fill="#4285F4"/>
+        <line x1="7" y1="13" x2="12" y2="13" stroke="#1967D2" stroke-width="1.8" stroke-linecap="round"/>
+        <line x1="6" y1="17" x2="11" y2="17" stroke="#1967D2" stroke-width="1.8" stroke-linecap="round"/>
+        <line x1="7" y1="21" x2="12" y2="21" stroke="#1967D2" stroke-width="1.8" stroke-linecap="round"/>
+        </g></g>
+<text x="486" y="533" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Cloud Run Service: forseti-api</text>
+<g><rect x="725.8" y="519.5" width="65.2" height="18.5" rx="9.25" fill="#E8F0FE"/><text x="758.4" y="532.1" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.6" font-weight="600" fill="#1967D2">Scale to 0</text></g>
+<text x="486" y="547.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#1967D2">1 vCPU · 1 GiB · 0–2 instances · conc. 4</text>
+<text x="446" y="562.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Deterministic spine + risk math (ADR 002 / 005)</text>
+<text x="446" y="575.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Enforced downgrade-only agents (ADR 006–009)</text>
+<text x="446" y="589.5999999999999" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">SA: forseti-api · Pool 3+2 · Timeout 300s</text>
+</g>
+<g>
+<rect x="432" y="684" width="368" height="120" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="432" y="691" width="3.5" height="106" rx="1.75" fill="#4285F4"/>
+<g><rect x="444" y="695" width="32" height="32" rx="8" fill="#E8F0FE"/><g transform="translate(444,695) scale(0.9412)">
+        <circle cx="17" cy="17" r="9.5" fill="none" stroke="#4285F4" stroke-width="2.2"/>
+        <path d="M17 11.5 V17 L21.2 19.8" fill="none" stroke="#1967D2" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="17" cy="17" r="1.4" fill="#1967D2"/>
+        </g></g>
+<text x="486" y="707" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Cloud Scheduler</text>
+<g><rect x="725.8" y="693.5" width="65.2" height="18.5" rx="9.25" fill="#E8F0FE"/><text x="758.4" y="706.1" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.6" font-weight="600" fill="#1967D2">Daily Cron</text></g>
+<text x="486" y="721.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#1967D2">forseti-daily-refresh · 30 18 * * * ET</text>
+<text x="446" y="736.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Daily post-US-close trigger (America/New_York)</text>
+<text x="446" y="749.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">OAuth POST via SA: forseti-scheduler (retry: 1)</text>
+<text x="446" y="763.5999999999999" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Non-trading days emit cheap market_closed heartbeat</text>
+</g>
+<g>
+<rect x="890" y="346" width="368" height="122" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="890" y="353" width="3.5" height="108" rx="1.75" fill="#8430CE"/>
+<g><rect x="902" y="357" width="32" height="32" rx="8" fill="#F3E8FD"/><g transform="translate(902,357) scale(0.9412)">
+        <path d="M17 7 L19.6 14.4 L27 17 L19.6 19.6 L17 27 L14.4 19.6 L7 17 L14.4 14.4 Z" fill="#7627BB"/>
+        <circle cx="9.5" cy="9.5" r="2" fill="#4285F4"/>
+        <circle cx="24.5" cy="24.5" r="2" fill="#A142F4"/>
+        </g></g>
+<text x="944" y="369" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Vertex AI Gemini &amp; Embeddings</text>
+<g><rect x="1193.5" y="355.5" width="55.5" height="18.5" rx="9.25" fill="#F3E8FD"/><text x="1221.2" y="368.1" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.6" font-weight="600" fill="#7627BB">IAM Auth</text></g>
+<text x="944" y="383.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#7627BB">gemini-2.5-flash-lite · text-embedding-004</text>
+<text x="904" y="398.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Specialist agents: Fundamental, Technical, Critic</text>
+<text x="904" y="411.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Typed Decision Synthesizer + pgvector embeddings</text>
+<text x="904" y="425.6" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">IAM-authenticated (no API keys · billed to project)</text>
+</g>
+<rect x="890" y="510" width="368" height="294" rx="10" fill="#EEF4FE" stroke="#C2DBFE" stroke-width="1.25"/>
+<text x="904" y="530" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.2" font-weight="700" letter-spacing="0.06em" fill="#1967D2">CLOUD RUN JOBS · SHARED API IMAGE</text>
+<g>
+<rect x="904" y="540" width="340" height="80" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="904" y="547" width="3.5" height="66" rx="1.75" fill="#4285F4"/>
+<g><rect x="916" y="551" width="28" height="28" rx="8" fill="#E8F0FE"/><g transform="translate(916,551) scale(0.8235)">
+        <rect x="7" y="8" width="12" height="5" rx="1.5" fill="#669DF6"/>
+        <rect x="7" y="15" width="12" height="5" rx="1.5" fill="#4285F4"/>
+        <rect x="7" y="22" width="12" height="5" rx="1.5" fill="#1967D2"/>
+        <polygon points="21,12 28,17.5 21,23" fill="#4285F4"/>
+        </g></g>
+<text x="954" y="563" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">forseti-daily-refresh</text>
+<text x="954" y="577.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#1967D2">gen2 · 2 GiB · 3600s · SA: forseti-jobs</text>
+<text x="918" y="592.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">XNYS gate · structured + RAG ingest · GCS archive</text>
+</g>
+<g>
+<rect x="904" y="630" width="340" height="80" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="904" y="637" width="3.5" height="66" rx="1.75" fill="#4285F4"/>
+<g><rect x="916" y="641" width="28" height="28" rx="8" fill="#E8F0FE"/><g transform="translate(916,641) scale(0.8235)">
+        <rect x="7" y="8" width="12" height="5" rx="1.5" fill="#669DF6"/>
+        <rect x="7" y="15" width="12" height="5" rx="1.5" fill="#4285F4"/>
+        <rect x="7" y="22" width="12" height="5" rx="1.5" fill="#1967D2"/>
+        <polygon points="21,12 28,17.5 21,23" fill="#4285F4"/>
+        </g></g>
+<text x="954" y="653" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">forseti-trust-check</text>
+<text x="954" y="667.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#1967D2">1 GiB · 1800s · SA: forseti-jobs</text>
+<text x="918" y="682.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">On-demand (/verify full) · requires CONFIRM_COST=yes</text>
+</g>
+<g>
+<rect x="904" y="720" width="340" height="72" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="904" y="727" width="3.5" height="58" rx="1.75" fill="#1967D2"/>
+<g><rect x="916" y="731" width="28" height="28" rx="8" fill="#E8F0FE"/><g transform="translate(916,731) scale(0.8235)">
+        <rect x="7" y="8" width="12" height="5" rx="1.5" fill="#669DF6"/>
+        <rect x="7" y="15" width="12" height="5" rx="1.5" fill="#4285F4"/>
+        <rect x="7" y="22" width="12" height="5" rx="1.5" fill="#1967D2"/>
+        <polygon points="21,12 28,17.5 21,23" fill="#4285F4"/>
+        </g></g>
+<text x="954" y="743" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">forseti-housekeeping</text>
+<g><rect x="1179.5" y="729.5" width="55.5" height="18.5" rx="9.25" fill="#FCE8E6"/><text x="1207.2" y="742.1" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.6" font-weight="600" fill="#C5221F">Owner DB</text></g>
+<text x="954" y="757.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#1967D2">900s · SA: forseti-housekeeping (private)</text>
+<text x="918" y="772.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">DDL migrations, pgvector ext. &amp; forseti_app role</text>
+</g>
+<g>
+<rect x="1344" y="346" width="352" height="150" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="1344" y="353" width="3.5" height="136" rx="1.75" fill="#34A853"/>
+<g><rect x="1356" y="357" width="32" height="32" rx="8" fill="#E6F4EA"/><g transform="translate(1356,357) scale(0.9412)">
+        <ellipse cx="17" cy="10.5" rx="9.5" ry="3.5" fill="#34A853"/>
+        <path d="M7.5 10.5 V17.5 C7.5 19.5 26.5 19.5 26.5 17.5 V10.5" fill="none" stroke="#1E8E3E" stroke-width="2"/>
+        <path d="M7.5 17.5 V24 C7.5 26.2 26.5 26.2 26.5 24 V17.5" fill="none" stroke="#137333" stroke-width="2"/>
+        <ellipse cx="17" cy="10.5" rx="9.5" ry="3.5" fill="#34A853" stroke="#137333" stroke-width="1.3"/>
+        </g></g>
+<text x="1398" y="369" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Cloud SQL: PostgreSQL 15 + pgvector</text>
+<g><rect x="1631.5" y="355.5" width="55.5" height="18.5" rx="9.25" fill="#E6F4EA"/><text x="1659.2" y="368.1" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.6" font-weight="600" fill="#137333">pgvector</text></g>
+<text x="1398" y="383.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#137333">forseti-pg · db: forseti · db-f1-micro (zonal)</text>
+<text x="1358" y="398.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">PD-SSD 10–50 GB autoresize · 7 daily backups</text>
+<text x="1358" y="411.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">ENCRYPTED_ONLY · no auth networks · /cloudsql socket</text>
+<text x="1358" y="425.6" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Roles: forseti_app (DML only) · forseti_owner (DDL)</text>
+<text x="1358" y="439.40000000000003" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Stores OHLCV, features, RAG vectors, runs &amp; traces</text>
+</g>
+<g>
+<rect x="1344" y="516" width="352" height="108" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="1344" y="523" width="3.5" height="94" rx="1.75" fill="#34A853"/>
+<g><rect x="1356" y="527" width="32" height="32" rx="8" fill="#E6F4EA"/><g transform="translate(1356,527) scale(0.9412)">
+        <rect x="7" y="8" width="20" height="7.5" rx="2" fill="#34A853"/>
+        <rect x="7" y="18.5" width="20" height="7.5" rx="2" fill="#1E8E3E"/>
+        <rect x="10" y="10.8" width="7" height="2" rx="1" fill="#FFFFFF"/>
+        <circle cx="23.5" cy="11.8" r="1.5" fill="#FFFFFF"/>
+        <rect x="10" y="21.3" width="7" height="2" rx="1" fill="#FFFFFF"/>
+        <circle cx="23.5" cy="22.3" r="1.5" fill="#FFFFFF"/>
+        </g></g>
+<text x="1398" y="539" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Cloud Storage: Artifacts</text>
+<text x="1398" y="553.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#137333">gs://forseti-505116-artifacts (UBLA · PAP)</text>
+<text x="1358" y="568.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">GCS volume mount: /mnt/artifacts &amp; /gcs</text>
+<text x="1358" y="581.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">raw/ source archives · reports/ (180d lifecycle TTL)</text>
+<text x="1358" y="595.5999999999999" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Written by forseti-jobs · Read by forseti-verifier</text>
+</g>
+<g>
+<rect x="1344" y="640" width="352" height="80" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="1344" y="647" width="3.5" height="66" rx="1.75" fill="#34A853"/>
+<g><rect x="1356" y="651" width="28" height="28" rx="8" fill="#E6F4EA"/><g transform="translate(1356,651) scale(0.8235)">
+        <rect x="7" y="8" width="20" height="7.5" rx="2" fill="#34A853"/>
+        <rect x="7" y="18.5" width="20" height="7.5" rx="2" fill="#1E8E3E"/>
+        <rect x="10" y="10.8" width="7" height="2" rx="1" fill="#FFFFFF"/>
+        <circle cx="23.5" cy="11.8" r="1.5" fill="#FFFFFF"/>
+        <rect x="10" y="21.3" width="7" height="2" rx="1" fill="#FFFFFF"/>
+        <circle cx="23.5" cy="22.3" r="1.5" fill="#FFFFFF"/>
+        </g></g>
+<text x="1394" y="663" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Cloud Storage: Staging &amp; TF State</text>
+<text x="1394" y="677.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#137333">agent-engine-staging · forseti-505116-tfstate</text>
+<text x="1358" y="692.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Versioned Agent Engine bundles &amp; prefix-scoped TF state</text>
+</g>
+<g>
+<rect x="1344" y="734" width="352" height="70" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="1344" y="741" width="3.5" height="56" rx="1.75" fill="#4285F4"/>
+<g><rect x="1356" y="745" width="28" height="28" rx="8" fill="#E8F0FE"/><g transform="translate(1356,745) scale(0.8235)">
+        <polygon points="17,7 26,12 17,17 8,12" fill="#669DF6"/>
+        <polygon points="8,12 17,17 17,27 8,22" fill="#4285F4"/>
+        <polygon points="26,12 17,17 17,27 26,22" fill="#1967D2"/>
+        </g></g>
+<text x="1394" y="757" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Artifact Registry: forseti</text>
+<text x="1394" y="771.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#1967D2">europe-west4-docker.pkg.dev (Docker)</text>
+<text x="1358" y="786.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Keep 10 recent images · delete untagged &gt;7d</text>
+</g>
+<rect x="414" y="862" width="1300" height="176" rx="12" fill="#FEF7F6" stroke="#F6AEA9" stroke-width="1.25"/>
+<text x="428" y="882" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.2" font-weight="700" letter-spacing="0.06em" fill="#C5221F">SECURITY, IDENTITY &amp; SECRETS · PROJECT / GLOBAL SCOPE</text>
+<g><rect x="1499.7" y="868.5" width="204.3" height="18.5" rx="9.25" fill="#FCE8E6"/><text x="1601.9" y="881.1" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.8" font-weight="600" fill="#C5221F">identities.json Single Source of Truth</text></g>
+<g>
+<rect x="432" y="894" width="434" height="128" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="432" y="901" width="3.5" height="114" rx="1.75" fill="#EA4335"/>
+<g><rect x="444" y="905" width="32" height="32" rx="8" fill="#FCE8E6"/><g transform="translate(444,905) scale(0.9412)">
+        <path d="M17 7 L26 11 V18 C26 23 17 27 17 27 C17 27 8 23 8 18 V11 Z" fill="#EA4335" opacity="0.22" stroke="#D93025" stroke-width="2" stroke-linejoin="round"/>
+        <circle cx="17" cy="14.5" r="2.7" fill="#D93025"/>
+        <path d="M12.2 22 C12.2 19.2 21.8 19.2 21.8 22" fill="none" stroke="#A50E0E" stroke-width="2" stroke-linecap="round"/>
+        </g></g>
+<text x="486" y="917" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">IAM &amp; Workload Identity Federation</text>
+<text x="486" y="931.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#C5221F">WIF Pool: github (OIDC · repo/main/env-pinned)</text>
+<text x="446" y="946.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">5 Runtime SAs: api · jobs · housekeeping · scheduler · conv-agent</text>
+<text x="446" y="959.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">4 CI/CD SAs: tf-plan · tf-apply · deployer · verifier</text>
+<text x="446" y="973.5999999999999" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">No static JSON keys · Strict workflow/environment claims</text>
+<text x="446" y="987.3999999999999" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Bootstrap IAM &amp; WIF applied locally by owner only</text>
+</g>
+<g>
+<rect x="886" y="894" width="430" height="128" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="886" y="901" width="3.5" height="114" rx="1.75" fill="#EA4335"/>
+<g><rect x="898" y="905" width="32" height="32" rx="8" fill="#FCE8E6"/><g transform="translate(898,905) scale(0.9412)">
+        <circle cx="13" cy="17" r="4.8" fill="none" stroke="#D93025" stroke-width="2.2"/>
+        <line x1="17.8" y1="17" x2="27.2" y2="17" stroke="#A50E0E" stroke-width="2.2" stroke-linecap="round"/>
+        <line x1="22.5" y1="17" x2="22.5" y2="21" stroke="#A50E0E" stroke-width="2.2" stroke-linecap="round"/>
+        <line x1="26" y1="17" x2="26" y2="20" stroke="#A50E0E" stroke-width="2.2" stroke-linecap="round"/>
+        </g></g>
+<text x="940" y="917" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Secret Manager (Auto-Replicated)</text>
+<text x="940" y="931.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#C5221F">Mounted as Cloud Run env vars (least-privilege)</text>
+<text x="900" y="946.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">forseti-database-url &amp; alpha-vantage-api-key → api, jobs</text>
+<text x="900" y="959.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">forseti-owner-database-url &amp; app-db-password → housekeeping ONLY</text>
+<text x="900" y="973.5999999999999" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Zero secret access for conversational-agent or verifier</text>
+<text x="900" y="987.3999999999999" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Write-only ephemeral TF credentials (credentials_version)</text>
+</g>
+<g>
+<rect x="1336" y="894" width="360" height="128" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>
+<rect x="1336" y="901" width="3.5" height="114" rx="1.75" fill="#D93025"/>
+<g><rect x="1348" y="905" width="32" height="32" rx="8" fill="#FCE8E6"/><g transform="translate(1348,905) scale(0.9412)">
+        <path d="M17 7 L26 11 V18 C26 23 17 27 17 27 C17 27 8 23 8 18 V11 Z" fill="none" stroke="#D93025" stroke-width="2" stroke-linejoin="round"/>
+        <path d="M12.8 17.5 L15.8 20.5 L22 14" fill="none" stroke="#A50E0E" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </g></g>
+<text x="1390" y="917" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Architecture &amp; Trust Boundaries</text>
+<text x="1390" y="931.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#C5221F">Verified nightly by Cloud Scorecard (#121)</text>
+<text x="1350" y="946.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">No public invokers (allUsers / allAuthenticatedUsers banned)</text>
+<text x="1350" y="959.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Deterministic risk math · Downgrade-only LLM guardrails</text>
+<text x="1350" y="973.5999999999999" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Non-delegated Agent Engine → API ID-token boundary</text>
+<text x="1350" y="987.3999999999999" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Redacted correlation headers (actor_&lt;24-hex&gt;, NO_CONTENT)</text>
+</g>
+<path d="M294.0,183.0 L344.0,183.0 Q352.0,183.0 352.0,191.0 L352.0,215.0 Q352.0,223.0 360.0,223.0 L428.0,223.0" fill="none" stroke="#E37400" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5,3" marker-end="url(#arrow-amber)"/>
+<g><rect x="314.0" y="194.5" width="76.0" height="17" rx="8.5" fill="#FFFFFF" stroke="#F6D58E" stroke-width="1"/><text x="352.0" y="206.2" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" font-weight="600" fill="#B06000">agentspaceUser</text></g>
+<path d="M614.0,264.0 L614.0,346.0" fill="none" stroke="#E37400" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5,3" marker-end="url(#arrow-amber)"/>
+<g><rect x="522.0" y="285.5" width="184.1" height="17" rx="8.5" fill="#FFFFFF" stroke="#F6D58E" stroke-width="1"/><text x="614.0" y="297.2" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" fill="#B06000">aiplatform.user (eu → europe-west4)</text></g>
+<path d="M796.0,223.0 L864.0,223.0" fill="none" stroke="#007B83" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4,3" marker-end="url(#arrow-teal)"/>
+<g><rect x="811.7" y="196.5" width="36.7" height="17" rx="8.5" fill="#FFFFFF" stroke="#78D9EC" stroke-width="1"/><text x="830.0" y="208.2" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" font-weight="600" fill="#007B83">Audit</text></g>
+<path d="M614.0,468.0 L614.0,510.0" fill="none" stroke="#1A73E8" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+<g><rect x="529.2" y="480.5" width="169.5" height="17" rx="8.5" fill="#FFFFFF" stroke="#AECBFA" stroke-width="1"/><text x="614.0" y="492.2" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" fill="#1967D2">HTTPS + ID token (non-delegated)</text></g>
+<path d="M294.0,300.0 L356.0,300.0 Q364.0,300.0 364.0,308.0 L364.0,558.0 Q364.0,566.0 372.0,566.0 L432.0,566.0" fill="none" stroke="#1A73E8" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+<g><rect x="337.6" y="389.5" width="52.9" height="17" rx="8.5" fill="#FFFFFF" stroke="#AECBFA" stroke-width="1"/><text x="364.0" y="401.2" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" fill="#1967D2">ID token</text></g>
+<path d="M294.0,447.0 L322.0,447.0 Q330.0,447.0 330.0,455.0 L330.0,518.0" fill="none" stroke="#1E8E3E" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M294.0,518.0 L322.0,518.0 Q330.0,518.0 330.0,526.0 L330.0,653.0 Q330.0,661.0 338.0,661.0 L838.0,661.0 Q846.0,661.0 846.0,653.0 L846.0,580.0 Q846.0,572.0 854.0,572.0 L904.0,572.0" fill="none" stroke="#1E8E3E" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-green)"/>
+<g><rect x="512.2" y="652.5" width="203.5" height="17" rx="8.5" fill="#FFFFFF" stroke="#A8DAB5" stroke-width="1"/><text x="614.0" y="664.2" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" fill="#137333">Market data &amp; SEC EDGAR filings (HTTPS)</text></g>
+<path d="M800.0,744.0 L862.0,744.0 Q870.0,744.0 870.0,736.0 L870.0,606.0 Q870.0,598.0 878.0,598.0 L904.0,598.0" fill="none" stroke="#1A73E8" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
+<g><rect x="806.3" y="735.5" width="59.4" height="17" rx="8.5" fill="#FFFFFF" stroke="#AECBFA" stroke-width="1"/><text x="836.0" y="747.2" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" font-weight="600" fill="#1967D2">OAuth POST</text></g>
+<path d="M800.0,542.0 L834.0,542.0 Q842.0,542.0 842.0,534.0 L842.0,414.0 Q842.0,406.0 850.0,406.0 L890.0,406.0" fill="none" stroke="#8430CE" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-purple)"/>
+<g><rect x="820.4" y="439.5" width="43.2" height="17" rx="8.5" fill="#FFFFFF" stroke="#D7AEFB" stroke-width="1"/><text x="842.0" y="451.2" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" fill="#7627BB">Gemini</text></g>
+<path d="M800.0,568.0 L852.0,568.0 Q860.0,568.0 860.0,560.0 L860.0,497.0 Q860.0,489.0 868.0,489.0 L1280.0,489.0 Q1288.0,489.0 1288.0,481.0 L1288.0,412.0 Q1288.0,404.0 1296.0,404.0 L1344.0,404.0" fill="none" stroke="#1E8E3E" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-green)"/>
+<g><rect x="946.0" y="480.5" width="184.1" height="17" rx="8.5" fill="#FFFFFF" stroke="#A8DAB5" stroke-width="1"/><text x="1038.0" y="492.2" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" fill="#137333">Unix socket /cloudsql (forseti_app)</text></g>
+<path d="M1204.0,510.0 L1204.0,468.0" fill="none" stroke="#F8FAFD" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M1204.0,510.0 L1204.0,468.0" fill="none" stroke="#8430CE" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4,3" marker-end="url(#arrow-purple)"/>
+<path d="M1244.0,562.0 L1296.0,562.0 Q1304.0,562.0 1304.0,554.0 L1304.0,446.0 Q1304.0,438.0 1312.0,438.0 L1344.0,438.0" fill="none" stroke="#1E8E3E" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-green)"/>
+<path d="M1244.0,650.0 L1296.0,650.0 Q1304.0,650.0 1304.0,642.0 L1304.0,562.0" fill="none" stroke="#1E8E3E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M1244.0,756.0 L1314.0,756.0 Q1322.0,756.0 1322.0,748.0 L1322.0,474.0 Q1322.0,466.0 1330.0,466.0 L1344.0,466.0" fill="none" stroke="#137333" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4,3" marker-end="url(#arrow-green)"/>
+<g><rect x="1273.6" y="747.5" width="54.8" height="17" rx="8.5" fill="#FFFFFF" stroke="#A8DAB5" stroke-width="1"/><text x="1301.0" y="759.2" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" font-weight="600" fill="#137333">DDL / SQL</text></g>
+<path d="M1244.0,592.0 L1344.0,592.0" fill="none" stroke="#F8FAFD" stroke-width="5.7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M1244.0,592.0 L1344.0,592.0" fill="none" stroke="#1E8E3E" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-green)"/>
+<path d="M1244.0,676.0 L1276.0,676.0 Q1284.0,676.0 1284.0,668.0 L1284.0,616.0 Q1284.0,608.0 1292.0,608.0 L1344.0,608.0" fill="none" stroke="#F8FAFD" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M1244.0,676.0 L1276.0,676.0 Q1284.0,676.0 1284.0,668.0 L1284.0,616.0 Q1284.0,608.0 1292.0,608.0 L1344.0,608.0" fill="none" stroke="#1E8E3E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-green)"/>
+<g><rect x="1268.8" y="583.5" width="54.3" height="17" rx="8.5" fill="#FFFFFF" stroke="#A8DAB5" stroke-width="1"/><text x="1296.0" y="595.2" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.3" font-weight="600" fill="#137333">GCS mount</text></g>
+<path d="M294.0,814.0 L344.0,814.0 Q352.0,814.0 352.0,822.0 L352.0,948.0 Q352.0,956.0 360.0,956.0 L432.0,956.0" fill="none" stroke="#5F6368" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5,3" marker-end="url(#arrow-slate)"/>
+<g><rect x="317.1" y="877.5" width="69.7" height="17" rx="8.5" fill="#FFFFFF" stroke="#BDC1C6" stroke-width="1"/><text x="352.0" y="889.2" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.6" font-weight="600" fill="#3C4043">Keyless OIDC</text></g>
+<path d="M648.0,894.0 L648.0,822.0" fill="none" stroke="#5F6368" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4,3" marker-end="url(#arrow-slate)"/>
+<g><rect x="514.6" y="833.5" width="266.7" height="17" rx="8.5" fill="#FFFFFF" stroke="#BDC1C6" stroke-width="1"/><text x="648.0" y="845.2" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" fill="#3C4043">Short-lived SA tokens (deploy · plan/apply · verify)</text></g>
+<path d="M1100.0,894.0 L1100.0,822.0" fill="none" stroke="#D93025" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4,3" marker-end="url(#arrow-red)"/>
+<g><rect x="983.6" y="833.5" width="232.7" height="17" rx="8.5" fill="#FFFFFF" stroke="#F6AEA9" stroke-width="1"/><text x="1100.0" y="845.2" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" fill="#C5221F">Secret env mounts (API · Jobs · Housekeeping)</text></g>
+<path d="M1074.0,312.0 L1074.0,276.0" fill="none" stroke="#007B83" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4,3" marker-end="url(#arrow-teal)"/>
+<path d="M1440.0,312.0 L1440.0,276.0" fill="none" stroke="#007B83" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4,3" marker-end="url(#arrow-teal)"/>
+<g><rect x="1143.1" y="285.5" width="227.8" height="17" rx="8.5" fill="#FFFFFF" stroke="#78D9EC" stroke-width="1"/><text x="1257.0" y="297.2" text-anchor="middle" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" fill="#007B83">OTel Traces · Structured JSON Logs · Metrics</text></g>
+<path d="M44.0,905.0 L20.0,905.0 Q14.0,905.0 14.0,899.0 L14.0,595.0 Q14.0,589.0 20.0,589.0 L44.0,589.0" fill="none" stroke="#E37400" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4,3" marker-end="url(#arrow-amber)"/>
+<rect x="30" y="1074" width="1702" height="52" rx="10" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1"/>
+<text x="50" y="1104" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.06em" fill="#5F6368">LEGEND</text>
+<line x1="124" y1="1100" x2="152" y2="1100" stroke="#1A73E8" stroke-width="2.2" stroke-linecap="round"/>
+<text x="160" y="1104" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.4" font-weight="500" fill="#3C4043">HTTPS / IAM Request Flow</text>
+<line x1="324" y1="1100" x2="352" y2="1100" stroke="#1E8E3E" stroke-width="2.2" stroke-linecap="round"/>
+<text x="360" y="1104" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.4" font-weight="500" fill="#3C4043">Database, Storage &amp; Market Data</text>
+<line x1="574" y1="1100" x2="602" y2="1100" stroke="#8430CE" stroke-width="2.2" stroke-linecap="round"/>
+<text x="610" y="1104" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.4" font-weight="500" fill="#3C4043">Vertex AI Model Calls</text>
+<line x1="764" y1="1100" x2="792" y2="1100" stroke="#E37400" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="5,3"/>
+<text x="800" y="1104" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.4" font-weight="500" fill="#3C4043">Opt-in / Gated Flow</text>
+<line x1="938" y1="1100" x2="966" y2="1100" stroke="#007B83" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="4,3"/>
+<text x="974" y="1104" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.4" font-weight="500" fill="#3C4043">Observability &amp; Audit</text>
+<line x1="1124" y1="1100" x2="1152" y2="1100" stroke="#D93025" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="4,3"/>
+<text x="1160" y="1104" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.4" font-weight="500" fill="#3C4043">Secret Manager Mounts</text>
+<line x1="1312" y1="1100" x2="1340" y2="1100" stroke="#5F6368" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="5,3"/>
+<text x="1348" y="1104" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.4" font-weight="500" fill="#3C4043">Keyless OIDC CI/CD</text>
+<text x="1714" y="1104" text-anchor="end" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#80868B">Source: infra/terraform/ · identities.json</text>
+</svg>
