@@ -13,6 +13,7 @@ from scripts.cloud_scorecard import (
     gcp5,
     gcp6,
     gemini_enterprise,
+    release_eval,
 )
 from scripts.cloud_scorecard.environment import CloudQueryError, Environment
 from scripts.cloud_scorecard.model import Check, CheckReport, Cost, Outcome
@@ -26,6 +27,7 @@ GROUPS = (
     "GCP-6",
     "Agent Engine",
     "Gemini Enterprise",
+    "Release Eval",
     "Exit criteria",
 )
 ALL_CHECKS: Sequence[Check] = (
@@ -37,6 +39,7 @@ ALL_CHECKS: Sequence[Check] = (
     *gcp6.CHECKS,
     *agent_engine.CHECKS,
     *gemini_enterprise.CHECKS,
+    *release_eval.CHECKS,
     *exit_criteria.CHECKS,
 )
 

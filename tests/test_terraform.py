@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -660,6 +661,8 @@ def test_architecture_doc_covers_all_declared_main_resources():
     assert "google_discovery_engine_search_engine_iam_member.owner" in declared
     assert "google_discovery_engine_search_engine_iam_member.authorized_group" in declared
     assert "google_vertex_ai_reasoning_engine_iam_member.discovery_engine_agent" in declared
+    assert "google_cloud_run_v2_job.release_eval" in declared
+    assert "google_cloud_run_v2_job_iam_binding.release_eval_invoker" in declared
     assert doc_coverage.undocumented(declared, document) == []
 
 
@@ -708,3 +711,41 @@ def test_agent_engine_staging_bucket_and_access_registration():
     assert "force_destroy               = false" in storage
     assert 'output "agent_engine_staging_bucket"' in outputs
     assert '"${var.project_id}-agent-engine-staging" = google_storage_bucket.agent_engine_staging.name' in access
+
+
+def test_release_eval_identity_and_job_configuration():
+    manifest = json.loads((ROOT / "infra/terraform/bootstrap/identities.json").read_text())
+    accounts = manifest["service_accounts"]
+    github_tf = (ROOT / "infra/terraform/bootstrap/github.tf").read_text()
+    release_eval_tf = (ROOT / "infra/terraform/main/release_eval.tf").read_text()
+    access_tf = (ROOT / "infra/terraform/main/access.tf").read_text()
+
+    sa = accounts["forseti-release-eval"]
+    assert sa["project_roles"] == ["aiplatform.user", "run.viewer", "logging.viewer"]
+    assert sa["act_as"] == []
+    assert sa["workflow"] == {
+        "file": "release-eval.yml",
+        "environment": None,
+        "events": ["workflow_dispatch", "issue_comment", "schedule"],
+    }
+    assert "aiplatform.viewer" in accounts["forseti-verifier"]["project_roles"]
+    assert exit_criteria._resource_mutators(manifest) == ("forseti-deployer", "forseti-tf-apply")
+
+    grants = {(g["kind"], g["resource"], g["member"], g["role"]) for g in manifest["resource_grants"]}
+    assert ("job", "forseti-release-eval", "forseti-release-eval", "run.jobsExecutorWithOverrides") in grants
+    assert ("bucket", "forseti-505116-artifacts", "forseti-release-eval", "storage.legacyBucketReader") in grants
+    assert ("bucket", "forseti-505116-artifacts", "forseti-release-eval", "storage.objectViewer") in grants
+    assert "GCP_RELEASE_EVAL_SA" in github_tf
+
+    assert 'resource "google_cloud_run_v2_job" "release_eval"' in release_eval_tf
+    assert 'name                = "forseti-release-eval"' in release_eval_tf
+    assert 'command = ["python", "-m", "scripts.cloud_system_judges"]' in release_eval_tf
+    assert "CONFIRM_COST" not in {
+        line.split("=")[0].strip()
+        for line in release_eval_tf.splitlines()
+        if "=" in line and not line.strip().startswith("#")
+    }
+    assert 'mount_path = "/gcs"' in release_eval_tf
+    assert 'mount_path = "/cloudsql"' in release_eval_tf
+    assert re.search(r'"forseti-release-eval"\s*=\s*google_cloud_run_v2_job\.release_eval\.name', access_tf)
+    assert 'resource "google_cloud_run_v2_job_iam_binding" "release_eval_invoker"' in access_tf
