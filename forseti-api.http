@@ -1,23 +1,8 @@
 # Cloud Run via `make cloud-proxy`: http://127.0.0.1:8080
 # Local dev (`make up`): http://localhost:8000
 @baseUrl = http://127.0.0.1:8080
-@symbol = NVDA
+@symbol = MSFT  
 @runId = replace-with-run-id
-
-### Welcome
-GET {{baseUrl}}/
-
-### Health check
-GET {{baseUrl}}/healthz
-
-### Health check alias
-GET {{baseUrl}}/health
-
-### Liveness check
-GET {{baseUrl}}/livez
-
-### Liveness check alias
-GET {{baseUrl}}/live
 
 ### Analyze a ticker (uses latest available data)
 # Optional query parameters: include_trace=true|false, pipeline=linear|agentic.
@@ -34,7 +19,7 @@ POST {{baseUrl}}/analyze?include_trace=true
 Content-Type: application/json
 
 {
-  "ticker": "NVDA"
+  "ticker": "AMD"
 }
 
 ### Demo ticker 2: LMT
@@ -42,15 +27,7 @@ POST {{baseUrl}}/analyze?include_trace=true
 Content-Type: application/json
 
 {
-  "ticker": "LMT"
-}
-
-### Demo ticker 3: OKLO
-POST {{baseUrl}}/analyze?include_trace=true
-Content-Type: application/json
-
-{
-  "ticker": "OKLO"
+  "ticker": "PLTR"
 }
 
 ### Screen the universe
