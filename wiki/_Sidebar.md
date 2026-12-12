@@ -17,6 +17,7 @@
 - [Agent-Layer Loose Ends](Execution-Plan-Agent-Layer-Loose-Ends)
 
 **Architecture & ADRs**
+- [System Architecture](System-Architecture)
 - [Supervisor Pattern](Supervisor-Pattern)
 - [Sequential Pipeline Pattern](Sequential-Pipeline-Pattern)
 - [Blackboard Pattern](Blackboard-Pattern)
