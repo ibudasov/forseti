@@ -25,6 +25,7 @@ from scripts.cloud_scorecard import (
     gcp5,
     gcp6,
     gemini_enterprise,
+    release_eval,
 )
 from scripts.cloud_scorecard.environment import (
     CloudQueryError,
@@ -903,7 +904,7 @@ class TestMarkdown:
         markdown = self.render()
 
         assert "Commit `abc1234` · Cloud Run revision `forseti-api-00012-abc`" in markdown
-        assert "✅ 16 · ❌ 8 · ⏳ 19 · ➖ 2" in markdown
+        assert "✅ 16 · ❌ 8 · ⏳ 21 · ➖ 2" in markdown
 
     def test_full_run_includes_paid_checks(self):
         assert "➖ 0" in self.render(include_paid=True)
@@ -2545,3 +2546,248 @@ class TestGeminiEnterprise:
         assert "✅ 2 · ❌ 4 · ⏳ 0 · ➖ 0" in markdown
         for leaked in ("@", ".iam.gserviceaccount.com", "123456789012", "9876543210987654321", "gs://", "https://"):
             assert leaked not in markdown
+
+
+RELEASE_EVAL_JOB_DESCRIBE = ("run", "jobs", "describe", "forseti-release-eval")
+RELEASE_EVAL_JOB_POLICY = ("run", "jobs", "get-iam-policy", "forseti-release-eval")
+
+
+def _release_eval_environment(
+    *,
+    gcloud_overrides: Dict[Tuple[str, ...], Any] | None = None,
+) -> Environment:
+    sa_email = f"forseti-release-eval@{PROJECT}.iam.gserviceaccount.com"
+    sa_member = f"serviceAccount:{sa_email}"
+    gcloud_routes: Dict[Tuple[str, ...], Any] = {
+        RELEASE_EVAL_JOB_DESCRIBE: fixture("release_eval_job"),
+        SERVICE_ACCOUNTS: [*fixture("service_accounts"), {"email": sa_email}],
+        RELEASE_EVAL_JOB_POLICY: {
+            "bindings": [
+                {"role": "roles/run.jobsExecutorWithOverrides", "members": [sa_member]},
+                {"role": "roles/run.invoker", "members": []},
+            ]
+        },
+        PROJECT_POLICY: {
+            "bindings": [
+                {"role": "roles/aiplatform.user", "members": [sa_member]},
+                {"role": "roles/run.viewer", "members": [sa_member]},
+                {"role": "roles/logging.viewer", "members": [sa_member]},
+            ]
+        },
+    }
+    if gcloud_overrides:
+        gcloud_routes = {
+            **gcloud_overrides,
+            **{k: v for k, v in gcloud_routes.items() if k not in gcloud_overrides},
+        }
+    return environment(gcloud_routes)
+
+
+class TestReleaseEval:
+    def test_happy_path_passes_all_release_eval_checks(self):
+        env = _release_eval_environment()
+
+        for check in release_eval.CHECKS:
+            outcome = check.run(env)
+            assert outcome.status is Status.PASS, f"{check.identifier} failed: {outcome.detail}"
+            _assert_redacted(outcome.detail)
+
+    def test_job_pending_when_missing(self):
+        outcome = release_eval.check_job(_release_eval_environment(gcloud_overrides={RELEASE_EVAL_JOB_DESCRIBE: None}))
+
+        assert outcome.status is Status.PENDING
+        _assert_redacted(outcome.detail)
+
+    def test_job_misconfigured_fixture_fails_with_redacted_detail(self):
+        outcome = release_eval.check_job(
+            _release_eval_environment(gcloud_overrides={RELEASE_EVAL_JOB_DESCRIBE: fixture("release_eval_job_misconfigured")})
+        )
+
+        assert outcome.status is Status.FAIL
+        for expected in (
+            "unexpected service account",
+            "static CONFIRM_COST must not be set",
+            "SYSTEM_JUDGES_REPORT_PATH",
+            "wrong artifacts bucket mount",
+            "missing /cloudsql mount",
+        ):
+            assert expected in outcome.detail
+        _assert_redacted(outcome.detail)
+
+    def test_job_accepts_csi_bucket_and_cloudsql_annotation(self):
+        job_payload = fixture("release_eval_job")
+        spec = job_payload["spec"]["template"]["spec"]["template"]["spec"]
+        spec["containers"][0]["volumeMounts"] = [{"name": "artifacts", "mountPath": "/gcs"}]
+        spec["volumes"] = [{"name": "artifacts", "csi": {"volumeAttributes": {"bucketName": f"{PROJECT}-artifacts"}}}]
+        job_payload["spec"]["template"]["metadata"] = {
+            "annotations": {"run.googleapis.com/cloudsql-instances": f"{PROJECT}:europe-west4:forseti-pg"}
+        }
+
+        outcome = release_eval.check_job(_release_eval_environment(gcloud_overrides={RELEASE_EVAL_JOB_DESCRIBE: job_payload}))
+
+        assert outcome.status is Status.PASS
+        _assert_redacted(outcome.detail)
+
+    def test_iam_pending_when_sa_job_policy_or_project_policy_missing(self):
+        assert (
+            release_eval.check_iam(
+                _release_eval_environment(gcloud_overrides={SERVICE_ACCOUNTS: fixture("service_accounts")})
+            ).status
+            is Status.PENDING
+        )
+        assert (
+            release_eval.check_iam(_release_eval_environment(gcloud_overrides={RELEASE_EVAL_JOB_POLICY: None})).status
+            is Status.PENDING
+        )
+        assert (
+            release_eval.check_iam(_release_eval_environment(gcloud_overrides={PROJECT_POLICY: None})).status
+            is Status.PENDING
+        )
+
+    @pytest.mark.parametrize(
+        ("project_role", "expected_fragment"),
+        [
+            ("roles/aiplatform.viewer", "lacks unconditional roles/aiplatform.user"),
+            ("roles/run.developer", "holds forbidden mutating or data-plane role"),
+            ("roles/secretmanager.secretAccessor", "holds forbidden mutating or data-plane role"),
+        ],
+    )
+    def test_iam_fails_on_project_role_violations(self, project_role, expected_fragment):
+        sa_member = f"serviceAccount:forseti-release-eval@{PROJECT}.iam.gserviceaccount.com"
+        job_bindings = [{"role": "roles/run.jobsExecutorWithOverrides", "members": [sa_member]}]
+        outcome = release_eval.check_iam(
+            _release_eval_environment(
+                gcloud_overrides={
+                    PROJECT_POLICY: {"bindings": [{"role": project_role, "members": [sa_member]}]},
+                    RELEASE_EVAL_JOB_POLICY: {"bindings": job_bindings},
+                }
+            )
+        )
+
+        assert outcome.status is Status.FAIL
+        assert expected_fragment in outcome.detail
+        _assert_redacted(outcome.detail)
+
+    def test_iam_fails_when_override_executor_missing_or_run_invoker_nonempty(self):
+        sa_member = f"serviceAccount:forseti-release-eval@{PROJECT}.iam.gserviceaccount.com"
+        outcome = release_eval.check_iam(
+            _release_eval_environment(
+                gcloud_overrides={
+                    RELEASE_EVAL_JOB_POLICY: {
+                        "bindings": [
+                            {"role": "roles/run.invoker", "members": [sa_member]},
+                        ]
+                    }
+                }
+            )
+        )
+
+        assert outcome.status is Status.FAIL
+        assert "lacks roles/run.jobsExecutorWithOverrides" in outcome.detail
+        assert "must have zero members on roles/run.invoker" in outcome.detail
+        _assert_redacted(outcome.detail)
+
+    @pytest.mark.parametrize(
+        ("bad_sa", "expected_fragment"),
+        [
+            (f"forseti-verifier@{PROJECT}.iam.gserviceaccount.com", "unexpected service account"),
+            ("123456789012-compute@developer.gserviceaccount.com", "unexpected service account"),
+        ],
+    )
+    def test_job_rejects_wrong_service_accounts_and_redacts_details(self, bad_sa, expected_fragment):
+        job_payload = fixture("release_eval_job")
+        spec = job_payload["spec"]["template"]["spec"]["template"]["spec"]
+        spec["serviceAccountName"] = bad_sa
+
+        outcome = release_eval.check_job(
+            _release_eval_environment(gcloud_overrides={RELEASE_EVAL_JOB_DESCRIBE: job_payload})
+        )
+
+        assert outcome.status is Status.FAIL
+        assert expected_fragment in outcome.detail
+        assert bad_sa not in outcome.detail
+        assert "123456789012" not in outcome.detail
+        _assert_redacted(outcome.detail)
+
+    def test_job_rejects_static_confirm_cost_and_missing_mounts_individually(self):
+        with_confirm = fixture("release_eval_job")
+        with_confirm["spec"]["template"]["spec"]["template"]["spec"]["containers"][0]["env"].append(
+            {"name": "CONFIRM_COST", "value": "yes"}
+        )
+        res_cost = release_eval.check_job(
+            _release_eval_environment(gcloud_overrides={RELEASE_EVAL_JOB_DESCRIBE: with_confirm})
+        )
+        assert res_cost.status is Status.FAIL
+        assert "static CONFIRM_COST must not be set" in res_cost.detail
+
+        no_sql = fixture("release_eval_job")
+        no_sql["spec"]["template"]["spec"]["template"]["spec"]["containers"][0]["volumeMounts"] = [
+            {"name": "artifacts", "mountPath": "/gcs"}
+        ]
+        res_sql = release_eval.check_job(
+            _release_eval_environment(gcloud_overrides={RELEASE_EVAL_JOB_DESCRIBE: no_sql})
+        )
+        assert res_sql.status is Status.FAIL
+        assert "missing /cloudsql mount" in res_sql.detail
+
+        no_gcs = fixture("release_eval_job")
+        no_gcs["spec"]["template"]["spec"]["template"]["spec"]["containers"][0]["volumeMounts"] = [
+            {"name": "cloudsql", "mountPath": "/cloudsql"}
+        ]
+        res_gcs = release_eval.check_job(
+            _release_eval_environment(gcloud_overrides={RELEASE_EVAL_JOB_DESCRIBE: no_gcs})
+        )
+        assert res_gcs.status is Status.FAIL
+        assert "missing /gcs mount" in res_gcs.detail
+
+    @pytest.mark.parametrize("invoker_member", ["allUsers", "allAuthenticatedUsers", "user:attacker@example.com"])
+    def test_iam_rejects_public_or_extra_run_invoker_members(self, invoker_member):
+        sa_member = f"serviceAccount:forseti-release-eval@{PROJECT}.iam.gserviceaccount.com"
+        outcome = release_eval.check_iam(
+            _release_eval_environment(
+                gcloud_overrides={
+                    RELEASE_EVAL_JOB_POLICY: {
+                        "bindings": [
+                            {"role": "roles/run.jobsExecutorWithOverrides", "members": [sa_member]},
+                            {"role": "roles/run.invoker", "members": [invoker_member]},
+                        ]
+                    }
+                }
+            )
+        )
+
+        assert outcome.status is Status.FAIL
+        assert "must have zero members on roles/run.invoker" in outcome.detail
+        assert invoker_member not in outcome.detail
+        _assert_redacted(outcome.detail)
+
+    def test_iam_rejects_conditional_bindings_and_checks_mutators(self):
+        sa_member = f"serviceAccount:forseti-release-eval@{PROJECT}.iam.gserviceaccount.com"
+        outcome = release_eval.check_iam(
+            _release_eval_environment(
+                gcloud_overrides={
+                    PROJECT_POLICY: {
+                        "bindings": [
+                            {"role": "roles/aiplatform.user", "members": [sa_member], "condition": {"expression": "true"}}
+                        ]
+                    },
+                    RELEASE_EVAL_JOB_POLICY: {
+                        "bindings": [
+                            {
+                                "role": "roles/run.jobsExecutorWithOverrides",
+                                "members": [sa_member],
+                                "condition": {"expression": "true"},
+                            }
+                        ]
+                    },
+                }
+            )
+        )
+
+        assert outcome.status is Status.FAIL
+        assert "lacks unconditional roles/aiplatform.user" in outcome.detail
+        assert "lacks roles/run.jobsExecutorWithOverrides" in outcome.detail
+        _assert_redacted(outcome.detail)
+
+        repo_manifest = json.loads((ROOT / "infra/terraform/bootstrap/identities.json").read_text())
+        assert "forseti-release-eval" not in exit_criteria._resource_mutators(repo_manifest)

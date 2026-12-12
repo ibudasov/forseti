@@ -20,8 +20,8 @@ run "workload_plan" {
     condition = (
       length(google_secret_manager_secret_iam_member.grants) == 6 &&
       length(google_cloud_run_v2_service_iam_member.grants) == 4 &&
-      length(google_cloud_run_v2_job_iam_member.grants) == 3 &&
-      length(google_storage_bucket_iam_member.grants) == 7
+      length(google_cloud_run_v2_job_iam_member.grants) == 4 &&
+      length(google_storage_bucket_iam_member.grants) == 9
     )
     error_message = "Secret accessors, private API invokers, job invokers/executors and bucket grants must match identities.json."
   }
@@ -65,6 +65,45 @@ run "workload_plan" {
       length(google_cloud_run_v2_job_iam_binding.trust_check_invoker.members) == 0
     )
     error_message = "The trust-check job must not grant the broader run.invoker role."
+  }
+  assert {
+    condition = toset([
+      for grant in local.resource_grants :
+      grant.member
+      if grant.kind == "job" && grant.resource == "forseti-release-eval" && grant.role == "run.jobsExecutorWithOverrides"
+    ]) == toset(["forseti-release-eval"])
+    error_message = "Only forseti-release-eval may execute the release-eval job with overrides so CONFIRM_COST stays out of the job."
+  }
+  assert {
+    condition = (
+      google_cloud_run_v2_job_iam_binding.release_eval_invoker.role == "roles/run.invoker" &&
+      length(google_cloud_run_v2_job_iam_binding.release_eval_invoker.members) == 0
+    )
+    error_message = "The release-eval job must not grant the broader run.invoker role."
+  }
+  assert {
+    condition = (
+      google_cloud_run_v2_job.release_eval.name == "forseti-release-eval" &&
+      google_cloud_run_v2_job.release_eval.template[0].task_count == 1 &&
+      google_cloud_run_v2_job.release_eval.template[0].template[0].max_retries == 0 &&
+      google_cloud_run_v2_job.release_eval.template[0].template[0].timeout == "1800s" &&
+      startswith(google_cloud_run_v2_job.release_eval.template[0].template[0].service_account, "forseti-jobs@") &&
+      tolist(google_cloud_run_v2_job.release_eval.template[0].template[0].containers[0].command) == tolist(["python", "-m", "scripts.cloud_system_judges"]) &&
+      !contains([for value in google_cloud_run_v2_job.release_eval.template[0].template[0].containers[0].env : value.name], "CONFIRM_COST") &&
+      contains([for value in google_cloud_run_v2_job.release_eval.template[0].template[0].containers[0].env : value.name == "OTEL_SERVICE_NAME" && value.value == "forseti-release-eval"], true) &&
+      contains([for value in google_cloud_run_v2_job.release_eval.template[0].template[0].containers[0].env : value.name == "SYSTEM_JUDGES_REPORT_PATH" && value.value == "/gcs/reports/release-eval/system-judges-latest.json"], true) &&
+      contains([for value in google_cloud_run_v2_job.release_eval.template[0].template[0].containers[0].env : value.name == "DATABASE_URL" && value.value_source[0].secret_key_ref[0].secret == "forseti-database-url"], true) &&
+      tolist([for volume in google_cloud_run_v2_job.release_eval.template[0].template[0].volumes : volume.name]) ==
+      sort([for volume in google_cloud_run_v2_job.release_eval.template[0].template[0].volumes : volume.name]) &&
+      [for mount in google_cloud_run_v2_job.release_eval.template[0].template[0].containers[0].volume_mounts : mount.name] ==
+      [for volume in google_cloud_run_v2_job.release_eval.template[0].template[0].volumes : volume.name] &&
+      { for mount in google_cloud_run_v2_job.release_eval.template[0].template[0].containers[0].volume_mounts : mount.name => mount.mount_path } ==
+      { artifacts = "/gcs", cloudsql = "/cloudsql" } &&
+      length(google_cloud_run_v2_job.release_eval.template[0].template[0].volumes[0].gcs) == 1 &&
+      google_cloud_run_v2_job.release_eval.template[0].template[0].volumes[0].gcs[0].bucket == google_storage_bucket.artifacts.name &&
+      length(google_cloud_run_v2_job.release_eval.template[0].template[0].volumes[1].cloud_sql_instance) == 1
+    )
+    error_message = "The release-eval job must run as forseti-jobs with alphabetical /gcs and /cloudsql mounts and must not pre-approve its own cost."
   }
   assert {
     condition = (

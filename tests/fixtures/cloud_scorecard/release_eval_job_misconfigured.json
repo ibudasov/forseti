@@ -1,0 +1,31 @@
+{
+  "metadata": {
+    "name": "forseti-release-eval"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "template": {
+          "spec": {
+            "serviceAccountName": "forseti-api@forseti-test.iam.gserviceaccount.com",
+            "containers": [
+              {
+                "command": ["python", "-m", "scripts.cloud_system_judges"],
+                "env": [
+                  {"name": "CONFIRM_COST", "value": "yes"},
+                  {"name": "SYSTEM_JUDGES_REPORT_PATH", "value": "/tmp/wrong.json"}
+                ],
+                "volumeMounts": [
+                  {"name": "artifacts", "mountPath": "/gcs"}
+                ]
+              }
+            ],
+            "volumes": [
+              {"name": "artifacts", "gcs": {"bucket": "wrong-bucket"}}
+            ]
+          }
+        }
+      }
+    }
+  }
+}

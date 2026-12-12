@@ -67,6 +67,7 @@ both layers, this generated documentation, and future live IAM verification
 | `forseti-tf-apply` | Approved infrastructure applies; no identity or billing administration | run.admin, cloudsql.admin, secretmanager.admin, artifactregistry.admin, cloudscheduler.admin, monitoring.editor, logging.configWriter, discoveryengine.admin, aiplatform.admin, storage.admin (exclude_state_bucket) | forseti-api, forseti-jobs, forseti-housekeeping, forseti-scheduler | infra.yml on main; gcp-infra |
 | `forseti-deployer` | Deploy application images and conversational agent from main | run.developer, artifactregistry.writer, aiplatform.user, discoveryengine.editor | forseti-api, forseti-jobs, forseti-housekeeping, forseti-conversational-agent | deploy.yml on main; gcp-dev |
 | `forseti-verifier` | Read-only verification; may execute the trust job with CONFIRM_COST; no secret values or table data | run.viewer, cloudsql.viewer, secretmanager.viewer, iam.securityReviewer, iam.workloadIdentityPoolViewer, logging.viewer, monitoring.viewer, cloudtrace.user, cloudscheduler.viewer, artifactregistry.reader, aiplatform.viewer, discoveryengine.viewer, serviceusage.serviceUsageViewer | None | ops.yml on main; no environment |
+| `forseti-release-eval` | Owner-triggered release-eval workflow; Vertex AI LLM judges and Cloud Run eval job execution | aiplatform.user, run.viewer, logging.viewer | None | release-eval.yml on main; no environment |
 
 | State identity | Role | Object prefix |
 |---|---|---|
@@ -88,11 +89,14 @@ both layers, this generated documentation, and future live IAM verification
 | service | forseti-api | forseti-verifier | run.invoker |
 | service | forseti-api | forseti-conversational-agent | run.invoker |
 | job | forseti-trust-check | forseti-verifier | run.jobsExecutorWithOverrides |
+| job | forseti-release-eval | forseti-release-eval | run.jobsExecutorWithOverrides |
 | job | forseti-daily-refresh | forseti-scheduler | run.invoker |
 | job | forseti-daily-refresh | forseti-verifier | run.invoker |
 | bucket | forseti-505116-artifacts | forseti-jobs | storage.objectUser |
 | bucket | forseti-505116-artifacts | forseti-verifier | storage.legacyBucketReader |
 | bucket | forseti-505116-artifacts | forseti-verifier | storage.objectViewer |
+| bucket | forseti-505116-artifacts | forseti-release-eval | storage.legacyBucketReader |
+| bucket | forseti-505116-artifacts | forseti-release-eval | storage.objectViewer |
 | bucket | forseti-505116-agent-engine-staging | forseti-deployer | storage.legacyBucketReader |
 | bucket | forseti-505116-agent-engine-staging | forseti-deployer | storage.objectUser |
 | bucket | forseti-505116-agent-engine-staging | forseti-conversational-agent | storage.objectViewer |
@@ -137,7 +141,7 @@ single-owner project would deadlock.
 
 Bootstrap configures these repository variables:
 `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WIF_PROVIDER`, `GCP_TF_PLAN_SA`,
-`GCP_TF_APPLY_SA`, `GCP_DEPLOYER_SA`, `GCP_VERIFIER_SA`,
+`GCP_TF_APPLY_SA`, `GCP_DEPLOYER_SA`, `GCP_VERIFIER_SA`, `GCP_RELEASE_EVAL_SA`,
 `GCP_ARTIFACT_REPO`, `TF_STATE_BUCKET`.
 It also configures the masked repository secret `OWNER_EMAIL`, passed to
 workload plans/applies as `TF_VAR_owner_email`.
