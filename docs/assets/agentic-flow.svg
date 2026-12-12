@@ -1,0 +1,427 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 876" width="1200" height="876" role="img" aria-labelledby="diagram-title diagram-desc">
+  <title id="diagram-title">Forseti — End-to-End Agentic Architecture</title>
+  <desc id="diagram-desc">Google-style architecture diagram of Forseti's end-to-end agentic flow: Gemini Enterprise and Vertex AI Agent Engine conversational agent calling private Cloud Run forseti-api over ID-token HTTPS into the Deterministic Baseline and Google ADK SequentialAgent typed blackboard spine with ParallelAgent specialist fan-out, sequential policy fold, cross-domain tension lookup, typed Decision Synthesizer, and Critic/Guardrail with bounded 1-step revision loop.</desc>
+
+  <defs>
+    <style>
+      .font-sans { font-family: 'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .font-mono { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+
+    <clipPath id="canvas-clip">
+      <rect x="0" y="0" width="1200" height="876" rx="16" ry="16"/>
+    </clipPath>
+
+    <filter id="card-shadow" x="-6%" y="-6%" width="112%" height="118%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="2.5" flood-color="#202124" flood-opacity="0.07"/>
+    </filter>
+
+    <!-- Arrowheads -->
+    <marker id="arrow-gray" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#5F6368"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#1A73E8"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#D93025"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8 5 L 1 8.5 z" fill="#E37400"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#1E8E3E"/>
+    </marker>
+  </defs>
+
+  <!-- Crisp white rounded canvas (ensures legibility on both GitHub Light & Dark themes) -->
+  <g clip-path="url(#canvas-clip)">
+    <rect x="0" y="0" width="1200" height="876" fill="#FFFFFF"/>
+    <!-- Signature 4-color Google top accent stripe -->
+    <rect x="0" y="0" width="300" height="4" fill="#4285F4"/>
+    <rect x="300" y="0" width="300" height="4" fill="#EA4335"/>
+    <rect x="600" y="0" width="300" height="4" fill="#FBBC04"/>
+    <rect x="900" y="0" width="300" height="4" fill="#34A853"/>
+  </g>
+  <rect x="0.75" y="0.75" width="1198.5" height="874.5" rx="15.5" ry="15.5" fill="none" stroke="#DADCE0" stroke-width="1.5"/>
+
+  <!-- ==================== HEADER ==================== -->
+  <g class="font-sans">
+    <text x="32" y="42" font-size="20" font-weight="600" fill="#202124" letter-spacing="-0.2">Forseti — End-to-End Agentic Architecture</text>
+    <text x="32" y="63" font-size="12" fill="#5F6368">Google ADK · Vertex AI Agent Engine · Unified Typed Blackboard Spine · Downgrade-Only Authority</text>
+
+    <!-- Legend pills (right-aligned to x=1168) -->
+    <g transform="translate(662, 34)">
+      <rect x="0" y="0" width="132" height="24" rx="12" fill="#E8F0FE" stroke="#AECBFA" stroke-width="1"/>
+      <circle cx="13" cy="12" r="4" fill="#1A73E8"/>
+      <text x="23" y="16" font-size="11" font-weight="500" fill="#1967D2">ADK / LLM Agent</text>
+
+      <rect x="140" y="0" width="110" height="24" rx="12" fill="#E6F4EA" stroke="#A8DAB5" stroke-width="1"/>
+      <circle cx="153" cy="12" r="4" fill="#1E8E3E"/>
+      <text x="163" y="16" font-size="11" font-weight="500" fill="#137333">Deterministic</text>
+
+      <rect x="258" y="0" width="144" height="24" rx="12" fill="#FEF7E0" stroke="#FDE293" stroke-width="1"/>
+      <circle cx="271" cy="12" r="4" fill="#E37400"/>
+      <text x="281" y="16" font-size="11" font-weight="500" fill="#B06000">Blackboard / RAG</text>
+
+      <rect x="410" y="0" width="96" height="24" rx="12" fill="#FCE8E6" stroke="#F6AEA9" stroke-width="1"/>
+      <circle cx="423" cy="12" r="4" fill="#D93025"/>
+      <text x="433" y="16" font-size="11" font-weight="500" fill="#C5221F">Guardrail</text>
+    </g>
+
+    <line x1="32" y1="80" x2="1168" y2="80" stroke="#ECEFF1" stroke-width="1"/>
+  </g>
+
+  <!-- ==================== BAND 1: CONVERSATIONAL & ENTERPRISE LAYER ==================== -->
+  <g class="font-sans">
+    <!-- Dashed zone -->
+    <rect x="32" y="102" width="1136" height="128" rx="12" fill="#F8FAFD" stroke="#AECBFA" stroke-width="1.25" stroke-dasharray="6 4"/>
+    <rect x="48" y="91" width="356" height="22" rx="11" fill="#E8F0FE" stroke="#AECBFA" stroke-width="1"/>
+    <text x="60" y="106" font-size="10.5" font-weight="600" fill="#1967D2" letter-spacing="0.4">CONVERSATIONAL &amp; ENTERPRISE LAYER · GOOGLE CLOUD</text>
+
+    <!-- Card 1: Authorized User -->
+    <g filter="url(#card-shadow)">
+      <rect x="48" y="124" width="176" height="86" rx="10" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1"/>
+      <path d="M 52 126 L 52 208 A 10 10 0 0 1 48 200 L 48 134 A 10 10 0 0 1 52 126 Z" fill="#5F6368"/>
+      <!-- User icon -->
+      <circle cx="76" cy="167" r="16" fill="#F1F3F4"/>
+      <circle cx="76" cy="162" r="4.5" fill="#5F6368"/>
+      <path d="M 67.5 175 C 67.5 170 71 168 76 168 C 81 168 84.5 170 84.5 175" fill="#5F6368"/>
+      <text x="102" y="152" font-size="13" font-weight="600" fill="#202124">Authorized User</text>
+      <text x="102" y="170" font-size="11" fill="#5F6368">Owner / Group</text>
+      <text x="102" y="187" font-size="10.5" fill="#5F6368">Research &amp; Q&amp;A</text>
+    </g>
+
+    <!-- Arrow 1 -> 2 -->
+    <line x1="224" y1="167" x2="302" y2="167" stroke="#5F6368" stroke-width="1.6" marker-end="url(#arrow-gray)"/>
+    <rect x="230" y="146" width="66" height="17" rx="8.5" fill="#FFFFFF" stroke="#DADCE0" stroke-width="0.8"/>
+    <text x="263" y="158" text-anchor="middle" class="font-mono" font-size="8.5" fill="#1967D2">agentspace</text>
+
+    <!-- Card 2: Gemini Enterprise -->
+    <g filter="url(#card-shadow)">
+      <rect x="304" y="124" width="228" height="86" rx="10" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1"/>
+      <path d="M 308 126 L 308 208 A 10 10 0 0 1 304 200 L 304 134 A 10 10 0 0 1 308 126 Z" fill="#4285F4"/>
+      <!-- Sparkle icon -->
+      <circle cx="332" cy="167" r="16" fill="#E8F0FE"/>
+      <path d="M 332 156 L 334.8 164.2 L 343 167 L 334.8 169.8 L 332 178 L 329.2 169.8 L 321 167 L 329.2 164.2 Z" fill="#1A73E8"/>
+      <text x="358" y="150" font-size="13" font-weight="600" fill="#202124">Gemini Enterprise</text>
+      <text x="358" y="168" font-size="11" fill="#5F6368">Discovery Engine (eu)</text>
+      <text x="358" y="186" font-size="10.5" fill="#5F6368">NO_CONTENT · Cloud Audit</text>
+    </g>
+
+    <!-- Arrow 2 -> 3 -->
+    <line x1="532" y1="167" x2="616" y2="167" stroke="#5F6368" stroke-width="1.6" marker-end="url(#arrow-gray)"/>
+    <rect x="537" y="146" width="74" height="17" rx="8.5" fill="#FFFFFF" stroke="#DADCE0" stroke-width="0.8"/>
+    <text x="574" y="158" text-anchor="middle" class="font-mono" font-size="8.5" fill="#1967D2">aiplatform</text>
+
+    <!-- Card 3: Conversational Agent -->
+    <g filter="url(#card-shadow)">
+      <rect x="618" y="124" width="338" height="86" rx="10" fill="#FFFFFF" stroke="#AECBFA" stroke-width="1.2"/>
+      <path d="M 622 126 L 622 208 A 10 10 0 0 1 618 200 L 618 134 A 10 10 0 0 1 622 126 Z" fill="#1A73E8"/>
+      <!-- Chat/Agent icon -->
+      <circle cx="646" cy="167" r="16" fill="#E8F0FE"/>
+      <rect x="637" y="159" width="18" height="13" rx="3.5" fill="none" stroke="#1A73E8" stroke-width="1.8"/>
+      <path d="M 641 172 L 640 177 L 646 172" fill="#1A73E8"/>
+      <circle cx="643" cy="165.5" r="1.4" fill="#1A73E8"/>
+      <circle cx="649" cy="165.5" r="1.4" fill="#1A73E8"/>
+      <text x="672" y="148" font-size="13" font-weight="600" fill="#202124">Conversational Agent</text>
+      <rect x="844" y="135" width="98" height="18" rx="9" fill="#E8F0FE"/>
+      <text x="893" y="147.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1967D2">ADK LlmAgent</text>
+      <text x="672" y="167" font-size="11" fill="#5F6368">Vertex AI Agent Engine · OpenAPIToolset</text>
+      <text x="672" y="186" font-size="10.2" font-weight="500" fill="#C5221F">Verbatim risk guardrails · zero DB/Secret IAM</text>
+    </g>
+
+    <!-- Card 4: Direct API / Ops Callers -->
+    <g filter="url(#card-shadow)">
+      <rect x="980" y="124" width="172" height="86" rx="10" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" stroke-dasharray="4 3"/>
+      <path d="M 984 126 L 984 208 A 10 10 0 0 1 980 200 L 980 134 A 10 10 0 0 1 984 126 Z" fill="#34A853"/>
+      <!-- Terminal icon -->
+      <circle cx="1007" cy="167" r="15" fill="#E6F4EA"/>
+      <path d="M 1001 162 L 1006 167 L 1001 172 M 1008 172 L 1014 172" fill="none" stroke="#1E8E3E" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="1030" y="152" font-size="12.5" font-weight="600" fill="#202124">Direct Callers</text>
+      <text x="1030" y="170" font-size="10.5" fill="#5F6368">Owner CLI / Ops</text>
+      <text x="1030" y="187" font-size="10.5" fill="#5F6368">Paper-trading jobs</text>
+    </g>
+  </g>
+
+  <!-- ==================== BAND 2: PRIVATE ANALYSIS SERVICE (forseti-api) ==================== -->
+  <g class="font-sans">
+    <rect x="32" y="290" width="1136" height="432" rx="12" fill="#F8F9FA" stroke="#DADCE0" stroke-width="1.5"/>
+    <!-- Positioned to right of x=142 so the blue incoming HTTPS line never passes behind the pill! -->
+    <rect x="180" y="279" width="332" height="22" rx="11" fill="#E6F4EA" stroke="#A8DAB5" stroke-width="1"/>
+    <text x="192" y="294" font-size="10.5" font-weight="600" fill="#137333" letter-spacing="0.4">PRIVATE ANALYSIS SERVICE · forseti-api (CLOUD RUN)</text>
+
+    <!-- STEP 0: Deterministic Baseline Card -->
+    <g filter="url(#card-shadow)">
+      <rect x="48" y="324" width="188" height="242" rx="10" fill="#FFFFFF" stroke="#A8DAB5" stroke-width="1.4"/>
+      <!-- Curved top 4px accent bar hugging rx=10 corners -->
+      <path d="M 58 324 L 226 324 A 10 10 0 0 1 234 328 L 50 328 A 10 10 0 0 1 58 324 Z" fill="#34A853"/>
+      <!-- Shield icon + title -->
+      <circle cx="72" cy="355" r="14" fill="#E6F4EA"/>
+      <path d="M 72 346 L 79 349.5 L 79 356 C 79 360.5 75.8 363.5 72 365 C 68.2 363.5 65 360.5 65 356 L 65 349.5 Z" fill="none" stroke="#1E8E3E" stroke-width="1.7" stroke-linejoin="round"/>
+      <path d="M 69 355.5 L 71.2 357.8 L 75.5 353" fill="none" stroke="#1E8E3E" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+
+      <text x="94" y="352" font-size="13" font-weight="600" fill="#202124">Deterministic</text>
+      <text x="94" y="368" font-size="13" font-weight="600" fill="#202124">Baseline</text>
+      <text x="62" y="388" font-size="10.5" font-weight="600" fill="#137333">Rules &amp; Risk Engine</text>
+
+      <line x1="62" y1="398" x2="222" y2="398" stroke="#E6F4EA" stroke-width="1.2"/>
+
+      <circle cx="68" cy="416" r="2.5" fill="#34A853"/>
+      <text x="78" y="420" font-size="10.6" fill="#3C4043">Data freshness gate</text>
+
+      <circle cx="68" cy="437" r="2.5" fill="#34A853"/>
+      <text x="78" y="441" font-size="10.6" fill="#3C4043">Hard vetoes (VIX, RSI, etc.)</text>
+
+      <circle cx="68" cy="458" r="2.5" fill="#34A853"/>
+      <text x="78" y="462" font-size="10.6" fill="#3C4043">Checklist score &amp; verdict</text>
+
+      <circle cx="68" cy="479" r="2.5" fill="#34A853"/>
+      <text x="78" y="483" font-size="10.6" fill="#3C4043">Locked risk math &amp; size</text>
+
+      <!-- Authority badge -->
+      <rect x="60" y="504" width="164" height="48" rx="8" fill="#E6F4EA" stroke="#A8DAB5" stroke-width="1"/>
+      <text x="142" y="523" text-anchor="middle" font-size="10.5" font-weight="600" fill="#137333">Authoritative Ceiling</text>
+      <text x="142" y="540" text-anchor="middle" font-size="9.5" fill="#1E8E3E">Risk math locked · ADR 002/008</text>
+    </g>
+
+    <!-- Arrow Baseline -> SequentialAgent -->
+    <line x1="236" y1="445" x2="274" y2="445" stroke="#5F6368" stroke-width="1.7" marker-end="url(#arrow-gray)"/>
+    <text x="255" y="437" text-anchor="middle" font-size="9" font-weight="500" fill="#5F6368">agentic</text>
+
+    <!-- ==================== ADK SEQUENTIALAGENT CONTAINER ==================== -->
+    <rect x="276" y="312" width="874" height="274" rx="12" fill="#FFFFFF" stroke="#4285F4" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <rect x="292" y="301" width="466" height="22" rx="11" fill="#E8F0FE" stroke="#8AB4F8" stroke-width="1"/>
+    <text x="304" y="316" font-size="10.5" font-weight="600" fill="#1967D2" letter-spacing="0.3">ADK SEQUENTIALAGENT · trade_analyst_supervisor (fixed control flow · ADR 005)</text>
+
+    <!-- COL 1: PARALLELAGENT (specialist_fan_out) -->
+    <g>
+      <rect x="292" y="340" width="202" height="222" rx="10" fill="#F8FBFF" stroke="#8AB4F8" stroke-width="1.25" stroke-dasharray="4 3"/>
+      <rect x="301" y="330" width="184" height="20" rx="10" fill="#E8F0FE" stroke="#8AB4F8" stroke-width="1"/>
+      <text x="393" y="343.5" text-anchor="middle" font-size="9" font-weight="600" fill="#1967D2">PARALLELAGENT · specialist_fan_out</text>
+
+      <!-- Card 1A: Fundamental Analyst -->
+      <g filter="url(#card-shadow)">
+        <rect x="304" y="360" width="178" height="88" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1"/>
+        <path d="M 308 361.1 L 308 446.9 A 8 8 0 0 1 304 440 L 304 368 A 8 8 0 0 1 308 361.1 Z" fill="#4285F4"/>
+        <text x="318" y="380" font-size="12" font-weight="600" fill="#202124">Fundamental Analyst</text>
+        <text x="318" y="396" font-size="10.3" font-weight="500" fill="#1967D2">Gemini + RAG evidence</text>
+        <text x="318" y="413" font-size="10" fill="#5F6368">Score adj [-2, 0] · downgrade</text>
+        <rect x="318" y="422" width="118" height="17" rx="4" fill="#FEF7E0" stroke="#FDE293" stroke-width="0.8"/>
+        <text x="325" y="434" class="font-mono" font-size="8.8" fill="#B06000">fundamental_view</text>
+      </g>
+
+      <!-- Card 1B: Technical Analyst -->
+      <g filter="url(#card-shadow)">
+        <rect x="304" y="460" width="178" height="88" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1"/>
+        <path d="M 308 461.1 L 308 546.9 A 8 8 0 0 1 304 540 L 304 468 A 8 8 0 0 1 308 461.1 Z" fill="#4285F4"/>
+        <text x="318" y="480" font-size="12" font-weight="600" fill="#202124">Technical Analyst</text>
+        <text x="318" y="496" font-size="10.3" font-weight="500" fill="#1967D2">Gemini + TA indicators</text>
+        <text x="318" y="513" font-size="10" fill="#5F6368">Score adj [-2, 0] · downgrade</text>
+        <rect x="318" y="522" width="106" height="17" rx="4" fill="#FEF7E0" stroke="#FDE293" stroke-width="0.8"/>
+        <text x="325" y="534" class="font-mono" font-size="8.8" fill="#B06000">technical_view</text>
+      </g>
+    </g>
+
+    <!-- Arrow Col 1 -> Col 2A -->
+    <line x1="494" y1="402" x2="514" y2="402" stroke="#5F6368" stroke-width="1.6" marker-end="url(#arrow-gray)"/>
+
+    <!-- COL 2: Policy Fold & Cross-Domain Tension -->
+    <g>
+      <!-- Card 2A: specialist_policy_fold -->
+      <g filter="url(#card-shadow)">
+        <rect x="516" y="356" width="186" height="92" rx="8" fill="#FFFFFF" stroke="#A8DAB5" stroke-width="1.2"/>
+        <path d="M 520 357.1 L 520 446.9 A 8 8 0 0 1 516 440 L 516 364 A 8 8 0 0 1 520 357.1 Z" fill="#34A853"/>
+        <text x="530" y="376" font-size="12.2" font-weight="600" fill="#202124">Policy Fold</text>
+        <text x="530" y="392" class="font-mono" font-size="9" fill="#137333">specialist_policy_fold</text>
+        <text x="530" y="411" font-size="10.2" fill="#3C4043">Sequential fold:</text>
+        <text x="530" y="426" font-size="10.2" font-weight="500" fill="#137333">Rules → Fund → Tech</text>
+        <text x="530" y="440" font-size="9.8" fill="#5F6368">Preserves downgrade ceiling</text>
+      </g>
+
+      <!-- Arrow 2A -> 2B -->
+      <line x1="609" y1="448" x2="609" y2="466" stroke="#5F6368" stroke-width="1.6" marker-end="url(#arrow-gray)"/>
+
+      <!-- Card 2B: cross_domain_tension -->
+      <g filter="url(#card-shadow)">
+        <rect x="516" y="468" width="186" height="92" rx="8" fill="#FFFFFF" stroke="#FDE293" stroke-width="1.2"/>
+        <path d="M 520 469.1 L 520 558.9 A 8 8 0 0 1 516 552 L 516 476 A 8 8 0 0 1 520 469.1 Z" fill="#F9AB00"/>
+        <text x="530" y="488" font-size="12.2" font-weight="600" fill="#202124">Cross-Domain Tension</text>
+        <text x="530" y="504" class="font-mono" font-size="9" fill="#B06000">cross_domain_tension</text>
+        <text x="530" y="523" font-size="10.2" fill="#3C4043">Detects specialist conflict</text>
+        <text x="530" y="538" font-size="10.2" fill="#5F6368">≤ 1 bounded pgvector RAG</text>
+        <text x="530" y="552" font-size="9.8" fill="#5F6368">Point-in-time safe chunks</text>
+      </g>
+    </g>
+
+    <!-- Arrow Col 2B -> Col 3 -->
+    <line x1="702" y1="514" x2="722" y2="514" stroke="#5F6368" stroke-width="1.6" marker-end="url(#arrow-gray)"/>
+
+    <!-- COL 3: Decision Synthesizer -->
+    <g filter="url(#card-shadow)">
+      <rect x="724" y="402" width="194" height="158" rx="8" fill="#FFFFFF" stroke="#AECBFA" stroke-width="1.2"/>
+      <path d="M 728 403.1 L 728 558.9 A 8 8 0 0 1 724 552 L 724 410 A 8 8 0 0 1 728 403.1 Z" fill="#4285F4"/>
+      <rect x="738" y="413" width="124" height="18" rx="9" fill="#E8F0FE"/>
+      <text x="800" y="425.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1967D2">Typed Memo · ADR 009</text>
+      <text x="738" y="449" font-size="12.5" font-weight="600" fill="#202124">Decision Synthesizer</text>
+      <text x="738" y="465" class="font-mono" font-size="9.2" fill="#1967D2">decision_synthesizer</text>
+
+      <circle cx="743" cy="485" r="2.2" fill="#4285F4"/>
+      <text x="752" y="489" font-size="10.2" fill="#3C4043">Typed DecisionMemo (Gemini)</text>
+      <circle cx="743" cy="503" r="2.2" fill="#4285F4"/>
+      <text x="752" y="507" font-size="10.2" fill="#3C4043">Cited metrics &amp; RAG chunks</text>
+      <circle cx="743" cy="521" r="2.2" fill="#4285F4"/>
+      <text x="752" y="525" font-size="10.2" fill="#3C4043">Zero risk/money fields</text>
+      <circle cx="743" cy="539" r="2.2" fill="#4285F4"/>
+      <text x="752" y="543" font-size="10.2" fill="#3C4043">Downgrade-only transition</text>
+    </g>
+
+    <!-- Arrow Col 3 -> Col 4 -->
+    <line x1="918" y1="481" x2="938" y2="481" stroke="#5F6368" stroke-width="1.6" marker-end="url(#arrow-gray)"/>
+
+    <!-- COL 4: Critic / Guardrail -->
+    <g filter="url(#card-shadow)">
+      <rect x="940" y="402" width="194" height="158" rx="8" fill="#FFFFFF" stroke="#F6AEA9" stroke-width="1.2"/>
+      <path d="M 944 403.1 L 944 558.9 A 8 8 0 0 1 940 552 L 940 410 A 8 8 0 0 1 944 403.1 Z" fill="#EA4335"/>
+      <rect x="954" y="413" width="128" height="18" rx="9" fill="#FCE8E6"/>
+      <text x="1018" y="425.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#C5221F">Mandatory Final Gate</text>
+      <text x="954" y="449" font-size="12.5" font-weight="600" fill="#202124">Critic / Guardrail</text>
+      <text x="954" y="465" class="font-mono" font-size="9.2" fill="#C5221F">critic_guardrail</text>
+
+      <circle cx="959" cy="485" r="2.2" fill="#EA4335"/>
+      <text x="968" y="489" font-size="10.2" fill="#3C4043">Deterministic objections</text>
+      <circle cx="959" cy="503" r="2.2" fill="#EA4335"/>
+      <text x="968" y="507" font-size="10.2" fill="#3C4043">Single-call Gemini critique</text>
+      <circle cx="959" cy="521" r="2.2" fill="#EA4335"/>
+      <text x="968" y="525" font-size="10.2" fill="#3C4043">Downgrade / force no_trade</text>
+      <circle cx="959" cy="539" r="2.2" fill="#EA4335"/>
+      <text x="968" y="543" font-size="10.2" fill="#3C4043">0-token post-revision gate</text>
+    </g>
+
+    <!-- BOUNDED REVISION LOOP (above Col 3 & Col 4, zero crossing!) -->
+    <path d="M 1037 402 L 1037 364 Q 1037 356 1029 356 L 829 356 Q 821 356 821 364 L 821 400" fill="none" stroke="#D93025" stroke-width="1.65" stroke-dasharray="5 3" marker-end="url(#arrow-red)"/>
+    <rect x="777" y="344" width="304" height="23" rx="11.5" fill="#FCE8E6" stroke="#F6AEA9" stroke-width="1"/>
+    <text x="929" y="359" text-anchor="middle" font-size="10" font-weight="600" fill="#C5221F">Bounded revise (MAX = 1) → 0-token deterministic gate</text>
+
+    <!-- ==================== TYPED BLACKBOARD CONNECTORS (clean aligned drops) ==================== -->
+    <!-- Deterministic Baseline -> Blackboard -->
+    <path d="M 142 566 L 142 648 Q 142 656 150 656 L 274 656" fill="none" stroke="#E37400" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrow-amber)"/>
+    <rect x="158" y="645" width="96" height="20" rx="10" fill="#FFFFFF" stroke="#FDE293" stroke-width="0.9"/>
+    <text x="206" y="658.5" text-anchor="middle" font-size="9.5" font-weight="500" fill="#B06000">seeds baseline</text>
+
+    <!-- Spine stages <-> Typed Blackboard (aligned y=563..610) -->
+    <line x1="393" y1="564" x2="393" y2="610" stroke="#E37400" stroke-width="1.4" stroke-dasharray="3 3" marker-start="url(#arrow-amber)" marker-end="url(#arrow-amber)"/>
+    <line x1="609" y1="562" x2="609" y2="610" stroke="#E37400" stroke-width="1.4" stroke-dasharray="3 3" marker-start="url(#arrow-amber)" marker-end="url(#arrow-amber)"/>
+    <line x1="821" y1="562" x2="821" y2="610" stroke="#E37400" stroke-width="1.4" stroke-dasharray="3 3" marker-start="url(#arrow-amber)" marker-end="url(#arrow-amber)"/>
+    <line x1="1037" y1="562" x2="1037" y2="610" stroke="#E37400" stroke-width="1.4" stroke-dasharray="3 3" marker-start="url(#arrow-amber)" marker-end="url(#arrow-amber)"/>
+
+    <!-- ==================== TYPED BLACKBOARD BAR (ADK session.state) ==================== -->
+    <g filter="url(#card-shadow)">
+      <rect x="276" y="612" width="874" height="90" rx="10" fill="#FEF7E0" stroke="#F9AB00" stroke-width="1.5"/>
+      <!-- Blackboard icon -->
+      <rect x="294" y="626" width="24" height="20" rx="4" fill="#F9AB00"/>
+      <line x1="299" y1="633" x2="313" y2="633" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/>
+      <line x1="299" y1="639" x2="309" y2="639" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/>
+
+      <text x="328" y="641" font-size="13" font-weight="600" fill="#202124">Typed Blackboard</text>
+      <text x="444" y="641" class="font-mono" font-size="11.2" font-weight="500" fill="#B06000">(ADK session.state)</text>
+      <text x="1132" y="640" text-anchor="end" font-size="10.6" fill="#7A4F01">Validated Pydantic artifacts · indirect state-key coordination · no peer transfers</text>
+
+      <!-- Typed state-key chips (evenly spanning x=294..1132) -->
+      <g class="font-mono" font-size="10" fill="#5F3B00">
+        <rect x="294" y="658" width="134" height="28" rx="6" fill="#FFFFFF" stroke="#F9AB00" stroke-width="0.9"/>
+        <text x="361" y="676" text-anchor="middle">analysis_response</text>
+
+        <rect x="438" y="658" width="130" height="28" rx="6" fill="#FFFFFF" stroke="#F9AB00" stroke-width="0.9"/>
+        <text x="503" y="676" text-anchor="middle">fundamental_view</text>
+
+        <rect x="578" y="658" width="118" height="28" rx="6" fill="#FFFFFF" stroke="#F9AB00" stroke-width="0.9"/>
+        <text x="637" y="676" text-anchor="middle">technical_view</text>
+
+        <rect x="706" y="658" width="148" height="28" rx="6" fill="#FFFFFF" stroke="#F9AB00" stroke-width="0.9"/>
+        <text x="780" y="676" text-anchor="middle">cross_domain_tension</text>
+
+        <rect x="864" y="658" width="116" height="28" rx="6" fill="#FFFFFF" stroke="#F9AB00" stroke-width="0.9"/>
+        <text x="922" y="676" text-anchor="middle">decision_memo</text>
+
+        <rect x="990" y="658" width="142" height="28" rx="6" fill="#FFFFFF" stroke="#F9AB00" stroke-width="0.9"/>
+        <text x="1061" y="676" text-anchor="middle">critique &amp; objections</text>
+      </g>
+    </g>
+  </g>
+
+  <!-- ==================== TRANSITION BUS: PRIVATE HTTPS BOUNDARY (painted above Band 2 border) ==================== -->
+  <g class="font-sans">
+    <!-- From Conversational Agent down into horizontal bus, then left & down cleanly into Deterministic Baseline -->
+    <path d="M 787 210 L 787 250 Q 787 258 779 258 L 150 258 Q 142 258 142 266 L 142 322" fill="none" stroke="#1A73E8" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+    <!-- Merge Direct Callers into the same ID-token bus -->
+    <path d="M 1066 210 L 1066 250 Q 1066 258 1058 258 L 787 258" fill="none" stroke="#1E8E3E" stroke-width="1.5" stroke-dasharray="5 3"/>
+
+    <!-- Security boundary pill (clear of x=787 drop and x=142 drop!) -->
+    <rect x="262" y="245" width="484" height="25" rx="12.5" fill="#FFFFFF" stroke="#8AB4F8" stroke-width="1.2"/>
+    <!-- Lock icon inside pill -->
+    <rect x="278" y="256" width="9" height="7" rx="1.5" fill="#1A73E8"/>
+    <path d="M 280 256 L 280 253.5 A 2.5 2.5 0 0 1 285 253.5 L 285 256" fill="none" stroke="#1A73E8" stroke-width="1.4"/>
+    <text x="295" y="261.5" font-size="10.5" font-weight="500" fill="#1967D2">Private HTTPS · Non-delegated GCP ID Token (run.invoker) · W3C Trace &amp; Session</text>
+  </g>
+
+  <!-- ==================== CONNECTORS: BAND 2 -> BAND 3 ==================== -->
+  <g class="font-sans">
+    <line x1="213" y1="724" x2="213" y2="752" stroke="#1E8E3E" stroke-width="1.6" marker-start="url(#arrow-green)" marker-end="url(#arrow-green)"/>
+    <text x="225" y="741" font-size="9.5" font-weight="500" fill="#137333">SQL + pgvector</text>
+
+    <line x1="600" y1="724" x2="600" y2="752" stroke="#1A73E8" stroke-width="1.6" marker-start="url(#arrow-blue)" marker-end="url(#arrow-blue)"/>
+    <text x="612" y="741" font-size="9.5" font-weight="500" fill="#1967D2">Vertex AI Gemini</text>
+
+    <line x1="987" y1="722" x2="987" y2="752" stroke="#5F6368" stroke-width="1.6" marker-end="url(#arrow-gray)"/>
+    <text x="999" y="741" font-size="9.5" font-weight="500" fill="#5F6368">verdict &amp; trace</text>
+  </g>
+
+  <!-- ==================== BAND 3: DATA, MODELS, OUTPUT & OBSERVABILITY ==================== -->
+  <g class="font-sans">
+    <!-- Card A: Cloud SQL Postgres + pgvector -->
+    <g filter="url(#card-shadow)">
+      <rect x="32" y="754" width="362" height="98" rx="10" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1"/>
+      <path d="M 42 754 L 384 754 A 10 10 0 0 1 392 758 L 34 758 A 10 10 0 0 1 42 754 Z" fill="#34A853"/>
+      <!-- Database cylinder icon -->
+      <circle cx="64" cy="804" r="18" fill="#E6F4EA"/>
+      <ellipse cx="64" cy="796" rx="9" ry="3.5" fill="none" stroke="#1E8E3E" stroke-width="1.6"/>
+      <path d="M 55 796 L 55 811 A 9 3.5 0 0 0 73 811 L 73 796" fill="none" stroke="#1E8E3E" stroke-width="1.6"/>
+      <path d="M 55 803.5 A 9 3.5 0 0 0 73 803.5" fill="none" stroke="#1E8E3E" stroke-width="1.3"/>
+
+      <text x="94" y="782" font-size="13" font-weight="600" fill="#202124">Cloud SQL Postgres 15 + pgvector</text>
+      <text x="94" y="801" font-size="11" fill="#5F6368">Market bars, fundamentals, earnings &amp; VIX</text>
+      <text x="94" y="818" font-size="11" fill="#5F6368">RAG document chunks &amp; vector embeddings</text>
+      <text x="94" y="835" font-size="11" fill="#5F6368">Persisted agent_runs &amp; step-level traces</text>
+    </g>
+
+    <!-- Card B: Vertex AI Gemini Models -->
+    <g filter="url(#card-shadow)">
+      <rect x="419" y="754" width="362" height="98" rx="10" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1"/>
+      <path d="M 429 754 L 771 754 A 10 10 0 0 1 779 758 L 421 758 A 10 10 0 0 1 429 754 Z" fill="#4285F4"/>
+      <!-- Sparkle icon -->
+      <circle cx="451" cy="804" r="18" fill="#E8F0FE"/>
+      <path d="M 451 792 L 454 801 L 463 804 L 454 807 L 451 816 L 448 807 L 439 804 L 448 801 Z" fill="#1A73E8"/>
+
+      <text x="481" y="782" font-size="13" font-weight="600" fill="#202124">Vertex AI Gemini Models</text>
+      <text x="481" y="801" font-size="11" fill="#5F6368">Powers specialists, synthesizer &amp; critic</text>
+      <text x="481" y="818" font-size="11" fill="#5F6368">Per-agent mode: off / shadow / enforced</text>
+      <text x="481" y="835" font-size="11" fill="#1967D2" font-weight="500">off = 0 LLM calls · 0 tokens · deterministic replay</text>
+    </g>
+
+    <!-- Card C: Final Verdict & Cloud Observability -->
+    <g filter="url(#card-shadow)">
+      <rect x="806" y="754" width="362" height="98" rx="10" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1"/>
+      <path d="M 816 754 L 1158 754 A 10 10 0 0 1 1166 758 L 808 758 A 10 10 0 0 1 816 754 Z" fill="#EA4335"/>
+      <!-- Verified check shield icon -->
+      <circle cx="838" cy="804" r="18" fill="#FCE8E6"/>
+      <path d="M 838 793 L 847 797 L 847 804.5 C 847 810 843 813.8 838 815.5 C 833 813.8 829 810 829 804.5 L 829 797 Z" fill="none" stroke="#D93025" stroke-width="1.7" stroke-linejoin="round"/>
+      <path d="M 834.5 804.5 L 837 807 L 842 801.5" fill="none" stroke="#D93025" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+
+      <text x="868" y="782" font-size="13" font-weight="600" fill="#202124">Final Verdict &amp; Cloud Observability</text>
+      <text x="868" y="801" font-size="11" fill="#5F6368">Trade · Watchlist · No Trade + locked risk math</text>
+      <text x="868" y="818" font-size="11" font-weight="500" fill="#C5221F">Invariant: rank(agentic) ≤ rank(linear)</text>
+      <text x="868" y="835" font-size="11" fill="#5F6368">Cloud Trace · structured logs · cost metrics</text>
+    </g>
+  </g>
+</svg>
