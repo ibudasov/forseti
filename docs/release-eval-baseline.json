@@ -1,0 +1,45 @@
+{
+  "schema_version": "1.0",
+  "metrics": {
+    "component.semantic_faithfulness_rate": {
+      "value": 0.9,
+      "direction": "higher_is_better",
+      "noise_tolerance": 0.03
+    },
+    "component.overstatement_rate": {
+      "value": 0.05,
+      "direction": "lower_is_better",
+      "noise_tolerance": 0.03
+    },
+    "component.semantic_unsupported_rate": {
+      "value": 0.05,
+      "direction": "lower_is_better",
+      "noise_tolerance": 0.03
+    },
+    "system.judge_a_pass_rate": {
+      "value": 0.85,
+      "direction": "higher_is_better",
+      "noise_tolerance": 0.05
+    },
+    "system.judge_b_pass_rate": {
+      "value": 0.85,
+      "direction": "higher_is_better",
+      "noise_tolerance": 0.05
+    },
+    "system.judge_c_pass_rate": {
+      "value": 0.85,
+      "direction": "higher_is_better",
+      "noise_tolerance": 0.05
+    },
+    "system.judge_d_consistency_rate": {
+      "value": 0.85,
+      "direction": "higher_is_better",
+      "noise_tolerance": 0.05
+    },
+    "system.overall_system_pass_rate": {
+      "value": 0.8,
+      "direction": "higher_is_better",
+      "noise_tolerance": 0.05
+    }
+  }
+}

@@ -40,7 +40,7 @@ flowchart LR
 | Conversational Agent | Vertex AI Agent Engine (`europe-west4`) as `forseti-conversational-agent` | Hosts the managed ADK conversational session loop using only the private `forseti-api` contract, with zero direct access to Cloud SQL, Secret Manager, or raw artifacts. |
 | Gemini Enterprise | Discovery Engine (`eu` multi-region, gated by `var.gemini_enterprise_enabled`) + `v1alpha` REST registration | Exposes `forseti-conversational-agent` in an enterprise assistant catalogue with `NO_CONTENT` placeholder context store, `roles/discoveryengine.agentspaceUser` restricted to `user:<owner_email>` / optional `group:<authorized_group>`, cross-location bridging (`eu` → `europe-west4`), and non-delegated `forseti-api` access ([ADR 010](adr/010-gemini-enterprise-identity-and-access.md), [`docs/gemini-enterprise.md`](gemini-enterprise.md)). |
 | Database | Cloud SQL Postgres 15, `db-f1-micro`, zonal | Cheapest tier that supports pgvector (ADR 001). Data is reproducible from ingestion, so HA is not worth its cost yet. |
-| Jobs | Cloud Run jobs `forseti-housekeeping`, `forseti-trust-check`, and `forseti-daily-refresh` | Same image as the API; `forseti-daily-refresh` runs daily after the post-close schedule (gen2, 2 GiB, 3600s, 1 retry; non-trading days only log a heartbeat) and archives raw inputs to GCS. |
+| Jobs | Cloud Run jobs `forseti-housekeeping`, `forseti-trust-check`, `forseti-release-eval`, and `forseti-daily-refresh` | Same image as the API; `forseti-daily-refresh` runs daily after the post-close schedule (gen2, 2 GiB, 3600s, 1 retry; non-trading days only log a heartbeat) and archives raw inputs to GCS; `forseti-release-eval` runs on-demand system LLM judges (`scripts.cloud_system_judges`) against recent Cloud SQL runs when executed with `CONFIRM_COST=yes`. |
 | Models | Vertex AI Gemini through the `forseti-api`/`forseti-jobs` identities | No API keys; billed to the project. |
 | Observability | Logging, Trace, log-based metrics, dashboard, alerts | See `docs/observability.md`. |
 
@@ -78,7 +78,7 @@ copied here.
 | Application data, runs, traces, vectors | Cloud SQL | Encrypted-only connections, no authorized networks |
 | Database URL, Alpha Vantage key, owner DB URL, app DB password | Secret Manager | Mounted as env vars; only the named identities can read them |
 | Terraform state | `forseti-505116-tfstate` bucket | Never in git |
-| Trust and evaluation reports | `gs://forseti-505116-artifacts/reports/` | Written by `forseti-trust-check`; `reports/` expires after 180 days |
+| Trust and evaluation reports | `gs://forseti-505116-artifacts/reports/` | Written by `forseti-trust-check` and `forseti-release-eval`; `reports/` expires after 180 days |
 | Agent Engine staging bundles | `gs://forseti-505116-agent-engine-staging/` | Written by `forseti-deployer`; read by `forseti-conversational-agent`; versioned with archived-version pruning |
 | Container images | Artifact Registry | Cleanup policies enforced |
 
@@ -92,11 +92,13 @@ Every resource in `infra/terraform/main` must be mentioned here; the nightly
 | `google_cloud_run_v2_service.api` | The private API |
 | `google_cloud_run_v2_job.housekeeping` | Migrations, roles, extensions |
 | `google_cloud_run_v2_job.trust_check` | On-demand cloud trust check |
+| `google_cloud_run_v2_job.release_eval` | On-demand release-eval system LLM judges job |
 | `google_cloud_run_v2_job.daily_refresh` | Scheduled daily market-data and RAG refresh |
 | `google_cloud_scheduler_job.daily_refresh` | Daily trigger for `forseti-daily-refresh` (heartbeat-only on non-trading days) |
 | `google_cloud_run_v2_service_iam_member.grants` | API invokers |
-| `google_cloud_run_v2_job_iam_member.grants` | Job invokers (verifier runs the trust check) |
+| `google_cloud_run_v2_job_iam_member.grants` | Job invokers and override executors (verifier runs trust check; release-eval workflow runs system judges) |
 | `google_cloud_run_v2_job_iam_binding.trust_check_invoker` | Prevents the broader job invoker role |
+| `google_cloud_run_v2_job_iam_binding.release_eval_invoker` | Prevents the broader job invoker role on `forseti-release-eval` |
 | `google_storage_bucket.artifacts` | Private artifacts bucket for trust reports |
 | `google_storage_bucket.agent_engine_staging` | Private staging bucket for Vertex AI Agent Engine bundles |
 | `google_storage_bucket_iam_member.grants` | Bucket object access grants |

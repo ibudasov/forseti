@@ -1695,4 +1695,8 @@ def _build_critic_step_meta(
             meta["revision_reason_codes"] = list(
                 revision_outcome.typed_result.validation.reason_codes
             )
+            if not revision_outcome.rejected:
+                meta["revision_memo_response"] = (
+                    revision_outcome.typed_result.response.model_dump(mode="json")
+                )
     return meta

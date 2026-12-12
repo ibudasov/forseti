@@ -12,6 +12,7 @@ locals {
   }
   job_resources = {
     "forseti-trust-check"   = google_cloud_run_v2_job.trust_check.name
+    "forseti-release-eval"  = google_cloud_run_v2_job.release_eval.name
     "forseti-daily-refresh" = google_cloud_run_v2_job.daily_refresh.name
   }
   bucket_resources = {
@@ -56,6 +57,14 @@ resource "google_cloud_run_v2_job_iam_member" "grants" {
 # The verifier needs override execution, not plain invocation of this job.
 resource "google_cloud_run_v2_job_iam_binding" "trust_check_invoker" {
   name     = local.job_resources["forseti-trust-check"]
+  location = var.region
+  role     = "roles/run.invoker"
+  members  = []
+}
+
+# Only forseti-release-eval may trigger overrides on the release-eval job.
+resource "google_cloud_run_v2_job_iam_binding" "release_eval_invoker" {
+  name     = local.job_resources["forseti-release-eval"]
   location = var.region
   role     = "roles/run.invoker"
   members  = []

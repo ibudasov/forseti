@@ -316,6 +316,46 @@ def test_missing_trust_check_job_fails_deployment_preflight(steps, cloud_environ
     assert "services describe forseti-api" not in commands
 
 
+def test_missing_release_eval_job_fails_deployment_preflight(steps, cloud_environment, tmp_path):
+    executable = tmp_path / "gcloud"
+    executable.write_text(
+        '#!/bin/bash\n'
+        'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
+        'if [[ "$*" == *forseti-release-eval* ]]; then exit 1; fi\n'
+    )
+    executable.chmod(0o755)
+    environment = {
+        **cloud_environment,
+        "PATH": f"{tmp_path}:{cloud_environment['PATH']}",
+        "RUNNER_TEMP": str(tmp_path),
+        "SOURCE_SHA": "source-sha",
+        "ARTIFACT_REPO": "offline-artifact-repo",
+    }
+
+    result = run_step(steps, "Verify workload resources and capture rollback revision", environment)
+
+    assert result.returncode != 0
+    assert "forseti-release-eval does not exist" in result.stdout
+    commands = Path(environment["COMMAND_LOG"]).read_text()
+    assert "run jobs describe forseti-housekeeping" in commands
+    assert "run jobs describe forseti-trust-check" in commands
+    assert "run jobs describe forseti-release-eval" in commands
+    assert "services describe forseti-api" not in commands
+
+
+def test_deploy_updates_release_eval_job_image(steps, cloud_environment):
+    result = run_step(steps, "Point the release-eval job at the new image", cloud_environment)
+
+    assert result.returncode == 0
+    commands = Path(cloud_environment["COMMAND_LOG"]).read_text()
+    assert (
+        "run jobs update forseti-release-eval --image offline-image "
+        "--region offline-region --project offline-project --quiet"
+    ) in commands
+    names = [step.get("name") for step in steps]
+    assert names.index("Point the release-eval job at the new image") < names.index("Deploy API image")
+
+
 def test_deploy_housekeeping_revision_remains_available_to_alembic():
     config = Config(str(ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(ROOT / "migrations"))

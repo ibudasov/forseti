@@ -28,8 +28,8 @@ run "foundation_plan" {
   }
   assert {
     condition = (
-      length(google_service_account.accounts) == 9 &&
-      length(google_service_account_iam_member.federation) == 4 &&
+      length(google_service_account.accounts) == 10 &&
+      length(google_service_account_iam_member.federation) == 5 &&
       !contains(keys(google_service_account_iam_member.federation), "forseti-api") &&
       !contains(keys(google_service_account_iam_member.federation), "forseti-conversational-agent")
     )
@@ -106,10 +106,11 @@ run "foundation_plan" {
   assert {
     condition = alltrue([
       for name, subject in {
-        forseti-tf-apply = "repo:ibudasov@3657892/forseti@1323914036:environment:gcp-infra"
-        forseti-deployer = "repo:ibudasov@3657892/forseti@1323914036:environment:gcp-dev"
-        forseti-tf-plan  = "repo:ibudasov@3657892/forseti@1323914036:ref:refs/heads/main"
-        forseti-verifier = "repo:ibudasov@3657892/forseti@1323914036:ref:refs/heads/main"
+        forseti-tf-apply     = "repo:ibudasov@3657892/forseti@1323914036:environment:gcp-infra"
+        forseti-deployer     = "repo:ibudasov@3657892/forseti@1323914036:environment:gcp-dev"
+        forseti-tf-plan      = "repo:ibudasov@3657892/forseti@1323914036:ref:refs/heads/main"
+        forseti-verifier     = "repo:ibudasov@3657892/forseti@1323914036:ref:refs/heads/main"
+        forseti-release-eval = "repo:ibudasov@3657892/forseti@1323914036:ref:refs/heads/main"
       } :
       strcontains(local.workflow_conditions[name], "assertion.sub == '${subject}'") &&
       strcontains(google_iam_workload_identity_pool_provider.github.attribute_mapping["attribute.pipeline"], local.workflow_conditions[name])
@@ -131,6 +132,23 @@ run "foundation_plan" {
       toset(local.federated_accounts["forseti-tf-plan"].workflow.events) == toset(["push", "workflow_dispatch", "schedule"])
     )
     error_message = "Only infra.yml push, manual dispatch, and schedule runs on main may impersonate forseti-tf-plan."
+  }
+  assert {
+    condition = (
+      local.federated_accounts["forseti-release-eval"].workflow.file == "release-eval.yml" &&
+      local.federated_accounts["forseti-release-eval"].workflow.environment == null &&
+      toset(local.federated_accounts["forseti-release-eval"].workflow.events) == toset(["workflow_dispatch", "issue_comment", "schedule"]) &&
+      length(local.accounts["forseti-release-eval"].act_as) == 0 &&
+      contains(keys(google_project_iam_member.project_roles), "forseti-release-eval/aiplatform.user") &&
+      toset(local.accounts["forseti-release-eval"].project_roles) == toset(["aiplatform.user", "run.viewer", "logging.viewer"]) &&
+      length([
+        for role in local.accounts["forseti-release-eval"].project_roles : role
+        if strcontains(role, "admin") || strcontains(role, "developer") || strcontains(role, "editor") || strcontains(role, "writer") || startswith(role, "secretmanager.") || startswith(role, "cloudsql.") || startswith(role, "storage.")
+      ]) == 0 &&
+      contains(keys(google_service_account.accounts), "forseti-release-eval") &&
+      contains(keys(github_actions_variable.configuration), "GCP_RELEASE_EVAL_SA")
+    )
+    error_message = "forseti-release-eval must stay bound to release-eval.yml on main with least-privilege Vertex AI judge and Cloud Run viewer roles."
   }
   assert {
     condition = alltrue([

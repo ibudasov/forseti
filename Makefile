@@ -124,6 +124,7 @@ test: check-compose
 		-v "$$PWD/docs:/app/docs:ro" \
 		-v "$$PWD/.github:/app/.github:ro" \
 		-v "$$PWD/conversational_agent:/app/conversational_agent:ro" \
+		-v "$$PWD/Makefile:/app/Makefile:ro" \
 		-v /var/run/docker.sock:/var/run/docker.sock \
 		app python -m pytest tests --cov=app --cov=agents --cov=conversational_agent --cov-report=term-missing --cov-fail-under=70 \
 			-W "ignore:SelectableGroups dict interface is deprecated. Use select.:DeprecationWarning" \
@@ -546,8 +547,8 @@ down: check-compose
 	$(DOCKER_COMPOSE) down
 
 lint: check-compose
-	$(DOCKER_COMPOSE) run --rm --no-deps --build -v "$$PWD/tests:/app/tests" -v "$$PWD/scripts:/app/scripts" -v "$$PWD/conversational_agent:/app/conversational_agent:ro" app python -m flake8 app agents conversational_agent tests scripts/eval_synthesizer.py scripts/live_preflight.py scripts/synthesize_draft.py scripts/export_conversational_openapi.py scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py scripts/register_gemini_enterprise.py scripts/paper_trading --count --select=E9,F63,F7,F82 --show-source --statistics
-	$(DOCKER_COMPOSE) run --rm --no-deps -v "$$PWD/tests:/app/tests" -v "$$PWD/scripts:/app/scripts" -v "$$PWD/conversational_agent:/app/conversational_agent:ro" app python -m flake8 app agents conversational_agent tests scripts/eval_synthesizer.py scripts/live_preflight.py scripts/synthesize_draft.py scripts/export_conversational_openapi.py scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py scripts/register_gemini_enterprise.py scripts/paper_trading --count --max-complexity=10 --max-line-length=127 --statistics
+	$(DOCKER_COMPOSE) run --rm --no-deps --build -v "$$PWD/tests:/app/tests" -v "$$PWD/scripts:/app/scripts" -v "$$PWD/conversational_agent:/app/conversational_agent:ro" app python -m flake8 app agents conversational_agent tests scripts/eval_synthesizer.py scripts/live_preflight.py scripts/synthesize_draft.py scripts/export_conversational_openapi.py scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py scripts/register_gemini_enterprise.py scripts/paper_trading scripts/eval_fundamental_agent.py scripts/cloud_system_judges.py scripts/calibrate_judges.py scripts/release_eval_report.py --count --select=E9,F63,F7,F82 --show-source --statistics
+	$(DOCKER_COMPOSE) run --rm --no-deps -v "$$PWD/tests:/app/tests" -v "$$PWD/scripts:/app/scripts" -v "$$PWD/conversational_agent:/app/conversational_agent:ro" app python -m flake8 app agents conversational_agent tests scripts/eval_synthesizer.py scripts/live_preflight.py scripts/synthesize_draft.py scripts/export_conversational_openapi.py scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py scripts/register_gemini_enterprise.py scripts/paper_trading scripts/eval_fundamental_agent.py scripts/cloud_system_judges.py scripts/calibrate_judges.py scripts/release_eval_report.py --count --max-complexity=10 --max-line-length=127 --statistics
 	$(DOCKER_COMPOSE) run --rm --no-deps -v "$$PWD/scripts:/app/scripts" app python -m flake8 scripts/terraform_cli.py scripts/check_terraform_policy.py scripts/iam_doc.py scripts/doc_coverage.py scripts/demo_check.py scripts/cloud_trust_check.py scripts/terraform_drift_summary.py scripts/cloud_scorecard scripts/gh_dashboard.py --max-complexity=10 --max-line-length=127
 
 typecheck: check-compose
@@ -555,7 +556,7 @@ typecheck: check-compose
 		-v "$$PWD/pyproject.toml:/app/pyproject.toml:ro" \
 		-v "$$PWD/scripts:/app/scripts:ro" \
 		-v "$$PWD/conversational_agent:/app/conversational_agent:ro" \
-		app python -m mypy --explicit-package-bases --follow-imports=skip app agents conversational_agent scripts/export_conversational_openapi.py scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py scripts/register_gemini_enterprise.py scripts/paper_trading
+		app python -m mypy --explicit-package-bases --follow-imports=skip app agents conversational_agent scripts/export_conversational_openapi.py scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py scripts/register_gemini_enterprise.py scripts/paper_trading scripts/eval_fundamental_agent.py scripts/cloud_system_judges.py scripts/calibrate_judges.py scripts/release_eval_report.py
 	$(DOCKER_COMPOSE) run --rm --no-deps infra-tools python -m mypy \
 		--explicit-package-bases --follow-imports=skip \
 		scripts/terraform_cli.py scripts/check_terraform_policy.py scripts/iam_doc.py scripts/doc_coverage.py scripts/demo_check.py scripts/cloud_trust_check.py scripts/terraform_drift_summary.py scripts/cloud_scorecard scripts/gh_dashboard.py
@@ -633,7 +634,7 @@ doc-coverage: check-compose
 	$(DOCKER_COMPOSE) run --rm --no-deps infra-tools python -c 'import sys; from pathlib import Path; from scripts import doc_coverage; doc = "docs/architecture-gcp.md"; declared = sorted(doc_coverage.declared_resources(Path("infra/terraform/main"))); missing = doc_coverage.undocumented(declared, Path(doc).read_text()); [print(f"Not mentioned in {doc}: {r}") for r in missing]; (print("No Terraform resources found in infra/terraform/main", file=sys.stderr) if not declared else None); sys.exit(1 if not declared or missing else 0)'
 
 infra-check: check-compose
-	$(DOCKER_COMPOSE) run --rm --no-deps actionlint .github/workflows/infra.yml .github/workflows/ops.yml .github/workflows/deploy.yml
+	$(DOCKER_COMPOSE) run --rm --no-deps actionlint .github/workflows/infra.yml .github/workflows/ops.yml .github/workflows/deploy.yml .github/workflows/release-eval.yml
 	$(DOCKER_COMPOSE) run --rm --no-deps --user $(HOST_USER) terraform fmt -check -recursive
 	@for layer in bootstrap main; do \
 		$(DOCKER_COMPOSE) run --rm --no-deps --user $(HOST_USER) \

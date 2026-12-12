@@ -293,6 +293,20 @@ def _deterministic_fields(response: AnalyzeResponse) -> dict[str, Any]:
     }
 
 
+def _sync_revision_fallback_meta(state: Mapping[str, Any], meta: dict[str, Any]) -> None:
+    revisions_performed = int(meta.get("revisions_performed", 0))
+    revision_rejected = bool(meta.get("revision_rejected", False))
+    if revisions_performed != 1 or revision_rejected or "revision_used_fallback" in meta:
+        return
+    revision_memo = read_state_model(state, DECISION_MEMO_RESULT_KEY, DecisionMemoResult)
+    if revision_memo is None:
+        return
+    meta["revision_used_fallback"] = bool(revision_memo.used_fallback)
+    meta["revision_reason_codes"] = list(revision_memo.validation.reason_codes)
+    if "revision_memo_response" not in meta:
+        meta["revision_memo_response"] = revision_memo.response.model_dump(mode="json")
+
+
 def _apply_revision_fallback_to_pending_synthesis(
     pending_synthesis: _PendingTraceStep,
     meta: Mapping[str, Any],
@@ -313,6 +327,39 @@ def _apply_revision_fallback_to_pending_synthesis(
     ]
     merged_reasons = list(dict.fromkeys([*existing_reasons, *revision_reasons]))
     pending_synthesis.detail = ",".join(merged_reasons) if merged_reasons else None
+
+
+def _apply_rejected_revision_meta(
+    pending_synthesis: _PendingTraceStep,
+    meta: Mapping[str, Any],
+) -> None:
+    pending_synthesis.status = "degraded"
+    pending_synthesis.reason = str(meta.get("revision_error_reason") or "critic_revision_failed")
+    pending_synthesis.detail = meta.get("revision_error_detail")
+    pending_synthesis.output = {
+        **(pending_synthesis.output or {}),
+        "revision_text": meta.get("revision_raw_output", ""),
+        "revision_objection_ids": list(meta.get("revision_objection_ids") or []),
+        "revision_targets": list(meta.get("revision_targets") or []),
+    }
+
+
+def _apply_accepted_revision_meta(
+    pending_synthesis: _PendingTraceStep,
+    meta: Mapping[str, Any],
+) -> None:
+    revision_output: dict[str, Any] = {
+        **(pending_synthesis.output or {}),
+        "revision_guardrail": "applied",
+        "revision_text": meta.get("revision_raw_output", ""),
+        "revision_objection_ids": list(meta.get("revision_objection_ids") or []),
+        "revision_targets": list(meta.get("revision_targets") or []),
+    }
+    if meta.get("revision_memo_response") is not None:
+        revision_output["revision_memo_response"] = meta["revision_memo_response"]
+    pending_synthesis.output = revision_output
+    pending_synthesis.latency_ms += float(meta.get("revision_latency_ms", 0.0))
+    _apply_revision_fallback_to_pending_synthesis(pending_synthesis, meta)
 
 
 def _runner_ignores_registry(runner_factory: RunnerFactory) -> bool:
@@ -982,8 +1029,13 @@ class AgenticAnalysisWorkflow:
                 "conflict_type": tension.conflict_type,
                 "fundamental_signal": tension.fundamental_signal,
                 "technical_signal": tension.technical_signal,
+                "technical_trend_state": tension.technical_trend_state,
+                "technical_momentum_state": tension.technical_momentum_state,
+                "technical_risk_flag_categories": list(tension.technical_risk_flag_categories),
                 "supplemental_chunk_ids": list(tension.supplemental_chunk_ids),
                 "date_window_days": tension.date_window_days,
+                "retrieval_query": tension.retrieval_query,
+                "summary": tension.summary,
             },
         )
 
@@ -1053,15 +1105,7 @@ class AgenticAnalysisWorkflow:
         _merge_token_usage(token_usage, revision_tokens)
         revisions_performed = int(meta.get("revisions_performed", 0))
         revision_rejected = bool(meta.get("revision_rejected", False))
-        if (
-            revisions_performed == 1
-            and not revision_rejected
-            and "revision_used_fallback" not in meta
-        ):
-            revision_memo = read_state_model(state, DECISION_MEMO_RESULT_KEY, DecisionMemoResult)
-            if revision_memo is not None:
-                meta["revision_used_fallback"] = bool(revision_memo.used_fallback)
-                meta["revision_reason_codes"] = list(revision_memo.validation.reason_codes)
+        _sync_revision_fallback_meta(state, meta)
         self._update_pending_synthesis_from_blackboard_meta(
             pending_synthesis=pending_synthesis,
             meta=meta,
@@ -1120,29 +1164,11 @@ class AgenticAnalysisWorkflow:
     ) -> None:
         if pending_synthesis is None:
             return
-        revisions_performed = int(meta.get("revisions_performed", 0))
-        revision_rejected = bool(meta.get("revision_rejected", False))
-        if revision_rejected:
-            pending_synthesis.status = "degraded"
-            pending_synthesis.reason = str(meta.get("revision_error_reason") or "critic_revision_failed")
-            pending_synthesis.detail = meta.get("revision_error_detail")
-            pending_synthesis.output = {
-                **(pending_synthesis.output or {}),
-                "revision_text": meta.get("revision_raw_output", ""),
-                "revision_objection_ids": list(meta.get("revision_objection_ids") or []),
-                "revision_targets": list(meta.get("revision_targets") or []),
-            }
+        if bool(meta.get("revision_rejected", False)):
+            _apply_rejected_revision_meta(pending_synthesis, meta)
             return
-        if revisions_performed == 1:
-            pending_synthesis.output = {
-                **(pending_synthesis.output or {}),
-                "revision_guardrail": "applied",
-                "revision_text": meta.get("revision_raw_output", ""),
-                "revision_objection_ids": list(meta.get("revision_objection_ids") or []),
-                "revision_targets": list(meta.get("revision_targets") or []),
-            }
-            pending_synthesis.latency_ms += float(meta.get("revision_latency_ms", 0.0))
-            _apply_revision_fallback_to_pending_synthesis(pending_synthesis, meta)
+        if int(meta.get("revisions_performed", 0)) == 1:
+            _apply_accepted_revision_meta(pending_synthesis, meta)
 
     def _sync_blackboard_technical_hooks(self, state: Mapping[str, Any]) -> None:
         tech_req = read_state_model(state, TECHNICAL_REQUEST_KEY, TechnicalAnalysisRequest)
@@ -1348,6 +1374,9 @@ class AgenticAnalysisWorkflow:
             "guardrail": "downgraded" if was_downgraded else "unchanged",
             "prompt_version": result.prompt_version,
             "used_fallback": result.used_fallback,
+            "memo_response": result.response.model_dump(mode="json"),
+            "baseline_decision": typed_synthesis.request.baseline_decision,
+            "baseline_confidence": typed_synthesis.request.baseline_confidence,
         }
         step_latency_ms = latency_ms + result.latency_ms
         if not result.used_fallback:

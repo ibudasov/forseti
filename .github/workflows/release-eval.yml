@@ -1,0 +1,421 @@
+name: Release Eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_cost:
+        description: Type yes to confirm live Vertex AI judge spend
+        type: string
+        required: false
+        default: ''
+      suite:
+        description: Evaluation suite to run
+        type: choice
+        options:
+          - all
+          - component
+          - system
+          - calibration
+        default: all
+      lookback_days:
+        description: Cloud SQL lookback window in days for system judges
+        type: string
+        required: false
+        default: '7'
+      run_limit:
+        description: Maximum recent agentic runs for system judges
+        type: string
+        required: false
+        default: '20'
+      issue_number:
+        description: Optional tracking issue or PR number for idempotent report comment
+        type: string
+        required: false
+        default: ''
+  issue_comment:
+    types: [created]
+#  schedule:
+#    - cron: '15 6 * * 1'
+
+permissions:
+  contents: read
+  id-token: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: release-eval
+  cancel-in-progress: false
+
+jobs:
+  deterministic-gates:
+    name: Deterministic gates
+    # Comment commands are owner-only and exact. The comment body is only compared here, never passed to a shell.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issue_comment' &&
+      github.event.comment.author_association == 'OWNER' &&
+      (github.event.comment.body == '/eval-judges' || github.event.comment.body == '/release-eval'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      confirm_cost: ${{ steps.params.outputs.confirm_cost }}
+      suite: ${{ steps.params.outputs.suite }}
+      lookback_days: ${{ steps.params.outputs.lookback_days }}
+      run_limit: ${{ steps.params.outputs.run_limit }}
+      issue_number: ${{ steps.params.outputs.issue_number }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      COMMENT_ID: ${{ github.event.comment.id }}
+    steps:
+      - name: Acknowledge the command
+        if: github.event_name == 'issue_comment'
+        run: gh api "repos/$GH_REPO/issues/comments/$COMMENT_ID/reactions" -f content=eyes > /dev/null
+
+      - name: Normalize and validate run parameters
+        id: params
+        env:
+          CONFIRM_COST: ${{ github.event_name == 'issue_comment' && 'yes' || inputs.confirm_cost }}
+          SUITE: ${{ github.event_name == 'issue_comment' && 'all' || (inputs.suite || 'all') }}
+          LOOKBACK_DAYS: ${{ github.event_name == 'issue_comment' && '7' || (inputs.lookback_days || '7') }}
+          RUN_LIMIT: ${{ github.event_name == 'issue_comment' && '20' || (inputs.run_limit || '20') }}
+          ISSUE_NUMBER: ${{ github.event_name == 'issue_comment' && github.event.issue.number || inputs.issue_number }}
+        run: |
+          set -euo pipefail
+          if [ "$CONFIRM_COST" != "yes" ]; then
+            echo "::error::Live release-eval judges spend Vertex AI budget; set confirm_cost=yes."
+            exit 1
+          fi
+          case "$SUITE" in
+            all|component|system|calibration) ;;
+            *) echo "::error::Unsupported suite '$SUITE'."; exit 1 ;;
+          esac
+          if ! [[ "$LOOKBACK_DAYS" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::lookback_days must be a positive integer."
+            exit 1
+          fi
+          if ! [[ "$RUN_LIMIT" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::run_limit must be a positive integer."
+            exit 1
+          fi
+          if [ -n "$ISSUE_NUMBER" ] && ! [[ "$ISSUE_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::issue_number must be a positive integer when provided."
+            exit 1
+          fi
+          {
+            echo "confirm_cost=$CONFIRM_COST"
+            echo "suite=$SUITE"
+            echo "lookback_days=$LOOKBACK_DAYS"
+            echo "run_limit=$RUN_LIMIT"
+            echo "issue_number=$ISSUE_NUMBER"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Seed environment file
+        run: '[ -f .env ] || cp .env.example .env'
+
+      - name: Run deterministic agent eval gates
+        run: |
+          set -euo pipefail
+          make eval-fundamental-agent
+          make eval-critic
+          make eval-technical-agent
+          make eval-synthesizer
+
+      - name: Run trust invariants and memo checks
+        run: |
+          set -euo pipefail
+          docker compose run --rm --no-deps --env-from-file .env \
+            -e TEST_DATABASE_URL="postgresql+psycopg2://user:password@postgresql:5432/forseti_test" \
+            -v "$PWD/tests:/app/tests" \
+            app python -m pytest tests/test_trust_invariants.py tests/test_memo_checks.py -q
+
+      - name: Report early gate failure on command
+        if: failure() && github.event_name == 'issue_comment'
+        run: gh api "repos/$GH_REPO/issues/comments/$COMMENT_ID/reactions" -f content=confused > /dev/null
+
+  component-judges:
+    name: Component & calibration judges
+    needs: deterministic-gates
+    if: >-
+      needs.deterministic-gates.result == 'success' &&
+      (github.event_name == 'issue_comment' || inputs.suite == 'all' ||
+      inputs.suite == 'component' || inputs.suite == 'calibration')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_RELEASE_EVAL_SA }}
+
+      - name: Run judge calibration
+        if: needs.deterministic-gates.outputs.suite == 'calibration'
+        env:
+          VERTEX_AI_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+          VERTEX_AI_LOCATION: ${{ vars.GCP_REGION }}
+          GOOGLE_GENAI_USE_VERTEXAI: 'TRUE'
+        run: |
+          set -euo pipefail
+          python -m scripts.calibrate_judges --confirm-cost yes --json --output "$RUNNER_TEMP/calibration-report.json"
+
+      - name: Upload calibration report artifact
+        if: always() && needs.deterministic-gates.outputs.suite == 'calibration'
+        uses: actions/upload-artifact@v4
+        with:
+          name: calibration-report
+          path: ${{ runner.temp }}/calibration-report.json
+          if-no-files-found: ignore
+
+      - name: Run component judge
+        if: needs.deterministic-gates.outputs.suite != 'calibration'
+        env:
+          VERTEX_AI_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+          VERTEX_AI_LOCATION: ${{ vars.GCP_REGION }}
+          GOOGLE_GENAI_USE_VERTEXAI: 'TRUE'
+        run: |
+          set -euo pipefail
+          python -m scripts.eval_fundamental_agent --component-judge --confirm-cost yes --json --output "$RUNNER_TEMP/component-judge.json"
+
+      - name: Upload component judge report artifact
+        if: always() && needs.deterministic-gates.outputs.suite != 'calibration'
+        uses: actions/upload-artifact@v4
+        with:
+          name: component-judge-report
+          path: ${{ runner.temp }}/component-judge.json
+          if-no-files-found: ignore
+
+      - name: Remove runner-local captures
+        if: always()
+        run: rm -f "$RUNNER_TEMP/calibration-report.json" "$RUNNER_TEMP/component-judge.json"
+
+  system-judges:
+    name: System judges (Cloud Run Job)
+    needs: deterministic-gates
+    if: >-
+      needs.deterministic-gates.result == 'success' &&
+      (github.event_name == 'issue_comment' || inputs.suite == 'all' || inputs.suite == 'system')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_RELEASE_EVAL_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v3
+
+      - name: Execute Cloud Run release-eval job and fetch report
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_REGION }}
+          RUN_LIMIT: ${{ needs.deterministic-gates.outputs.run_limit }}
+          LOOKBACK_DAYS: ${{ needs.deterministic-gates.outputs.lookback_days }}
+          CLOUDSDK_CORE_DISABLE_PROMPTS: '1'
+        run: |
+          set -euo pipefail
+          gcs_object="reports/release-eval/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/system-judges.json"
+          container_path="/gcs/${gcs_object}"
+          gcs_uri="gs://${GCP_PROJECT_ID}-artifacts/${gcs_object}"
+          job_rc=0
+          if ! gcloud run jobs execute forseti-release-eval \
+            --region "$GCP_REGION" \
+            --project "$GCP_PROJECT_ID" \
+            --update-env-vars "CONFIRM_COST=yes,SYSTEM_JUDGES_REPORT_PATH=${container_path},SYSTEM_JUDGES_LIMIT=${RUN_LIMIT},SYSTEM_JUDGES_LOOKBACK_DAYS=${LOOKBACK_DAYS}" \
+            --wait --quiet; then
+            job_rc=1
+          fi
+          if ! gcloud storage cp "$gcs_uri" "$RUNNER_TEMP/system-judges.json" --quiet; then
+            echo "::warning::System judges report was not found in GCS."
+            exit 1
+          fi
+          exit "$job_rc"
+
+      - name: Upload system judges report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: system-judges-report
+          path: ${{ runner.temp }}/system-judges.json
+          if-no-files-found: ignore
+
+      - name: Remove runner-local captures
+        if: always()
+        run: rm -f "$RUNNER_TEMP/system-judges.json"
+
+  release-report:
+    name: Aggregate & publish release report
+    needs: [deterministic-gates, component-judges, system-judges]
+    if: always() && needs.deterministic-gates.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Download evaluation artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/eval-reports
+          merge-multiple: true
+
+      - name: Aggregate release evaluation report
+        id: aggregate
+        env:
+          COMPONENT_RESULT: ${{ needs.component-judges.result }}
+          SYSTEM_RESULT: ${{ needs.system-judges.result }}
+        run: |
+          set -euo pipefail
+          report_dir="$RUNNER_TEMP/eval-reports"
+          args=(
+            --baseline docs/release-eval-baseline.json
+            --markdown-out "$RUNNER_TEMP/report.md"
+            --json-out "$RUNNER_TEMP/release-eval.json"
+            --fail-on-regression
+          )
+          has_report=false
+          if [ -f "$report_dir/component-judge.json" ]; then
+            args+=(--component-report "$report_dir/component-judge.json")
+            has_report=true
+          fi
+          if [ -f "$report_dir/system-judges.json" ]; then
+            args+=(--system-report "$report_dir/system-judges.json")
+            has_report=true
+          fi
+          if [ -f "$report_dir/calibration-report.json" ]; then
+            args+=(--calibration-report "$report_dir/calibration-report.json")
+            has_report=true
+          fi
+          upstream_failed=false
+          if [ "$COMPONENT_RESULT" = "failure" ] || [ "$COMPONENT_RESULT" = "cancelled" ] || \
+             [ "$SYSTEM_RESULT" = "failure" ] || [ "$SYSTEM_RESULT" = "cancelled" ]; then
+            upstream_failed=true
+          fi
+          report_rc=0
+          if [ "$has_report" = true ]; then
+            if ! python -m scripts.release_eval_report "${args[@]}"; then
+              report_rc=1
+            fi
+          else
+            {
+              echo "# Release Evaluation Report — **FAIL**"
+              echo ""
+              echo "- No judge report artifacts were produced (component-judges: \`${COMPONENT_RESULT}\`, system-judges: \`${SYSTEM_RESULT}\`)."
+            } > "$RUNNER_TEMP/report.md"
+            report_rc=1
+          fi
+          if [ -f "$RUNNER_TEMP/report.md" ]; then
+            cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          {
+            echo "report_rc=$report_rc"
+            echo "upstream_failed=$upstream_failed"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Post or update tracking issue comment
+        if: always() && needs.deterministic-gates.outputs.issue_number != ''
+        uses: actions/github-script@v9
+        env:
+          ISSUE_NUMBER: ${{ needs.deterministic-gates.outputs.issue_number }}
+          REPORT_PATH: ${{ runner.temp }}/report.md
+        with:
+          script: |
+            const fs = require('fs');
+            const issueNumber = process.env.ISSUE_NUMBER || '';
+            if (!/^[1-9][0-9]*$/.test(issueNumber)) {
+              throw new Error(`Invalid issue_number: ${issueNumber}`);
+            }
+            const reportPath = process.env.REPORT_PATH;
+            if (!fs.existsSync(reportPath)) {
+              return;
+            }
+            const marker = '<!-- forseti-release-eval -->';
+            const reportBody = fs.readFileSync(reportPath, 'utf8');
+            const body = `${marker}\n${reportBody}`;
+            const params = {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: Number(issueNumber),
+            };
+            const comments = await github.paginate(github.rest.issues.listComments, params);
+            const existing = comments.find(
+              (comment) => comment.user?.login === 'github-actions[bot]' && comment.body?.includes(marker),
+            );
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: params.owner,
+                repo: params.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                ...params,
+                body,
+              });
+            }
+
+      - name: Enforce release evaluation gate
+        env:
+          REPORT_RC: ${{ steps.aggregate.outputs.report_rc }}
+          UPSTREAM_FAILED: ${{ steps.aggregate.outputs.upstream_failed }}
+        run: |
+          set -euo pipefail
+          if [ "$REPORT_RC" != "0" ] || [ "$UPSTREAM_FAILED" = "true" ]; then
+            echo "::error::Release evaluation failed (report_rc=${REPORT_RC}, upstream_failed=${UPSTREAM_FAILED})."
+            exit 1
+          fi
+
+      - name: Report outcome on triggering comment
+        if: always() && github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          reaction=confused
+          if [ "$JOB_STATUS" = success ]; then reaction=rocket; fi
+          gh api "repos/$GH_REPO/issues/comments/$COMMENT_ID/reactions" -f content="$reaction" > /dev/null
+
+      - name: Remove runner-local captures
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/eval-reports" "$RUNNER_TEMP/report.md" "$RUNNER_TEMP/release-eval.json"
