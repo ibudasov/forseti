@@ -21,6 +21,7 @@
 - [Sequential Pipeline Pattern](Sequential-Pipeline-Pattern)
 - [Blackboard Pattern](Blackboard-Pattern)
 - [Dataflow Diagram](Dataflow-Diagram)
+- [Cloud Infrastructure Diagram](Cloud-Infrastructure-Diagram)
 - [GCP Architecture](architecture-gcp)
 - [Week 10: GCP Deployment](Week-10-GCP-Deployment-Decisions)
 - [ADR 001: pgvector first](001-pgvector-first)
