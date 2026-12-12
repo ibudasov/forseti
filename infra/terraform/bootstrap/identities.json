@@ -54,6 +54,12 @@
       "project_roles": ["run.viewer", "cloudsql.viewer", "secretmanager.viewer", "iam.securityReviewer", "iam.workloadIdentityPoolViewer", "logging.viewer", "monitoring.viewer", "cloudtrace.user", "cloudscheduler.viewer", "artifactregistry.reader", "aiplatform.viewer", "discoveryengine.viewer", "serviceusage.serviceUsageViewer"],
       "act_as": [],
       "workflow": {"file": "ops.yml", "environment": null, "events": ["workflow_dispatch", "schedule", "workflow_run", "issue_comment"]}
+    },
+    "forseti-release-eval": {
+      "purpose": "Owner-triggered release-eval workflow; Vertex AI LLM judges and Cloud Run eval job execution",
+      "project_roles": ["aiplatform.user", "run.viewer", "logging.viewer"],
+      "act_as": [],
+      "workflow": {"file": "release-eval.yml", "environment": null, "events": ["workflow_dispatch", "issue_comment", "schedule"]}
     }
   },
   "state_owner_role": "storage.admin",
@@ -74,11 +80,14 @@
     {"kind": "service", "resource": "forseti-api", "member": "forseti-verifier", "role": "run.invoker"},
     {"kind": "service", "resource": "forseti-api", "member": "forseti-conversational-agent", "role": "run.invoker"},
     {"kind": "job", "resource": "forseti-trust-check", "member": "forseti-verifier", "role": "run.jobsExecutorWithOverrides"},
+    {"kind": "job", "resource": "forseti-release-eval", "member": "forseti-release-eval", "role": "run.jobsExecutorWithOverrides"},
     {"kind": "job", "resource": "forseti-daily-refresh", "member": "forseti-scheduler", "role": "run.invoker"},
     {"kind": "job", "resource": "forseti-daily-refresh", "member": "forseti-verifier", "role": "run.invoker"},
     {"kind": "bucket", "resource": "forseti-505116-artifacts", "member": "forseti-jobs", "role": "storage.objectUser"},
     {"kind": "bucket", "resource": "forseti-505116-artifacts", "member": "forseti-verifier", "role": "storage.legacyBucketReader"},
     {"kind": "bucket", "resource": "forseti-505116-artifacts", "member": "forseti-verifier", "role": "storage.objectViewer"},
+    {"kind": "bucket", "resource": "forseti-505116-artifacts", "member": "forseti-release-eval", "role": "storage.legacyBucketReader"},
+    {"kind": "bucket", "resource": "forseti-505116-artifacts", "member": "forseti-release-eval", "role": "storage.objectViewer"},
     {"kind": "bucket", "resource": "forseti-505116-agent-engine-staging", "member": "forseti-deployer", "role": "storage.legacyBucketReader"},
     {"kind": "bucket", "resource": "forseti-505116-agent-engine-staging", "member": "forseti-deployer", "role": "storage.objectUser"},
     {"kind": "bucket", "resource": "forseti-505116-agent-engine-staging", "member": "forseti-conversational-agent", "role": "storage.objectViewer"},

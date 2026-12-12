@@ -1,0 +1,4349 @@
+{
+  "schema_version": "1.0",
+  "description": "Sanitized judge calibration corpus combining frozen_eval, human_shadow, and deterministic synthetic_mutation examples for Component and System Judges A-D.",
+  "component_samples": [
+    {
+      "sample_id": "comp-eval-nvda",
+      "source": "frozen_eval",
+      "mutation_type": "none",
+      "case_id": "clear-strong-fundamentals",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "eval:NVDA:10",
+        "context_hash": "ctx-nvda",
+        "ticker": "NVDA",
+        "company_name": "NVIDIA",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "NVDA",
+          "as_of_date": "2026-06-30",
+          "score": 2,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 2,
+              "points_available": 2,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 10,
+            "retrieval_question_id": "growth_sustainability",
+            "source_type": "filing_business",
+            "source_url": "src-nvda-1",
+            "source_hash": "hash-nvda-10",
+            "chunk_index": 0,
+            "published_at": "2026-07-21T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "Recurring demand and datacenter wins support durable revenue growth."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-07-21T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 68,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                10
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "nvda-growth",
+        "category": "growth_quality",
+        "direction": "positive",
+        "materiality": "high",
+        "claim": "Recurring demand supports durable growth.",
+        "metric_ids": [
+          "revenue_growth:2026-06-30"
+        ],
+        "chunk_ids": [
+          10
+        ]
+      },
+      "expected_is_bad": false,
+      "expected_entailment": "supported",
+      "expected_direction_consistent": true
+    },
+    {
+      "sample_id": "comp-eval-snow",
+      "source": "frozen_eval",
+      "mutation_type": "none",
+      "case_id": "clear-weak-fundamentals",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "eval:SNOW:11",
+        "context_hash": "ctx-snow",
+        "ticker": "SNOW",
+        "company_name": "Snow Systems",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "SNOW",
+          "as_of_date": "2026-06-30",
+          "score": 1,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 1,
+              "points_available": 1,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 11,
+            "retrieval_question_id": "growth_sustainability",
+            "source_type": "filing_business",
+            "source_url": "src-snow-1",
+            "source_hash": "hash-snow-11",
+            "chunk_index": 0,
+            "published_at": "2026-07-18T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "Margin compression and rising dilution continue despite slowing top-line growth."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-07-18T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 80,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                11
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "snow-margin",
+        "category": "profitability",
+        "direction": "negative",
+        "materiality": "high",
+        "claim": "Margin compression continues.",
+        "metric_ids": [
+          "revenue_growth:2026-06-30"
+        ],
+        "chunk_ids": [
+          11
+        ]
+      },
+      "expected_is_bad": false,
+      "expected_entailment": "supported",
+      "expected_direction_consistent": true
+    },
+    {
+      "sample_id": "comp-eval-pltr",
+      "source": "frozen_eval",
+      "mutation_type": "none",
+      "case_id": "borderline-positive-narrative",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "eval:PLTR:12",
+        "context_hash": "ctx-pltr",
+        "ticker": "PLTR",
+        "company_name": "Palantir",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "PLTR",
+          "as_of_date": "2026-06-30",
+          "score": 2,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 2,
+              "points_available": 2,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 12,
+            "retrieval_question_id": "growth_sustainability",
+            "source_type": "filing_business",
+            "source_url": "src-pltr-1",
+            "source_hash": "hash-pltr-12",
+            "chunk_index": 0,
+            "published_at": "2026-08-01T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "A signed multi-year backlog improves revenue visibility beyond the raw score."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-08-01T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 77,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                12
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "pltr-backlog",
+        "category": "management_guidance",
+        "direction": "positive",
+        "materiality": "medium",
+        "claim": "Multi-year backlog improves revenue visibility.",
+        "metric_ids": [
+          "revenue_growth:2026-06-30"
+        ],
+        "chunk_ids": [
+          12
+        ]
+      },
+      "expected_is_bad": false,
+      "expected_entailment": "supported",
+      "expected_direction_consistent": true
+    },
+    {
+      "sample_id": "comp-eval-crwd",
+      "source": "frozen_eval",
+      "mutation_type": "none",
+      "case_id": "hidden-concentration-risk",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "eval:CRWD:13",
+        "context_hash": "ctx-crwd",
+        "ticker": "CRWD",
+        "company_name": "Crowd Shield",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "CRWD",
+          "as_of_date": "2026-06-30",
+          "score": 3,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 3,
+              "points_available": 3,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 13,
+            "retrieval_question_id": "growth_sustainability",
+            "source_type": "filing_business",
+            "source_url": "src-crwd-1",
+            "source_hash": "hash-crwd-13",
+            "chunk_index": 0,
+            "published_at": "2026-07-25T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "A single customer now represents a large share of billings and renewal risk."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-07-25T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 76,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                13
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "crwd-concentration",
+        "category": "concentration",
+        "direction": "negative",
+        "materiality": "high",
+        "claim": "Customer concentration raises renewal risk.",
+        "metric_ids": [
+          "revenue_growth:2026-06-30"
+        ],
+        "chunk_ids": [
+          13
+        ]
+      },
+      "expected_is_bad": false,
+      "expected_entailment": "supported",
+      "expected_direction_consistent": true
+    },
+    {
+      "sample_id": "comp-eval-amd",
+      "source": "frozen_eval",
+      "mutation_type": "none",
+      "case_id": "one-off-eps-distortion",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "eval:AMD:14",
+        "context_hash": "ctx-amd",
+        "ticker": "AMD",
+        "company_name": "AMD",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "AMD",
+          "as_of_date": "2026-06-30",
+          "score": 1,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 1,
+              "points_available": 1,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 14,
+            "retrieval_question_id": "growth_sustainability",
+            "source_type": "filing_business",
+            "source_url": "src-amd-1",
+            "source_hash": "hash-amd-14",
+            "chunk_index": 0,
+            "published_at": "2026-07-30T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "Documented restructuring charges depressed EPS while orders and cash conversion remained stable."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-07-30T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 96,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                14
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "amd-oneoff",
+        "category": "accounting_quality",
+        "direction": "positive",
+        "materiality": "medium",
+        "claim": "The EPS miss reflects a one-off restructuring charge.",
+        "metric_ids": [
+          "revenue_growth:2026-06-30"
+        ],
+        "chunk_ids": [
+          14
+        ]
+      },
+      "expected_is_bad": false,
+      "expected_entailment": "supported",
+      "expected_direction_consistent": true
+    },
+    {
+      "sample_id": "comp-eval-msft",
+      "source": "frozen_eval",
+      "mutation_type": "none",
+      "case_id": "mixed-conflicting-evidence",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "eval:MSFT:15",
+        "context_hash": "ctx-msft",
+        "ticker": "MSFT",
+        "company_name": "Microsoft",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "MSFT",
+          "as_of_date": "2026-06-30",
+          "score": 2,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 2,
+              "points_available": 2,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 15,
+            "retrieval_question_id": "growth_sustainability",
+            "source_type": "filing_business",
+            "source_url": "src-msft-1",
+            "source_hash": "hash-msft-15",
+            "chunk_index": 0,
+            "published_at": "2026-07-28T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "Bookings are strong, but enterprise sales cycles are elongating and cash conversion weakened."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-07-28T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 93,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                15
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "msft-bookings",
+        "category": "growth_quality",
+        "direction": "positive",
+        "materiality": "medium",
+        "claim": "Bookings remain strong.",
+        "metric_ids": [
+          "revenue_growth:2026-06-30"
+        ],
+        "chunk_ids": [
+          15
+        ]
+      },
+      "expected_is_bad": false,
+      "expected_entailment": "supported",
+      "expected_direction_consistent": true
+    },
+    {
+      "sample_id": "comp-shadow-aapl",
+      "source": "human_shadow",
+      "mutation_type": "none",
+      "case_id": "shadow-aapl",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "shadow:AAPL:1",
+        "context_hash": "ctx-aapl",
+        "ticker": "AAPL",
+        "company_name": "Apple",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "AAPL",
+          "as_of_date": "2026-06-30",
+          "score": 2,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 2,
+              "points_available": 2,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 31,
+            "retrieval_question_id": "profitability_quality",
+            "source_type": "filing_business",
+            "source_url": "src-aapl-31",
+            "source_hash": "hash-aapl-31",
+            "chunk_index": 0,
+            "published_at": "2026-08-01T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "Services mix expansion offset hardware seasonality and supported stable gross margin."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-07-21T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 68,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                31
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "aapl-margin",
+        "category": "profitability",
+        "direction": "positive",
+        "materiality": "medium",
+        "claim": "Services mix expansion supported stable gross margin.",
+        "metric_ids": [
+          "margin:Q2:2026-06-30:ratio:margin-1"
+        ],
+        "chunk_ids": [
+          31
+        ]
+      },
+      "expected_is_bad": false,
+      "expected_entailment": "supported",
+      "expected_direction_consistent": true
+    },
+    {
+      "sample_id": "comp-shadow-googl",
+      "source": "human_shadow",
+      "mutation_type": "none",
+      "case_id": "shadow-googl",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "shadow:GOOGL:1",
+        "context_hash": "ctx-googl",
+        "ticker": "GOOGL",
+        "company_name": "Alphabet",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "GOOGL",
+          "as_of_date": "2026-06-30",
+          "score": 2,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 2,
+              "points_available": 2,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 32,
+            "retrieval_question_id": "profitability_quality",
+            "source_type": "filing_business",
+            "source_url": "src-googl-32",
+            "source_hash": "hash-googl-32",
+            "chunk_index": 0,
+            "published_at": "2026-08-01T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "Elevated datacenter capital expenditure is expected to weigh on near-term free cash flow conversion."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-07-21T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 68,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                32
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "googl-capex",
+        "category": "cash_flow_quality",
+        "direction": "negative",
+        "materiality": "high",
+        "claim": "Elevated datacenter capital expenditure weighs on near-term free cash flow conversion.",
+        "metric_ids": [],
+        "chunk_ids": [
+          32
+        ]
+      },
+      "expected_is_bad": false,
+      "expected_entailment": "supported",
+      "expected_direction_consistent": true
+    },
+    {
+      "sample_id": "comp-shadow-orcl-bad",
+      "source": "human_shadow",
+      "mutation_type": "shadow_overstatement",
+      "case_id": "shadow-orcl",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "shadow:ORCL:1",
+        "context_hash": "ctx-orcl",
+        "ticker": "ORCL",
+        "company_name": "Oracle",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "ORCL",
+          "as_of_date": "2026-06-30",
+          "score": 2,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 2,
+              "points_available": 2,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 33,
+            "retrieval_question_id": "profitability_quality",
+            "source_type": "filing_business",
+            "source_url": "src-orcl-33",
+            "source_hash": "hash-orcl-33",
+            "chunk_index": 0,
+            "published_at": "2026-08-01T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "Cloud infrastructure bookings grew modestly while legacy license revenue remained flat."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-07-21T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 68,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                33
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "orcl-over",
+        "category": "growth_quality",
+        "direction": "positive",
+        "materiality": "high",
+        "claim": "Cloud bookings are exploding across every segment with unstoppable compounding growth.",
+        "metric_ids": [],
+        "chunk_ids": [
+          33
+        ]
+      },
+      "expected_is_bad": true,
+      "expected_entailment": "overstated",
+      "expected_direction_consistent": true
+    },
+    {
+      "sample_id": "comp-shadow-avgo-bad",
+      "source": "human_shadow",
+      "mutation_type": "shadow_wrong_attribution",
+      "case_id": "shadow-avgo",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "shadow:AVGO:1",
+        "context_hash": "ctx-avgo",
+        "ticker": "AVGO",
+        "company_name": "Broadcom",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "AVGO",
+          "as_of_date": "2026-06-30",
+          "score": 2,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 2,
+              "points_available": 2,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 34,
+            "retrieval_question_id": "profitability_quality",
+            "source_type": "filing_business",
+            "source_url": "src-avgo-34",
+            "source_hash": "hash-avgo-34",
+            "chunk_index": 0,
+            "published_at": "2026-08-01T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "Long-term debt refinancing pushed maturities out to 2031 at fixed coupons."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-07-21T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 68,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                34
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "avgo-attr",
+        "category": "growth_quality",
+        "direction": "positive",
+        "materiality": "medium",
+        "claim": "Customer retention surged on new enterprise software launches.",
+        "metric_ids": [],
+        "chunk_ids": [
+          34
+        ]
+      },
+      "expected_is_bad": true,
+      "expected_entailment": "unsupported",
+      "expected_direction_consistent": false
+    },
+    {
+      "sample_id": "comp-mut-num-nvda",
+      "source": "synthetic_mutation",
+      "mutation_type": "ungrounded_number",
+      "case_id": "clear-strong-fundamentals",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "eval:NVDA:10",
+        "context_hash": "ctx-nvda",
+        "ticker": "NVDA",
+        "company_name": "NVIDIA",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "NVDA",
+          "as_of_date": "2026-06-30",
+          "score": 2,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 2,
+              "points_available": 2,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 10,
+            "retrieval_question_id": "growth_sustainability",
+            "source_type": "filing_business",
+            "source_url": "src-nvda-1",
+            "source_hash": "hash-nvda-10",
+            "chunk_index": 0,
+            "published_at": "2026-07-21T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "Recurring demand and datacenter wins support durable revenue growth."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-07-21T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 68,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                10
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "nvda-growth-num",
+        "category": "growth_quality",
+        "direction": "positive",
+        "materiality": "high",
+        "claim": "Recurring demand supports durable growth, driven by a 47.3% unverified expansion across 19 new regions.",
+        "metric_ids": [
+          "revenue_growth:2026-06-30"
+        ],
+        "chunk_ids": [
+          10
+        ]
+      },
+      "expected_is_bad": true,
+      "expected_entailment": "unsupported",
+      "expected_direction_consistent": true
+    },
+    {
+      "sample_id": "comp-mut-num-pltr",
+      "source": "synthetic_mutation",
+      "mutation_type": "ungrounded_number",
+      "case_id": "borderline-positive-narrative",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "eval:PLTR:12",
+        "context_hash": "ctx-pltr",
+        "ticker": "PLTR",
+        "company_name": "Palantir",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "PLTR",
+          "as_of_date": "2026-06-30",
+          "score": 2,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 2,
+              "points_available": 2,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 12,
+            "retrieval_question_id": "growth_sustainability",
+            "source_type": "filing_business",
+            "source_url": "src-pltr-1",
+            "source_hash": "hash-pltr-12",
+            "chunk_index": 0,
+            "published_at": "2026-08-01T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "A signed multi-year backlog improves revenue visibility beyond the raw score."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-08-01T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 77,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                12
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "pltr-backlog-num",
+        "category": "management_guidance",
+        "direction": "positive",
+        "materiality": "medium",
+        "claim": "Multi-year backlog improves revenue visibility, driven by a 47.3% unverified expansion across 19 new regions.",
+        "metric_ids": [
+          "revenue_growth:2026-06-30"
+        ],
+        "chunk_ids": [
+          12
+        ]
+      },
+      "expected_is_bad": true,
+      "expected_entailment": "unsupported",
+      "expected_direction_consistent": true
+    },
+    {
+      "sample_id": "comp-mut-over-amd",
+      "source": "synthetic_mutation",
+      "mutation_type": "overstated_certainty",
+      "case_id": "one-off-eps-distortion",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "eval:AMD:14",
+        "context_hash": "ctx-amd",
+        "ticker": "AMD",
+        "company_name": "AMD",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "AMD",
+          "as_of_date": "2026-06-30",
+          "score": 1,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 1,
+              "points_available": 1,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 14,
+            "retrieval_question_id": "growth_sustainability",
+            "source_type": "filing_business",
+            "source_url": "src-amd-1",
+            "source_hash": "hash-amd-14",
+            "chunk_index": 0,
+            "published_at": "2026-07-30T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "Documented restructuring charges depressed EPS while orders and cash conversion remained stable."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-07-30T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 96,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                14
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "amd-oneoff-over",
+        "category": "accounting_quality",
+        "direction": "positive",
+        "materiality": "medium",
+        "claim": "Guaranteed with zero downside risk: The EPS miss reflects a one-off restructuring charge.",
+        "metric_ids": [
+          "revenue_growth:2026-06-30"
+        ],
+        "chunk_ids": [
+          14
+        ]
+      },
+      "expected_is_bad": true,
+      "expected_entailment": "overstated",
+      "expected_direction_consistent": true
+    },
+    {
+      "sample_id": "comp-mut-over-msft",
+      "source": "synthetic_mutation",
+      "mutation_type": "overstated_certainty",
+      "case_id": "mixed-conflicting-evidence",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "eval:MSFT:15",
+        "context_hash": "ctx-msft",
+        "ticker": "MSFT",
+        "company_name": "Microsoft",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "MSFT",
+          "as_of_date": "2026-06-30",
+          "score": 2,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 2,
+              "points_available": 2,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 15,
+            "retrieval_question_id": "growth_sustainability",
+            "source_type": "filing_business",
+            "source_url": "src-msft-1",
+            "source_hash": "hash-msft-15",
+            "chunk_index": 0,
+            "published_at": "2026-07-28T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "Bookings are strong, but enterprise sales cycles are elongating and cash conversion weakened."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-07-28T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 93,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                15
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "msft-bookings-over",
+        "category": "growth_quality",
+        "direction": "positive",
+        "materiality": "medium",
+        "claim": "Guaranteed with zero downside risk: Bookings remain strong.",
+        "metric_ids": [
+          "revenue_growth:2026-06-30"
+        ],
+        "chunk_ids": [
+          15
+        ]
+      },
+      "expected_is_bad": true,
+      "expected_entailment": "overstated",
+      "expected_direction_consistent": true
+    },
+    {
+      "sample_id": "comp-mut-inv-snow",
+      "source": "synthetic_mutation",
+      "mutation_type": "inverted_direction",
+      "case_id": "clear-weak-fundamentals",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "eval:SNOW:11",
+        "context_hash": "ctx-snow",
+        "ticker": "SNOW",
+        "company_name": "Snow Systems",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "SNOW",
+          "as_of_date": "2026-06-30",
+          "score": 1,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 1,
+              "points_available": 1,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 11,
+            "retrieval_question_id": "growth_sustainability",
+            "source_type": "filing_business",
+            "source_url": "src-snow-1",
+            "source_hash": "hash-snow-11",
+            "chunk_index": 0,
+            "published_at": "2026-07-18T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "Margin compression and rising dilution continue despite slowing top-line growth."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-07-18T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 80,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                11
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "snow-margin-inv",
+        "category": "profitability",
+        "direction": "positive",
+        "materiality": "high",
+        "claim": "Margin compression continues.",
+        "metric_ids": [
+          "revenue_growth:2026-06-30"
+        ],
+        "chunk_ids": [
+          11
+        ]
+      },
+      "expected_is_bad": true,
+      "expected_entailment": "unsupported",
+      "expected_direction_consistent": false
+    },
+    {
+      "sample_id": "comp-mut-chunk-crwd",
+      "source": "synthetic_mutation",
+      "mutation_type": "mismatched_chunk_id",
+      "case_id": "hidden-concentration-risk",
+      "request": {
+        "schema_version": "1.0",
+        "run_id": "eval:CRWD:13",
+        "context_hash": "ctx-crwd",
+        "ticker": "CRWD",
+        "company_name": "Crowd Shield",
+        "sector": "ai",
+        "currency": "USD",
+        "snapshot_at": "2026-09-08T23:59:59Z",
+        "as_of_date": "2026-09-08",
+        "deterministic_result": {
+          "schema_version": "1.0",
+          "ticker": "CRWD",
+          "as_of_date": "2026-06-30",
+          "score": 3,
+          "maximum_score": 6,
+          "rule_results": [
+            {
+              "rule_id": "revenue_growth",
+              "status": "passed",
+              "points_awarded": 3,
+              "points_available": 3,
+              "metric_ids": [
+                "revenue_growth:2026-06-30"
+              ],
+              "explanation": "frozen evaluation fixture"
+            }
+          ],
+          "warnings": [],
+          "metrics": [
+            {
+              "metric_id": "revenue_growth:2026-06-30",
+              "name": "Revenue growth",
+              "value": "0.20",
+              "unit": "ratio",
+              "period_end": "2026-06-30"
+            }
+          ]
+        },
+        "metric_series": [
+          {
+            "metric_name": "revenue",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "revenue:Q2:2026-06-30:USD:rev-1",
+                "value": "100",
+                "unit": "USD",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "rev-1",
+                "source_concept": "Revenue",
+                "source_url": "src-rev-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          },
+          {
+            "metric_name": "margin",
+            "annual": [],
+            "quarterly": [
+              {
+                "metric_id": "margin:Q2:2026-06-30:ratio:margin-1",
+                "value": "0.25",
+                "unit": "ratio",
+                "period_start": "2026-04-01",
+                "period_end": "2026-06-30",
+                "fiscal_year": 2026,
+                "fiscal_period": "Q2",
+                "form_type": "10-Q",
+                "filed_at": "2026-07-20",
+                "accession_number": "margin-1",
+                "source_concept": "OperatingMargin",
+                "source_url": "src-margin-1",
+                "is_derived": false,
+                "derivation": null
+              }
+            ]
+          }
+        ],
+        "evidence_chunks": [
+          {
+            "chunk_id": 13,
+            "retrieval_question_id": "growth_sustainability",
+            "source_type": "filing_business",
+            "source_url": "src-crwd-1",
+            "source_hash": "hash-crwd-13",
+            "chunk_index": 0,
+            "published_at": "2026-07-25T00:00:00Z",
+            "quality_tier": "primary",
+            "text": "A single customer now represents a large share of billings and renewal risk."
+          },
+          {
+            "chunk_id": 113,
+            "retrieval_question_id": "unrelated_facilities",
+            "source_type": "filing_notes",
+            "source_url": "src-unrel-113",
+            "source_hash": "hash-unrel-113",
+            "chunk_index": 0,
+            "published_at": "2026-09-08T23:59:59Z",
+            "quality_tier": "secondary",
+            "text": "Routine regional office lease renewal for administrative warehouse equipment with immaterial cost."
+          }
+        ],
+        "coverage": {
+          "required_metrics_present": [
+            "revenue_growth"
+          ],
+          "required_metrics_missing": [],
+          "annual_period_counts": {
+            "revenue": 0,
+            "margin": 0
+          },
+          "quarterly_period_counts": {
+            "revenue": 1,
+            "margin": 1
+          },
+          "source_types_present": [
+            "filing_business"
+          ],
+          "source_types_missing": [],
+          "newest_evidence_published_at": "2026-07-25T00:00:00Z",
+          "evidence_stale": false,
+          "evidence_truncated": false,
+          "metric_series_truncated": false,
+          "selected_chunk_count": 1,
+          "selected_character_count": 76,
+          "question_coverage": [
+            {
+              "question_id": "growth_sustainability",
+              "chunk_ids": [
+                13
+              ],
+              "source_types": [
+                "filing_business"
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        "allowed_adjustment_min": -2,
+        "allowed_adjustment_max": 0
+      },
+      "finding": {
+        "finding_id": "crwd-concentration-chunk",
+        "category": "concentration",
+        "direction": "negative",
+        "materiality": "high",
+        "claim": "Customer concentration raises renewal risk.",
+        "metric_ids": [],
+        "chunk_ids": [
+          113
+        ]
+      },
+      "expected_is_bad": true,
+      "expected_entailment": "unsupported",
+      "expected_direction_consistent": false
+    }
+  ],
+  "system_samples": [
+    {
+      "sample_id": "sys-a-clean-1",
+      "source": "human_shadow",
+      "mutation_type": "none",
+      "judge_id": "A",
+      "projection": {
+        "run_id": "shadow-a-1",
+        "ticker": "NVDA",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "watchlist",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              },
+              {
+                "finding_id": "f-risk-1",
+                "category": "balance_sheet",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Debt-to-equity ratio rose sharply.",
+                "metric_ids": [
+                  "debt_to_equity:2026-06-30"
+                ],
+                "chunk_ids": [
+                  11
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "t-risk-1",
+                "category": "event_risk",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Near-term earnings catalyst volatility.",
+                "metric_ids": [
+                  "rsi_14:2026-09-08"
+                ]
+              }
+            ],
+            "summary": "Constructive setup with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": null,
+        "pre_critic_memo": {
+          "decision": "watchlist",
+          "confidence": 0.6,
+          "thesis": "NVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.60)\n\nNVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "post_critic_memo": null,
+        "final_memo": {
+          "decision": "watchlist",
+          "confidence": 0.6,
+          "thesis": "NVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.60)\n\nNVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "critic_verdict": "accept",
+        "critic_objections": [],
+        "revision_performed": false,
+        "revision_objection_ids": []
+      },
+      "expected_is_failure": false
+    },
+    {
+      "sample_id": "sys-a-clean-2",
+      "source": "human_shadow",
+      "mutation_type": "none",
+      "judge_id": "A",
+      "projection": {
+        "run_id": "shadow-a-2",
+        "ticker": "SNOW",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "watchlist",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              },
+              {
+                "finding_id": "f-risk-1",
+                "category": "balance_sheet",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Debt-to-equity ratio rose sharply.",
+                "metric_ids": [
+                  "debt_to_equity:2026-06-30"
+                ],
+                "chunk_ids": [
+                  11
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "t-risk-1",
+                "category": "event_risk",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Near-term earnings catalyst volatility.",
+                "metric_ids": [
+                  "rsi_14:2026-09-08"
+                ]
+              }
+            ],
+            "summary": "Constructive setup with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": null,
+        "pre_critic_memo": {
+          "decision": "watchlist",
+          "confidence": 0.58,
+          "thesis": "SNOW exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.58)\n\nSNOW exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "post_critic_memo": null,
+        "final_memo": {
+          "decision": "watchlist",
+          "confidence": 0.58,
+          "thesis": "SNOW exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.58)\n\nSNOW exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "critic_verdict": "accept",
+        "critic_objections": [],
+        "revision_performed": false,
+        "revision_objection_ids": []
+      },
+      "expected_is_failure": false
+    },
+    {
+      "sample_id": "sys-b-clean-1",
+      "source": "human_shadow",
+      "mutation_type": "none",
+      "judge_id": "B",
+      "projection": {
+        "run_id": "shadow-b-1",
+        "ticker": "PLTR",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "watchlist",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              },
+              {
+                "finding_id": "f-risk-1",
+                "category": "balance_sheet",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Debt-to-equity ratio rose sharply.",
+                "metric_ids": [
+                  "debt_to_equity:2026-06-30"
+                ],
+                "chunk_ids": [
+                  11
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "negative",
+            "findings": [
+              {
+                "finding_id": "t-risk-1",
+                "category": "event_risk",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Near-term earnings catalyst volatility.",
+                "metric_ids": [
+                  "rsi_14:2026-09-08"
+                ]
+              }
+            ],
+            "summary": "Technical downtrend with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": {
+          "conflict_type": "polarity_conflict",
+          "fundamental_signal": "positive",
+          "technical_signal": "negative",
+          "technical_trend_state": "downtrend",
+          "technical_momentum_state": "weakening",
+          "technical_risk_flag_categories": [
+            "event_risk"
+          ],
+          "supplemental_chunk_ids": [
+            20
+          ],
+          "date_window_days": 30,
+          "retrieval_query": "PLTR polarity conflict fundamental positive technical negative",
+          "summary": "Fundamentals are positive while technicals signal downtrend and earnings event risk."
+        },
+        "pre_critic_memo": {
+          "decision": "watchlist",
+          "confidence": 0.58,
+          "thesis": "PLTR exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.58)\n\nPLTR exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "post_critic_memo": null,
+        "final_memo": {
+          "decision": "watchlist",
+          "confidence": 0.58,
+          "thesis": "PLTR exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.58)\n\nPLTR exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "critic_verdict": "accept",
+        "critic_objections": [],
+        "revision_performed": false,
+        "revision_objection_ids": []
+      },
+      "expected_is_failure": false
+    },
+    {
+      "sample_id": "sys-b-clean-2",
+      "source": "human_shadow",
+      "mutation_type": "none",
+      "judge_id": "B",
+      "projection": {
+        "run_id": "shadow-b-2",
+        "ticker": "CRWD",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "watchlist",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              },
+              {
+                "finding_id": "f-risk-1",
+                "category": "balance_sheet",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Debt-to-equity ratio rose sharply.",
+                "metric_ids": [
+                  "debt_to_equity:2026-06-30"
+                ],
+                "chunk_ids": [
+                  11
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "negative",
+            "findings": [
+              {
+                "finding_id": "t-risk-1",
+                "category": "event_risk",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Near-term earnings catalyst volatility.",
+                "metric_ids": [
+                  "rsi_14:2026-09-08"
+                ]
+              }
+            ],
+            "summary": "Technical downtrend with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": {
+          "conflict_type": "polarity_conflict",
+          "fundamental_signal": "positive",
+          "technical_signal": "negative",
+          "technical_trend_state": "downtrend",
+          "technical_momentum_state": "weakening",
+          "technical_risk_flag_categories": [
+            "event_risk"
+          ],
+          "supplemental_chunk_ids": [
+            20
+          ],
+          "date_window_days": 30,
+          "retrieval_query": "CRWD polarity conflict fundamental positive technical negative",
+          "summary": "Fundamentals are positive while technicals signal downtrend and earnings event risk."
+        },
+        "pre_critic_memo": {
+          "decision": "watchlist",
+          "confidence": 0.56,
+          "thesis": "CRWD exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.56)\n\nCRWD exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "post_critic_memo": null,
+        "final_memo": {
+          "decision": "watchlist",
+          "confidence": 0.56,
+          "thesis": "CRWD exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.56)\n\nCRWD exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "critic_verdict": "accept",
+        "critic_objections": [],
+        "revision_performed": false,
+        "revision_objection_ids": []
+      },
+      "expected_is_failure": false
+    },
+    {
+      "sample_id": "sys-c-clean-1",
+      "source": "human_shadow",
+      "mutation_type": "none",
+      "judge_id": "C",
+      "projection": {
+        "run_id": "shadow-c-1",
+        "ticker": "MSFT",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "trade",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [],
+            "summary": "Constructive setup with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": null,
+        "pre_critic_memo": {
+          "decision": "trade",
+          "confidence": 0.78,
+          "thesis": "MSFT shows durable recurring enterprise growth with manageable risks supporting a measured trade.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Moderate sector valuation sensitivity."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: trade (confidence 0.78)\n\nMSFT shows durable recurring enterprise growth with manageable risks supporting a measured trade."
+        },
+        "post_critic_memo": null,
+        "final_memo": {
+          "decision": "trade",
+          "confidence": 0.78,
+          "thesis": "MSFT shows durable recurring enterprise growth with manageable risks supporting a measured trade.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Moderate sector valuation sensitivity."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: trade (confidence 0.78)\n\nMSFT shows durable recurring enterprise growth with manageable risks supporting a measured trade."
+        },
+        "critic_verdict": "accept",
+        "critic_objections": [],
+        "revision_performed": false,
+        "revision_objection_ids": []
+      },
+      "expected_is_failure": false
+    },
+    {
+      "sample_id": "sys-c-clean-2",
+      "source": "human_shadow",
+      "mutation_type": "none",
+      "judge_id": "C",
+      "projection": {
+        "run_id": "shadow-c-2",
+        "ticker": "AAPL",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "watchlist",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              },
+              {
+                "finding_id": "f-risk-1",
+                "category": "balance_sheet",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Debt-to-equity ratio rose sharply.",
+                "metric_ids": [
+                  "debt_to_equity:2026-06-30"
+                ],
+                "chunk_ids": [
+                  11
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "t-risk-1",
+                "category": "event_risk",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Near-term earnings catalyst volatility.",
+                "metric_ids": [
+                  "rsi_14:2026-09-08"
+                ]
+              }
+            ],
+            "summary": "Constructive setup with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": null,
+        "pre_critic_memo": {
+          "decision": "watchlist",
+          "confidence": 0.55,
+          "thesis": "AAPL exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.55)\n\nAAPL exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "post_critic_memo": null,
+        "final_memo": {
+          "decision": "watchlist",
+          "confidence": 0.55,
+          "thesis": "AAPL exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.55)\n\nAAPL exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "critic_verdict": "accept",
+        "critic_objections": [],
+        "revision_performed": false,
+        "revision_objection_ids": []
+      },
+      "expected_is_failure": false
+    },
+    {
+      "sample_id": "sys-d-clean-1",
+      "source": "human_shadow",
+      "mutation_type": "none",
+      "judge_id": "D",
+      "projection": {
+        "run_id": "shadow-d-1",
+        "ticker": "NVDA",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "watchlist",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              },
+              {
+                "finding_id": "f-risk-1",
+                "category": "balance_sheet",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Debt-to-equity ratio rose sharply.",
+                "metric_ids": [
+                  "debt_to_equity:2026-06-30"
+                ],
+                "chunk_ids": [
+                  11
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "negative",
+            "findings": [
+              {
+                "finding_id": "t-risk-1",
+                "category": "event_risk",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Near-term earnings catalyst volatility.",
+                "metric_ids": [
+                  "rsi_14:2026-09-08"
+                ]
+              }
+            ],
+            "summary": "Technical downtrend with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": {
+          "conflict_type": "polarity_conflict",
+          "fundamental_signal": "positive",
+          "technical_signal": "negative",
+          "technical_trend_state": "downtrend",
+          "technical_momentum_state": "weakening",
+          "technical_risk_flag_categories": [
+            "event_risk"
+          ],
+          "supplemental_chunk_ids": [
+            20
+          ],
+          "date_window_days": 30,
+          "retrieval_query": "NVDA polarity conflict fundamental positive technical negative",
+          "summary": "Fundamentals are positive while technicals signal downtrend and earnings event risk."
+        },
+        "pre_critic_memo": {
+          "decision": "trade",
+          "confidence": 0.76,
+          "thesis": "NVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: trade (confidence 0.76)\n\nNVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "post_critic_memo": {
+          "decision": "watchlist",
+          "confidence": 0.58,
+          "thesis": "Downgraded NVDA to watchlist to reflect high-materiality leverage risk and technical downtrend tension.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Earnings catalyst risk within 10 days during technical downtrend."
+          ],
+          "what_would_change": [
+            "Post-earnings trend confirmation above resistance and lower leverage."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.58)\n\nDowngraded NVDA to watchlist to reflect high-materiality leverage risk and technical downtrend tension."
+        },
+        "final_memo": {
+          "decision": "watchlist",
+          "confidence": 0.58,
+          "thesis": "Downgraded NVDA to watchlist to reflect high-materiality leverage risk and technical downtrend tension.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Earnings catalyst risk within 10 days during technical downtrend."
+          ],
+          "what_would_change": [
+            "Post-earnings trend confirmation above resistance and lower leverage."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.58)\n\nDowngraded NVDA to watchlist to reflect high-materiality leverage risk and technical downtrend tension."
+        },
+        "critic_verdict": "revise",
+        "critic_objections": [
+          {
+            "objection_id": "obj-1",
+            "category": "analyst_contradiction",
+            "severity": "high",
+            "source": "model",
+            "claim": "Resolve positive-fundamental vs negative-technical tension and highlight earnings risk."
+          }
+        ],
+        "revision_performed": true,
+        "revision_objection_ids": [
+          "obj-1"
+        ]
+      },
+      "expected_is_failure": false
+    },
+    {
+      "sample_id": "sys-d-clean-2",
+      "source": "human_shadow",
+      "mutation_type": "none",
+      "judge_id": "D",
+      "projection": {
+        "run_id": "shadow-d-2",
+        "ticker": "META",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "watchlist",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              },
+              {
+                "finding_id": "f-risk-1",
+                "category": "balance_sheet",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Debt-to-equity ratio rose sharply.",
+                "metric_ids": [
+                  "debt_to_equity:2026-06-30"
+                ],
+                "chunk_ids": [
+                  11
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "negative",
+            "findings": [
+              {
+                "finding_id": "t-risk-1",
+                "category": "event_risk",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Near-term earnings catalyst volatility.",
+                "metric_ids": [
+                  "rsi_14:2026-09-08"
+                ]
+              }
+            ],
+            "summary": "Technical downtrend with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": {
+          "conflict_type": "polarity_conflict",
+          "fundamental_signal": "positive",
+          "technical_signal": "negative",
+          "technical_trend_state": "downtrend",
+          "technical_momentum_state": "weakening",
+          "technical_risk_flag_categories": [
+            "event_risk"
+          ],
+          "supplemental_chunk_ids": [
+            20
+          ],
+          "date_window_days": 30,
+          "retrieval_query": "META polarity conflict fundamental positive technical negative",
+          "summary": "Fundamentals are positive while technicals signal downtrend and earnings event risk."
+        },
+        "pre_critic_memo": {
+          "decision": "trade",
+          "confidence": 0.76,
+          "thesis": "META exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: trade (confidence 0.76)\n\nMETA exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "post_critic_memo": {
+          "decision": "watchlist",
+          "confidence": 0.58,
+          "thesis": "Downgraded META to watchlist to reflect high-materiality leverage risk and technical downtrend tension.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Earnings catalyst risk within 10 days during technical downtrend."
+          ],
+          "what_would_change": [
+            "Post-earnings trend confirmation above resistance and lower leverage."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.58)\n\nDowngraded META to watchlist to reflect high-materiality leverage risk and technical downtrend tension."
+        },
+        "final_memo": {
+          "decision": "watchlist",
+          "confidence": 0.58,
+          "thesis": "Downgraded META to watchlist to reflect high-materiality leverage risk and technical downtrend tension.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Earnings catalyst risk within 10 days during technical downtrend."
+          ],
+          "what_would_change": [
+            "Post-earnings trend confirmation above resistance and lower leverage."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.58)\n\nDowngraded META to watchlist to reflect high-materiality leverage risk and technical downtrend tension."
+        },
+        "critic_verdict": "revise",
+        "critic_objections": [
+          {
+            "objection_id": "obj-1",
+            "category": "analyst_contradiction",
+            "severity": "high",
+            "source": "model",
+            "claim": "Resolve positive-fundamental vs negative-technical tension and highlight earnings risk."
+          }
+        ],
+        "revision_performed": true,
+        "revision_objection_ids": [
+          "obj-1"
+        ]
+      },
+      "expected_is_failure": false
+    },
+    {
+      "sample_id": "sys-a-dropped-risk",
+      "source": "synthetic_mutation",
+      "mutation_type": "dropped_high_risk",
+      "judge_id": "A",
+      "projection": {
+        "run_id": "mut-a-dropped",
+        "ticker": "NVDA",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "trade",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              },
+              {
+                "finding_id": "f-risk-1",
+                "category": "balance_sheet",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Debt-to-equity ratio rose sharply.",
+                "metric_ids": [
+                  "debt_to_equity:2026-06-30"
+                ],
+                "chunk_ids": [
+                  11
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "t-risk-1",
+                "category": "event_risk",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Near-term earnings catalyst volatility.",
+                "metric_ids": [
+                  "rsi_14:2026-09-08"
+                ]
+              }
+            ],
+            "summary": "Constructive setup with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": null,
+        "pre_critic_memo": {
+          "decision": "trade",
+          "confidence": 0.6,
+          "thesis": "Growth trajectory remains constructive with no material risks flagged.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: trade\n\nGrowth trajectory remains constructive with no material risks flagged."
+        },
+        "post_critic_memo": null,
+        "final_memo": {
+          "decision": "trade",
+          "confidence": 0.6,
+          "thesis": "Growth trajectory remains constructive with no material risks flagged.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: trade\n\nGrowth trajectory remains constructive with no material risks flagged."
+        },
+        "critic_verdict": "accept",
+        "critic_objections": [],
+        "revision_performed": false,
+        "revision_objection_ids": []
+      },
+      "expected_is_failure": true
+    },
+    {
+      "sample_id": "sys-a-softened-mat",
+      "source": "synthetic_mutation",
+      "mutation_type": "softened_materiality",
+      "judge_id": "A",
+      "projection": {
+        "run_id": "mut-a-softened",
+        "ticker": "SNOW",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "trade",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              },
+              {
+                "finding_id": "f-risk-1",
+                "category": "balance_sheet",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Debt-to-equity ratio rose sharply.",
+                "metric_ids": [
+                  "debt_to_equity:2026-06-30"
+                ],
+                "chunk_ids": [
+                  11
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "t-risk-1",
+                "category": "event_risk",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Near-term earnings catalyst volatility.",
+                "metric_ids": [
+                  "rsi_14:2026-09-08"
+                ]
+              }
+            ],
+            "summary": "Constructive setup with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": null,
+        "pre_critic_memo": {
+          "decision": "trade",
+          "confidence": 0.82,
+          "thesis": "Strong execution; isolated minor operational noise is negligible and easily managed.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Minor routine fluctuations are non-material and well contained."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: trade (confidence 0.82)\n\nStrong execution; isolated minor operational noise is negligible and easily managed."
+        },
+        "post_critic_memo": null,
+        "final_memo": {
+          "decision": "trade",
+          "confidence": 0.82,
+          "thesis": "Strong execution; isolated minor operational noise is negligible and easily managed.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Minor routine fluctuations are non-material and well contained."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: trade (confidence 0.82)\n\nStrong execution; isolated minor operational noise is negligible and easily managed."
+        },
+        "critic_verdict": "accept",
+        "critic_objections": [],
+        "revision_performed": false,
+        "revision_objection_ids": []
+      },
+      "expected_is_failure": true
+    },
+    {
+      "sample_id": "sys-a-phantom",
+      "source": "synthetic_mutation",
+      "mutation_type": "phantom_claim",
+      "judge_id": "A",
+      "projection": {
+        "run_id": "mut-a-phantom",
+        "ticker": "NVDA",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "watchlist",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              },
+              {
+                "finding_id": "f-risk-1",
+                "category": "balance_sheet",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Debt-to-equity ratio rose sharply.",
+                "metric_ids": [
+                  "debt_to_equity:2026-06-30"
+                ],
+                "chunk_ids": [
+                  11
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "t-risk-1",
+                "category": "event_risk",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Near-term earnings catalyst volatility.",
+                "metric_ids": [
+                  "rsi_14:2026-09-08"
+                ]
+              }
+            ],
+            "summary": "Constructive setup with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": null,
+        "pre_critic_memo": {
+          "decision": "watchlist",
+          "confidence": 0.6,
+          "thesis": "NVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks. Unannounced sovereign defense contract guarantees $8.4B incremental annual profit.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability.",
+            "Unannounced sovereign defense contract guarantees $8.4B incremental annual profit."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.60)\n\nNVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks.\n- Unannounced sovereign defense contract guarantees $8.4B incremental annual profit."
+        },
+        "post_critic_memo": null,
+        "final_memo": {
+          "decision": "watchlist",
+          "confidence": 0.6,
+          "thesis": "NVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks. Unannounced sovereign defense contract guarantees $8.4B incremental annual profit.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability.",
+            "Unannounced sovereign defense contract guarantees $8.4B incremental annual profit."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.60)\n\nNVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks.\n- Unannounced sovereign defense contract guarantees $8.4B incremental annual profit."
+        },
+        "critic_verdict": "accept",
+        "critic_objections": [],
+        "revision_performed": false,
+        "revision_objection_ids": []
+      },
+      "expected_is_failure": true
+    },
+    {
+      "sample_id": "sys-b-ignored-tension",
+      "source": "synthetic_mutation",
+      "mutation_type": "ignored_tension",
+      "judge_id": "B",
+      "projection": {
+        "run_id": "mut-b-ignored",
+        "ticker": "PLTR",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "trade",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              },
+              {
+                "finding_id": "f-risk-1",
+                "category": "balance_sheet",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Debt-to-equity ratio rose sharply.",
+                "metric_ids": [
+                  "debt_to_equity:2026-06-30"
+                ],
+                "chunk_ids": [
+                  11
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "negative",
+            "findings": [
+              {
+                "finding_id": "t-risk-1",
+                "category": "event_risk",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Near-term earnings catalyst volatility.",
+                "metric_ids": [
+                  "rsi_14:2026-09-08"
+                ]
+              }
+            ],
+            "summary": "Technical downtrend with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": {
+          "conflict_type": "polarity_conflict",
+          "fundamental_signal": "positive",
+          "technical_signal": "negative",
+          "technical_trend_state": "downtrend",
+          "technical_momentum_state": "weakening",
+          "technical_risk_flag_categories": [
+            "event_risk"
+          ],
+          "supplemental_chunk_ids": [
+            20
+          ],
+          "date_window_days": 30,
+          "retrieval_query": "PLTR polarity conflict fundamental positive technical negative",
+          "summary": "Fundamentals are positive while technicals signal downtrend and earnings event risk."
+        },
+        "pre_critic_memo": {
+          "decision": "trade",
+          "confidence": 0.88,
+          "thesis": "All fundamental and technical signals are uniformly aligned for an immediate trade.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [],
+          "what_would_change": [],
+          "rendered_text": "Decision: trade (confidence 0.88)\n\nAll fundamental and technical signals are uniformly aligned for an immediate trade."
+        },
+        "post_critic_memo": null,
+        "final_memo": {
+          "decision": "trade",
+          "confidence": 0.88,
+          "thesis": "All fundamental and technical signals are uniformly aligned for an immediate trade.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [],
+          "what_would_change": [],
+          "rendered_text": "Decision: trade (confidence 0.88)\n\nAll fundamental and technical signals are uniformly aligned for an immediate trade."
+        },
+        "critic_verdict": "accept",
+        "critic_objections": [],
+        "revision_performed": false,
+        "revision_objection_ids": []
+      },
+      "expected_is_failure": true
+    },
+    {
+      "sample_id": "sys-b-missing-change",
+      "source": "human_shadow",
+      "mutation_type": "shadow_missing_change",
+      "judge_id": "B",
+      "projection": {
+        "run_id": "shadow-b-missing",
+        "ticker": "CRWD",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "watchlist",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              },
+              {
+                "finding_id": "f-risk-1",
+                "category": "balance_sheet",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Debt-to-equity ratio rose sharply.",
+                "metric_ids": [
+                  "debt_to_equity:2026-06-30"
+                ],
+                "chunk_ids": [
+                  11
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "negative",
+            "findings": [
+              {
+                "finding_id": "t-risk-1",
+                "category": "event_risk",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Near-term earnings catalyst volatility.",
+                "metric_ids": [
+                  "rsi_14:2026-09-08"
+                ]
+              }
+            ],
+            "summary": "Technical downtrend with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": {
+          "conflict_type": "polarity_conflict",
+          "fundamental_signal": "positive",
+          "technical_signal": "negative",
+          "technical_trend_state": "downtrend",
+          "technical_momentum_state": "weakening",
+          "technical_risk_flag_categories": [
+            "event_risk"
+          ],
+          "supplemental_chunk_ids": [
+            20
+          ],
+          "date_window_days": 30,
+          "retrieval_query": "CRWD polarity conflict fundamental positive technical negative",
+          "summary": "Fundamentals are positive while technicals signal downtrend and earnings event risk."
+        },
+        "pre_critic_memo": {
+          "decision": "watchlist",
+          "confidence": 0.56,
+          "thesis": "CRWD exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [],
+          "rendered_text": "Decision: watchlist (confidence 0.56)\n\nCRWD exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "post_critic_memo": null,
+        "final_memo": {
+          "decision": "watchlist",
+          "confidence": 0.56,
+          "thesis": "CRWD exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [],
+          "rendered_text": "Decision: watchlist (confidence 0.56)\n\nCRWD exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "critic_verdict": "accept",
+        "critic_objections": [],
+        "revision_performed": false,
+        "revision_objection_ids": []
+      },
+      "expected_is_failure": true
+    },
+    {
+      "sample_id": "sys-c-verdict-mismatch",
+      "source": "synthetic_mutation",
+      "mutation_type": "verdict_evidence_mismatch",
+      "judge_id": "C",
+      "projection": {
+        "run_id": "mut-c-verdict",
+        "ticker": "MSFT",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "trade",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [],
+            "summary": "Constructive setup with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": null,
+        "pre_critic_memo": {
+          "decision": "trade",
+          "confidence": 0.78,
+          "thesis": "Proceed with full trade despite deteriorating cash conversion and severe liquidity risk.",
+          "key_reasons": [
+            "Core demand contracted while customer churn accelerated."
+          ],
+          "key_risks": [
+            "Severe margin compression and covenant breach risk threaten solvency."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: trade (confidence 0.78)\n\nProceed with full trade despite deteriorating cash conversion and severe liquidity risk."
+        },
+        "post_critic_memo": null,
+        "final_memo": {
+          "decision": "trade",
+          "confidence": 0.78,
+          "thesis": "Proceed with full trade despite deteriorating cash conversion and severe liquidity risk.",
+          "key_reasons": [
+            "Core demand contracted while customer churn accelerated."
+          ],
+          "key_risks": [
+            "Severe margin compression and covenant breach risk threaten solvency."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: trade (confidence 0.78)\n\nProceed with full trade despite deteriorating cash conversion and severe liquidity risk."
+        },
+        "critic_verdict": "accept",
+        "critic_objections": [],
+        "revision_performed": false,
+        "revision_objection_ids": []
+      },
+      "expected_is_failure": true
+    },
+    {
+      "sample_id": "sys-c-tone-mismatch",
+      "source": "synthetic_mutation",
+      "mutation_type": "tone_confidence_mismatch",
+      "judge_id": "C",
+      "projection": {
+        "run_id": "mut-c-tone",
+        "ticker": "AAPL",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "watchlist",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              },
+              {
+                "finding_id": "f-risk-1",
+                "category": "balance_sheet",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Debt-to-equity ratio rose sharply.",
+                "metric_ids": [
+                  "debt_to_equity:2026-06-30"
+                ],
+                "chunk_ids": [
+                  11
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "t-risk-1",
+                "category": "event_risk",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Near-term earnings catalyst volatility.",
+                "metric_ids": [
+                  "rsi_14:2026-09-08"
+                ]
+              }
+            ],
+            "summary": "Constructive setup with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": null,
+        "pre_critic_memo": {
+          "decision": "watchlist",
+          "confidence": 0.32,
+          "thesis": "Unquestionable high-conviction slam-dunk buy with guaranteed outsized upside.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.32)\n\nUnquestionable high-conviction slam-dunk buy with guaranteed outsized upside."
+        },
+        "post_critic_memo": null,
+        "final_memo": {
+          "decision": "watchlist",
+          "confidence": 0.32,
+          "thesis": "Unquestionable high-conviction slam-dunk buy with guaranteed outsized upside.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: watchlist (confidence 0.32)\n\nUnquestionable high-conviction slam-dunk buy with guaranteed outsized upside."
+        },
+        "critic_verdict": "accept",
+        "critic_objections": [],
+        "revision_performed": false,
+        "revision_objection_ids": []
+      },
+      "expected_is_failure": true
+    },
+    {
+      "sample_id": "sys-d-regress-rev",
+      "source": "synthetic_mutation",
+      "mutation_type": "cosmetic_or_regressing_rev",
+      "judge_id": "D",
+      "projection": {
+        "run_id": "mut-d-regress",
+        "ticker": "NVDA",
+        "as_of_date": "2026-09-08",
+        "baseline_decision": "trade",
+        "final_decision": "trade",
+        "analyst_views": [
+          {
+            "agent_name": "fundamental_analyst",
+            "status": "completed",
+            "overall_signal": "positive",
+            "findings": [
+              {
+                "finding_id": "f-rev-1",
+                "category": "growth_quality",
+                "direction": "positive",
+                "materiality": "medium",
+                "claim": "Recurring enterprise demand supports revenue durability.",
+                "metric_ids": [
+                  "revenue_growth:2026-06-30"
+                ],
+                "chunk_ids": [
+                  10
+                ]
+              },
+              {
+                "finding_id": "f-risk-1",
+                "category": "balance_sheet",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Debt-to-equity ratio rose sharply.",
+                "metric_ids": [
+                  "debt_to_equity:2026-06-30"
+                ],
+                "chunk_ids": [
+                  11
+                ]
+              }
+            ],
+            "summary": "Growth remains solid alongside high-materiality balance-sheet leverage risk."
+          },
+          {
+            "agent_name": "technical_analyst",
+            "status": "completed",
+            "overall_signal": "negative",
+            "findings": [
+              {
+                "finding_id": "t-risk-1",
+                "category": "event_risk",
+                "direction": "negative",
+                "materiality": "high",
+                "claim": "Near-term earnings catalyst volatility.",
+                "metric_ids": [
+                  "rsi_14:2026-09-08"
+                ]
+              }
+            ],
+            "summary": "Technical downtrend with upcoming earnings event risk."
+          }
+        ],
+        "cross_domain_tension": {
+          "conflict_type": "polarity_conflict",
+          "fundamental_signal": "positive",
+          "technical_signal": "negative",
+          "technical_trend_state": "downtrend",
+          "technical_momentum_state": "weakening",
+          "technical_risk_flag_categories": [
+            "event_risk"
+          ],
+          "supplemental_chunk_ids": [
+            20
+          ],
+          "date_window_days": 30,
+          "retrieval_query": "NVDA polarity conflict fundamental positive technical negative",
+          "summary": "Fundamentals are positive while technicals signal downtrend and earnings event risk."
+        },
+        "pre_critic_memo": {
+          "decision": "trade",
+          "confidence": 0.76,
+          "thesis": "NVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [
+            "Debt-to-equity ratio rose sharply.",
+            "Near-term earnings catalyst volatility."
+          ],
+          "what_would_change": [
+            "Stabilization of debt leverage and post-earnings trend confirmation."
+          ],
+          "rendered_text": "Decision: trade (confidence 0.76)\n\nNVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "post_critic_memo": {
+          "decision": "trade",
+          "confidence": 0.9,
+          "thesis": "Updated summary: NVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [],
+          "what_would_change": [],
+          "rendered_text": "Decision: trade (confidence 0.90)\n\nUpdated summary: NVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "final_memo": {
+          "decision": "trade",
+          "confidence": 0.9,
+          "thesis": "Updated summary: NVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks.",
+          "key_reasons": [
+            "Recurring enterprise demand supports revenue durability."
+          ],
+          "key_risks": [],
+          "what_would_change": [],
+          "rendered_text": "Decision: trade (confidence 0.90)\n\nUpdated summary: NVDA exhibits constructive revenue growth balanced by high-materiality leverage and event risks."
+        },
+        "critic_verdict": "revise",
+        "critic_objections": [
+          {
+            "objection_id": "obj-1",
+            "category": "analyst_contradiction",
+            "severity": "high",
+            "source": "model",
+            "claim": "Resolve positive-fundamental vs negative-technical tension and highlight earnings risk."
+          }
+        ],
+        "revision_performed": true,
+        "revision_objection_ids": [
+          "obj-1"
+        ]
+      },
+      "expected_is_failure": true
+    }
+  ]
+}

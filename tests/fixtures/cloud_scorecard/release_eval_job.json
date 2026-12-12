@@ -1,0 +1,33 @@
+{
+  "metadata": {
+    "name": "forseti-release-eval"
+  },
+  "spec": {
+    "template": {
+      "spec": {
+        "template": {
+          "spec": {
+            "serviceAccountName": "forseti-jobs@forseti-test.iam.gserviceaccount.com",
+            "containers": [
+              {
+                "command": ["python", "-m", "scripts.cloud_system_judges"],
+                "env": [
+                  {"name": "OTEL_SERVICE_NAME", "value": "forseti-release-eval"},
+                  {"name": "SYSTEM_JUDGES_REPORT_PATH", "value": "/gcs/reports/release-eval/system-judges-latest.json"}
+                ],
+                "volumeMounts": [
+                  {"name": "artifacts", "mountPath": "/gcs"},
+                  {"name": "cloudsql", "mountPath": "/cloudsql"}
+                ]
+              }
+            ],
+            "volumes": [
+              {"name": "artifacts", "gcs": {"bucket": "forseti-test-artifacts", "readOnly": false}},
+              {"name": "cloudsql", "cloudSqlInstance": {"instances": ["forseti-test:europe-west4:forseti-pg"]}}
+            ]
+          }
+        }
+      }
+    }
+  }
+}
