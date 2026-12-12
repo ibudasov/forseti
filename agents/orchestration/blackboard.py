@@ -74,7 +74,7 @@ from app.schemas.fundamentals import (
     FundamentalAnalysisRequest,
     FundamentalAssessmentResult,
 )
-from app.schemas.memo import DecisionMemo, SynthesizerEffect
+from app.schemas.memo import DecisionMemo, DecisionMemoItem, SynthesizerEffect
 from app.schemas.synthesis import DecisionMemoResult, DecisionSynthesisRequest
 from app.schemas.technicals import (
     TechnicalAgentEffect,
@@ -97,6 +97,7 @@ from app.services.decision_synthesizer import (
     build_decision_memo,
     memo_hash,
     render_decision_memo,
+    validate_decision_memo,
 )
 from app.services.fundamental_analyst import FundamentalAnalyst
 from app.services.fundamental_context import build_fundamental_analysis_request
@@ -1018,6 +1019,71 @@ def _can_preserve_initial_memo(
     )
 
 
+def _valid_carried_items(
+    items: Sequence[DecisionMemoItem],
+    typed_request: DecisionSynthesisRequest,
+) -> list[DecisionMemoItem]:
+    known_metrics = set(typed_request.known_metric_ids)
+    known_chunks = set(typed_request.known_chunk_ids)
+    known_warnings = set(typed_request.known_warning_codes)
+    carried: list[DecisionMemoItem] = []
+    for item in items:
+        if not (item.metric_ids or item.chunk_ids or item.warning_codes):
+            continue
+        if not (
+            set(item.metric_ids) <= known_metrics
+            and set(item.chunk_ids) <= known_chunks
+            and set(item.warning_codes) <= known_warnings
+        ):
+            continue
+        carried.append(item)
+    return carried
+
+
+def _collect_carried_revision_updates(
+    typed_result: DecisionMemoResult,
+    typed_request: DecisionSynthesisRequest,
+    initial_memo_result: DecisionMemoResult,
+) -> dict[str, Any]:
+    updates: dict[str, Any] = {}
+    if not typed_result.response.what_would_change and initial_memo_result.response.what_would_change:
+        carried_changes = _valid_carried_items(initial_memo_result.response.what_would_change, typed_request)
+        if carried_changes:
+            updates["what_would_change"] = carried_changes
+    if not typed_result.response.key_risks and initial_memo_result.response.key_risks:
+        carried_risks = _valid_carried_items(initial_memo_result.response.key_risks, typed_request)
+        if carried_risks:
+            updates["key_risks"] = carried_risks
+    return updates
+
+
+def _preserve_revision_sections(
+    typed_result: DecisionMemoResult,
+    typed_request: DecisionSynthesisRequest,
+    initial_memo_result: DecisionMemoResult | None,
+) -> DecisionMemoResult:
+    if (
+        typed_result.used_fallback
+        or initial_memo_result is None
+        or initial_memo_result.used_fallback
+        or not initial_memo_result.validation.accepted
+    ):
+        return typed_result
+    updates = _collect_carried_revision_updates(typed_result, typed_request, initial_memo_result)
+    if not updates:
+        return typed_result
+    merged_response = typed_result.response.model_copy(update=updates)
+    if not validate_decision_memo(merged_response, typed_request).accepted:
+        return typed_result
+    rendered = render_decision_memo(merged_response, typed_request)
+    return typed_result.model_copy(
+        update={
+            "response": merged_response,
+            "rendered_memo": rendered,
+        }
+    )
+
+
 def _apply_revision_memo(
     *,
     response: AnalyzeResponse,
@@ -1042,9 +1108,11 @@ def _apply_revision_memo(
             }
         )
         return preserved_result, rendered
-    response.memo = build_decision_memo(typed_result.response, typed_request)
-    session_state[DRAFT_RECOMMENDATION_OUTPUT_KEY] = typed_result.rendered_memo
-    return typed_result, raw_output
+    effective_result = _preserve_revision_sections(typed_result, typed_request, initial_memo_result)
+    effective_raw_output = effective_result.rendered_memo if effective_result is not typed_result else raw_output
+    response.memo = build_decision_memo(effective_result.response, typed_request)
+    session_state[DRAFT_RECOMMENDATION_OUTPUT_KEY] = effective_result.rendered_memo
+    return effective_result, effective_raw_output
 
 
 class BlackboardFundamentalAgent(BaseAgent):

@@ -979,3 +979,114 @@ def test_retry_feedback_prioritizes_prefix_matched_metric_ids_before_50_item_cap
     assert "revenue_growth_yoy:2026-06-30" in allowed_line
     assert "revenue_growth:2026-06-30" in allowed_line
     assert "(+8 more)" in allowed_line
+
+
+def test_prompt_preserves_high_risks_and_what_would_change_for_tension_and_revisions():
+    from app.schemas.tension import CrossDomainTension
+
+    values = _request_values(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    values["cross_domain_tension"] = CrossDomainTension(
+        conflict_type="polarity_conflict",
+        fundamental_signal="positive",
+        technical_signal="negative",
+        technical_trend_state="downtrend",
+        technical_momentum_state="weakening",
+        technical_risk_flag_categories=["trend_breakdown", "momentum_deterioration"],
+        date_window_days=30,
+        retrieval_query="NVDA polarity conflict",
+        summary="Positive fundamentals conflict with bearish technicals.",
+    )
+    values["critic_objections"] = [
+        CritiqueObjection(
+            objection_id="obj_001",
+            category="analyst_contradiction",
+            severity="high",
+            source="deterministic",
+            claim="Address opposing signals.",
+            metric_ids=["rsi:2026-09-08"],
+        )
+    ]
+    values["revision_objection_ids"] = ["obj_001"]
+    request = build_decision_synthesis_request(**values)
+
+    prompt = build_decision_synthesizer_prompt(request)
+    assert "preserve every high-materiality risk from the conflicting analyst views in key_risks" in prompt
+    assert "populate what_would_change with concrete invalidation or upgrade conditions targeting the conflict" in prompt
+    assert "never drop valid risk items or what_would_change conditions during revision" in prompt
+
+
+def test_deterministic_fallback_preserves_high_materiality_risks_and_conflict_change_conditions():
+    from app.schemas.tension import CrossDomainTension
+
+    values = _request_values(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    values["warnings"] = ["stale_price_data: price bar is stale"]
+    values["known_warning_codes"] = ["stale_price_data"]
+    values["known_metric_ids"] = ["rsi:2026-09-08", "sma_200:2026-09-08"]
+    values["known_chunk_ids"] = [42]
+    values["analyst_views"] = [
+        AnalystView(
+            agent_name="technical_analyst",
+            status="completed",
+            overall_signal="negative",
+            findings=[
+                AnalystFinding(
+                    finding_id="tech-high-1",
+                    category="trend",
+                    direction="negative",
+                    materiality="high",
+                    claim="Price remains below the declining 200-day moving average.",
+                    metric_ids=["sma_200:2026-09-08", "unknown_metric:ignore"],
+                    chunk_ids=[42, 999],
+                    source_agent="technical_analyst",
+                ),
+                AnalystFinding(
+                    finding_id="tech-low-1",
+                    category="momentum",
+                    direction="negative",
+                    materiality="low",
+                    claim="Volume is slightly subdued.",
+                    metric_ids=["rsi:2026-09-08"],
+                    source_agent="technical_analyst",
+                ),
+            ],
+        )
+    ]
+    values["cross_domain_tension"] = CrossDomainTension(
+        conflict_type="polarity_conflict",
+        fundamental_signal="positive",
+        technical_signal="negative",
+        technical_trend_state="downtrend",
+        technical_momentum_state="weakening",
+        technical_risk_flag_categories=["trend_breakdown"],
+        supplemental_chunk_ids=[42],
+        date_window_days=30,
+        retrieval_query="NVDA polarity conflict",
+        summary="Positive fundamentals conflict with bearish technicals.",
+    )
+    request = build_decision_synthesis_request(**values)
+
+    fallback = build_deterministic_fallback(request)
+    assert "no model claims were used" in fallback.thesis
+    risk_claims = [item.claim for item in fallback.key_risks]
+    assert "Price remains below the declining 200-day moving average." in risk_claims
+    assert "Volume is slightly subdued." not in risk_claims
+    high_risk_item = next(item for item in fallback.key_risks if "200-day" in item.claim)
+    assert high_risk_item.metric_ids == ["sma_200:2026-09-08"]
+    assert high_risk_item.chunk_ids == [42]
+    assert len(fallback.what_would_change) == 1
+    assert "trend_breakdown" in fallback.what_would_change[0].claim
+    assert fallback.what_would_change[0].metric_ids == ["sma_200:2026-09-08"]
+    assert fallback.what_would_change[0].chunk_ids == [42]
+    validation = validate_decision_memo(fallback, request)
+    assert set(validation.reason_codes) <= {"uncited_claim"}
+    for item in [*fallback.key_risks, *fallback.what_would_change]:
+        assert item.metric_ids or item.chunk_ids or item.warning_codes
+
+    # Warning-only fallback also populates a cited what_would_change item.
+    warn_values = _request_values(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    warn_values["warnings"] = ["stale_price_data: stale"]
+    warn_values["known_warning_codes"] = ["stale_price_data"]
+    warn_req = build_decision_synthesis_request(**warn_values)
+    warn_fallback = build_deterministic_fallback(warn_req)
+    assert len(warn_fallback.what_would_change) == 1
+    assert warn_fallback.what_would_change[0].warning_codes == ["stale_price_data"]

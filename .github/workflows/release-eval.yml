@@ -181,7 +181,7 @@ jobs:
 
       - name: Upload calibration report artifact
         if: always() && needs.deterministic-gates.outputs.suite == 'calibration'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: calibration-report
           path: ${{ runner.temp }}/calibration-report.json
@@ -199,7 +199,7 @@ jobs:
 
       - name: Upload component judge report artifact
         if: always() && needs.deterministic-gates.outputs.suite != 'calibration'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: component-judge-report
           path: ${{ runner.temp }}/component-judge.json
@@ -258,7 +258,7 @@ jobs:
 
       - name: Upload system judges report artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: system-judges-report
           path: ${{ runner.temp }}/system-judges.json
@@ -291,7 +291,7 @@ jobs:
           pip install -e .
 
       - name: Download evaluation artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/eval-reports
           merge-multiple: true

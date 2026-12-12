@@ -390,3 +390,11 @@ def test_offline_pr_and_ops_workflows_remain_separated_from_release_eval():
         text = path.read_text(encoding="utf-8")
         for marker in ("release-eval", "calibrate_judges", "cloud_system_judges", "--component-judge", "release_eval_report"):
             assert marker not in text, f"Unexpected marker {marker} in {path}"
+
+
+def test_workflow_uses_node24_artifact_actions():
+    raw_text = WORKFLOW.read_text(encoding="utf-8")
+    assert "actions/upload-artifact@v7" in raw_text
+    assert "actions/download-artifact@v8" in raw_text
+    assert "actions/upload-artifact@v4" not in raw_text
+    assert "actions/download-artifact@v4" not in raw_text
