@@ -33,7 +33,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--judge-model",
         default=None,
-        help="Optional Gemini model override (defaults to Settings.GEMINI_MODEL).",
+        help="Optional Gemini model override (defaults to Settings.JUDGE_MODEL).",
     )
     parser.add_argument(
         "--confirm-cost",

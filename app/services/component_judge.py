@@ -89,13 +89,14 @@ class ComponentJudge:
         model_port: ComponentJudgeModelPort | None = None,
         *,
         max_retries: int | None = None,
+        model_name: str | None = None,
     ) -> None:
         resolved_retries = DEFAULT_MAX_RETRIES if max_retries is None else max_retries
         if resolved_retries < 0:
             raise ValueError("max_retries must be greater than or equal to 0.")
         settings = get_settings()
         self.model_port: ComponentJudgeModelPort = model_port or GeminiComponentJudgeModel(
-            model_name=settings.GEMINI_MODEL,
+            model_name=model_name or settings.JUDGE_MODEL,
             vertex_project=settings.VERTEX_AI_PROJECT,
             vertex_location=settings.VERTEX_AI_LOCATION,
             temperature=0.0,

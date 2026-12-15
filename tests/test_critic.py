@@ -882,3 +882,16 @@ def test_final_attempt_rejected_critique_still_returns_parsed_response_without_c
     assert result.validation.accepted is False
     assert result.validation.reason_codes == ["proposed_decision_upgrade"]
     assert result.response.proposed_decision == "trade"
+
+
+def test_critic_defaults_to_critic_model_setting(monkeypatch):
+    from app.settings import Settings
+    import app.services.critic as critic_module
+
+    monkeypatch.setattr(critic_module, "get_settings", lambda: Settings(_env_file=None))
+    default_critic = Critic()
+    assert default_critic.model_port.model_name == "gemini-2.5-flash"
+
+    monkeypatch.setattr(critic_module, "get_settings", lambda: Settings(_env_file=None, CRITIC_MODEL="gemini-2.5-pro"))
+    override_critic = Critic()
+    assert override_critic.model_port.model_name == "gemini-2.5-pro"

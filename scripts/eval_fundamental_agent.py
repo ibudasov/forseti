@@ -69,7 +69,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--judge-model",
         default=None,
-        help="Optional Gemini model override for --component-judge.",
+        help="Optional Gemini model override for --component-judge (defaults to Settings.JUDGE_MODEL).",
     )
     parser.add_argument(
         "--output",
@@ -182,7 +182,7 @@ def _resolve_component_judge(
         return ComponentJudge(model_port=model_port)
     _require_component_judge_confirmation(args.confirm_cost)
     settings = get_settings()
-    model_name = args.judge_model or settings.GEMINI_MODEL
+    model_name = args.judge_model or settings.JUDGE_MODEL
     return ComponentJudge(
         model_port=GeminiComponentJudgeModel(
             model_name=model_name,

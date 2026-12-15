@@ -95,7 +95,12 @@ def check_pricing_coverage(settings: Settings | None = None) -> list[str]:
     configured_settings = settings or get_settings()
     catalog = price_catalog(configured_settings)
     configured_models = dict.fromkeys(
-        (configured_settings.GEMINI_MODEL, configured_settings.EMBEDDING_MODEL)
+        (
+            configured_settings.GEMINI_MODEL,
+            configured_settings.CRITIC_MODEL,
+            configured_settings.JUDGE_MODEL,
+            configured_settings.EMBEDDING_MODEL,
+        )
     )
     missing = [model for model in configured_models if catalog.entry_for(model) is None]
     for model in missing:
