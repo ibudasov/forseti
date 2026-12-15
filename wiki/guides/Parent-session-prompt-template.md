@@ -8,13 +8,34 @@ a purely sequential single-agent loop.
 ## Architecture & Inter-Agent Flow
 
 ```mermaid
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 40, "rankSpacing": 55}}}%%
 flowchart LR
-    Coord["Coordinator (Parent Session)\nTracks Epic, DAG & Labels"] --> A1["Author Agent A (workspace: share)\ne.g. Schemas / Context Builder"]
-    Coord --> A2["Author Agent B (workspace: share)\ne.g. Disjoint Service / Eval Harness"]
-    A1 <-->|Shared Contract Check\nBefore PR| A2
-    A1 --> Verifier["Verifier / Critic Agent (read-only)\nChecks ADR 001-009 invariants,\nworkflow.instructions.md & DoD"]
+    Coord(["<b>Coordinator</b><br/>Parent Session · Epic, DAG & Labels"])
+
+    subgraph AUTHORS["Parallel Disjoint Authors · workspace: share"]
+        direction TB
+        A1("<b>Author Agent A</b><br/>e.g. Schemas / Context Builder")
+        A2("<b>Author Agent B</b><br/>e.g. Disjoint Service / Eval Harness")
+        A1 <-->|"Shared Contract Check<br/>Before PR"| A2
+    end
+
+    Verifier("<b>Verifier / Critic Agent</b><br/>Read-only · ADRs 001–009,<br/>workflow.instructions.md & DoD")
+
+    Coord --> A1
+    Coord --> A2
+    A1 --> Verifier
     A2 --> Verifier
-    Verifier -->|Pass / Actionable Objections| Coord
+    Verifier -.->|"Pass / Actionable Objections"| Coord
+
+    classDef blue   fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a
+    classDef purple fill:#ede9fe,stroke:#8b5cf6,stroke-width:1.5px,color:#4c1d95
+    classDef green  fill:#d1fae5,stroke:#10b981,stroke-width:1.5px,color:#065f46
+
+    class Coord blue
+    class A1,A2 purple
+    class Verifier green
+
+    style AUTHORS fill:transparent,stroke:#8b5cf6,stroke-width:1.5px,stroke-dasharray:5 5
 ```
 
 ### Why this topology instead of purely sequential handoffs

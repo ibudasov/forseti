@@ -22,23 +22,7 @@ A deterministic rules and risk engine is authoritative in every mode: optional A
 ## Agentic Flow
 
 ```mermaid
----
-config:
-  theme: base
-  flowchart:
-    curve: basis
-    padding: 14
-  themeVariables:
-    fontFamily: "Google Sans, Roboto, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif"
-    fontSize: "13px"
-    primaryColor: "#E8F0FE"
-    primaryTextColor: "#202124"
-    primaryBorderColor: "#4285F4"
-    lineColor: "#5F6368"
-    secondaryColor: "#F8F9FA"
-    tertiaryColor: "#FFFFFF"
-    edgeLabelBackground: "#FFFFFF"
----
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 35, "rankSpacing": 50}}}%%
 flowchart TB
     subgraph CONV_LAYER["Conversational & Enterprise Layer · Google Cloud"]
         direction LR
@@ -51,10 +35,11 @@ flowchart TB
     end
 
     subgraph API["Private Analysis Service · forseti-api (Cloud Run)"]
-        DET("<b>Deterministic Baseline · Rules & Risk Engine</b><br/>Data gate · Hard vetoes · Checklist · Locked risk math<br/><i>Authoritative Ceiling · ADR 002 / 008</i>")
+        DET("<b>Deterministic Baseline · Rules & Risk Engine</b><br/>Data gate · Hard vetoes · Checklist · Locked risk math<br/>Authoritative Ceiling · ADR 002 / 008")
 
         subgraph SPINE["ADK SequentialAgent · trade_analyst_supervisor (ADR 005)"]
             subgraph PAR["ParallelAgent · specialist_fan_out"]
+                direction LR
                 FA("<b>Fundamental Analyst</b><br/>Gemini + RAG · adj [-2, 0]<br/>writes fundamental_view")
                 TA("<b>Technical Analyst</b><br/>Gemini + TA · adj [-2, 0]<br/>writes technical_view")
             end
@@ -69,16 +54,15 @@ flowchart TB
     end
 
     subgraph PLATFORM["GCP Data, Models & Observability"]
+        direction LR
         SQL[("<b>Cloud SQL Postgres 15 + pgvector</b><br/>Market & RAG store · agent_runs & traces")]
         VERTEX("<b>Vertex AI Gemini Models</b><br/>off / shadow / enforced · off = 0 LLM calls")
         OUT(["<b>Final Verdict & Observability</b><br/>Trade · Watchlist · No Trade + locked risk math<br/>rank(agentic) ≤ rank(linear) · Cloud Trace & metrics"])
     end
 
-    %% Private HTTPS ID-token boundary (links 2-3)
     CONV -->|"Private HTTPS · GCP ID Token (run.invoker)<br/>W3C Trace & Session Headers"| DET
     DIRECT -.->|"GCP ID Token"| DET
 
-    %% Deterministic baseline -> ADK SequentialAgent spine (links 4-10)
     DET -->|"agentic"| FA
     DET -->|"agentic"| TA
     FA --> FOLD
@@ -87,49 +71,31 @@ flowchart TB
     TENSION --> SYNTH
     SYNTH --> CRITIC
 
-    %% Bounded Critic revision loop (link 11)
     CRITIC -.->|"Bounded revise (MAX = 1)<br/>+ 0-token deterministic gate"| SYNTH
 
-    %% Typed Blackboard coordination (links 12-13)
     DET -.->|"seeds baseline"| BB
     CRITIC <-.->|"typed Pydantic state deltas"| BB
 
-    %% Persistence, Gemini models & verdict output (links 14-17)
     DET <-->|"Market & RAG data"| SQL
     BB -->|"Persists agent_runs & traces"| SQL
     CRITIC -.->|"Vertex AI Gemini<br/>(specialists · synth · critic)"| VERTEX
     CRITIC -->|"Verdict & Cloud Trace"| OUT
 
-    %% Google Cloud / Material Design node palette
-    classDef gcpNeutral fill:#F1F3F4,stroke:#5F6368,stroke-width:1.5px,color:#202124
-    classDef gcpBlue fill:#E8F0FE,stroke:#1A73E8,stroke-width:2px,color:#174EA6
-    classDef gcpGreen fill:#E6F4EA,stroke:#1E8E3E,stroke-width:2px,color:#137333
-    classDef gcpYellow fill:#FEF7E0,stroke:#F9AB00,stroke-width:2px,color:#7A4F01
-    classDef gcpRed fill:#FCE8E6,stroke:#D93025,stroke-width:2px,color:#A50E0E
+    classDef slate  fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#0f172a
+    classDef blue   fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a
+    classDef purple fill:#ede9fe,stroke:#8b5cf6,stroke-width:1.5px,color:#4c1d95
+    classDef green  fill:#d1fae5,stroke:#10b981,stroke-width:1.5px,color:#065f46
 
-    class USER gcpNeutral
-    class GE,CONV,FA,TA,SYNTH,VERTEX gcpBlue
-    class DIRECT,DET,FOLD,SQL gcpGreen
-    class TENSION,BB gcpYellow
-    class CRITIC,OUT gcpRed
+    class USER,DIRECT,OUT slate
+    class GE,DET,FOLD blue
+    class CONV,FA,TA,TENSION,SYNTH,CRITIC,VERTEX purple
+    class BB,SQL green
 
-    %% Google Cloud container styling
-    style CONV_LAYER fill:#F8FAFD,stroke:#AECBFA,stroke-width:1.5px,stroke-dasharray:6 4,color:#1967D2
-    style API fill:#F8F9FA,stroke:#DADCE0,stroke-width:1.5px,color:#137333
-    style SPINE fill:#FFFFFF,stroke:#4285F4,stroke-width:2px,stroke-dasharray:6 4,color:#1967D2
-    style PAR fill:#F8FBFF,stroke:#8AB4F8,stroke-width:1.5px,stroke-dasharray:4 3,color:#1967D2
-    style PLATFORM fill:#FFFFFF,stroke:#DADCE0,stroke-width:1.5px,color:#3C4043
-
-    %% Semantic Google-colored connector styling
-    linkStyle 0,1 stroke:#5F6368,stroke-width:1.6px,color:#3C4043
-    linkStyle 2 stroke:#1A73E8,stroke-width:2px,color:#174EA6
-    linkStyle 3 stroke:#1E8E3E,stroke-width:1.6px,stroke-dasharray:5 3,color:#137333
-    linkStyle 4,5,6,7,8,9,10 stroke:#5F6368,stroke-width:1.6px,color:#3C4043
-    linkStyle 11 stroke:#D93025,stroke-width:2px,stroke-dasharray:5 3,color:#A50E0E
-    linkStyle 12,13 stroke:#E37400,stroke-width:1.6px,stroke-dasharray:4 3,color:#B06000
-    linkStyle 14,15 stroke:#1E8E3E,stroke-width:1.6px,color:#137333
-    linkStyle 16 stroke:#1A73E8,stroke-width:1.6px,stroke-dasharray:4 3,color:#174EA6
-    linkStyle 17 stroke:#D93025,stroke-width:2px,color:#A50E0E
+    style CONV_LAYER fill:transparent,stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
+    style API        fill:transparent,stroke:#3b82f6,stroke-width:1.5px,stroke-dasharray:5 5
+    style SPINE      fill:transparent,stroke:#8b5cf6,stroke-width:1.5px,stroke-dasharray:5 5
+    style PAR        fill:transparent,stroke:#8b5cf6,stroke-width:1.5px,stroke-dasharray:5 5
+    style PLATFORM   fill:transparent,stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
 ```
 
 - **Conversational boundary:** Authorized users access Forseti via **Gemini Enterprise** and the managed **ADK `LlmAgent`** (`forseti-conversational-agent` on Vertex AI Agent Engine), which calls private `forseti-api` over ID-token-authenticated HTTPS with verbatim output guardrails and zero direct database or secret access ([ADR 010](docs/adr/010-gemini-enterprise-identity-and-access.md)).
