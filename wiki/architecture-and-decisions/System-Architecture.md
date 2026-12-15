@@ -1,87 +1,113 @@
 # System Architecture
 
+## Request & Analysis Flow
+
 ```mermaid
-flowchart TB
-    subgraph ENTRY["Entry Surfaces & CI/CD"]
-        direction LR
-        OWNER(["Owner / Analyst"])
-        GE["Gemini Enterprise<br/>(opt-in)"]
-        AE["Vertex AI Agent Engine<br/>Conversational Agent"]
-        PT["Paper Trading<br/>Alpaca Paper → TradingView"]
-        CI["GitHub Actions (OIDC)<br/>CI · Terraform · Deploy · Ops"]
-        GE --> AE
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 35, "rankSpacing": 55}}}%%
+flowchart LR
+    subgraph CLIENTS["Callers · ID token"]
+        direction TB
+        OWNER(["<b>Owner / Analyst</b><br/>CLI · REST"])
+        AGENT(["<b>Conversational Agent</b><br/>Vertex AI · Gemini Enterprise"])
+        PAPER(["<b>Paper Trading</b><br/>Alpaca Paper → TradingView"])
     end
 
-    subgraph CORE["Core API — Cloud Run (forseti-api)"]
+    subgraph API["Core API · Cloud Run (forseti-api)"]
         direction TB
-        REST["FastAPI REST API"]
-        DET["Deterministic Engine<br/>Vetoes · Checklist · Risk Math"]
-        ADK["ADK Blackboard Agents<br/>Fund ∥ Tech → Synth → Critic"]
-        RAG["RAG Retrieval<br/>& Trust / Cost"]
+        REST("<b>FastAPI REST API</b><br/>Auth · Validation · Tracing")
+        DET("<b>Deterministic Engine</b><br/>Vetoes · 0–11 Checklist · Risk Math")
+        RAG("<b>RAG & Trust</b><br/>pgvector Retrieval · Cost Guard")
+        ADK("<b>ADK Blackboard</b><br/>Fund ∥ Tech → Synth → Critic")
         REST --> DET
         DET --> ADK
         ADK <--> RAG
     end
 
-    subgraph JOBS["Ingestion & Jobs — Cloud Run Jobs"]
+    subgraph PLATFORM["GCP Platform (europe-west4)"]
         direction TB
-        EXT["Market & Filings APIs<br/>Yahoo · SEC EDGAR · Alpha Vantage"]
-        SCHED["Cloud Scheduler<br/>18:30 ET"]
-        REFRESH["Daily Refresh Job<br/>Market Data + RAG Embed"]
-        HK["Housekeeping Job<br/>Migrations & DB Roles"]
-        TRUST["Trust Check Job"]
-        SCHED --> REFRESH
-        EXT --> REFRESH
+        OBS("<b>Cloud Observability</b><br/>Trace · Logs · Alerts")
+        PG[("<b>Cloud SQL</b><br/>Postgres 15 + pgvector")]
+        VERTEX("<b>Vertex AI</b><br/>Gemini & Embeddings")
     end
 
-    subgraph BACKBONE["GCP Backbone (europe-west4)"]
-        direction LR
-        PG[("Cloud SQL Postgres 15<br/>+ pgvector")]
-        VERTEX["Vertex AI<br/>Gemini & Embeddings"]
-        GCS[("Cloud Storage<br/>Raw Docs & Reports")]
-        SEC["Secret Manager &<br/>Artifact Registry"]
-        OBS["Cloud Observability<br/>Trace · Logs · Alerts"]
-    end
+    OWNER --> REST
+    AGENT --> REST
+    PAPER --> REST
 
-    OWNER -->|"ID token"| REST
-    AE -->|"ID token"| REST
-    PT -->|"ID token"| REST
-    CI -.->|"Deploy / Verify"| REST
-    CI -.->|"Migrate"| HK
-    CI -.->|"Trust"| TRUST
-
+    REST -.-> OBS
     DET --> PG
     RAG --> PG
-    ADK --> VERTEX
     RAG --> VERTEX
-    REST -.-> SEC
-    REST --> OBS
-    AE -.-> OBS
+    ADK --> VERTEX
 
-    REFRESH --> PG
-    REFRESH --> VERTEX
+    classDef slate  fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#0f172a
+    classDef blue   fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a
+    classDef purple fill:#ede9fe,stroke:#8b5cf6,stroke-width:1.5px,color:#4c1d95
+    classDef green  fill:#d1fae5,stroke:#10b981,stroke-width:1.5px,color:#065f46
+
+    class OWNER,AGENT,PAPER,OBS slate
+    class REST,DET blue
+    class ADK,RAG,VERTEX purple
+    class PG green
+
+    style CLIENTS  fill:transparent,stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
+    style API      fill:transparent,stroke:#3b82f6,stroke-width:1.5px,stroke-dasharray:5 5
+    style PLATFORM fill:transparent,stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
+```
+
+## Ingestion, Ops & CI/CD
+
+```mermaid
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 35, "rankSpacing": 55}}}%%
+flowchart LR
+    subgraph TRIGGERS["Triggers & Sources"]
+        direction TB
+        SCHED(["<b>Cloud Scheduler</b><br/>Daily 18:30 ET"])
+        EXT(["<b>Market & Filings APIs</b><br/>Yahoo · SEC EDGAR · Alpha Vantage"])
+        CI(["<b>GitHub Actions (OIDC)</b><br/>CI · Terraform · Deploy · Ops"])
+    end
+
+    subgraph JOBS["Cloud Run Jobs"]
+        direction TB
+        REFRESH("<b>Daily Refresh</b><br/>Market Data + RAG Embed")
+        TRUST("<b>Trust Check</b><br/>Freshness & Coverage")
+        HK("<b>Housekeeping</b><br/>Migrations · DDL · DB Roles")
+    end
+
+    subgraph TARGETS["Data & Runtime"]
+        direction TB
+        VERTEX2("<b>Vertex AI</b><br/>Embeddings")
+        GCS[("<b>Cloud Storage</b><br/>Raw Docs & Reports")]
+        PG2[("<b>Cloud SQL</b><br/>Postgres 15 + pgvector")]
+        API2("<b>forseti-api</b><br/>Cloud Run Service")
+    end
+
+    SCHED --> REFRESH
+    EXT --> REFRESH
+    CI -->|"Audit"| TRUST
+    CI -->|"Migrate"| HK
+    CI -.->|"Deploy / Verify"| API2
+
+    REFRESH --> VERTEX2
     REFRESH --> GCS
-    REFRESH --> OBS
-    HK -->|"DDL"| PG
-    HK -.-> SEC
-    TRUST --> PG
+    REFRESH --> PG2
     TRUST --> GCS
+    TRUST --> PG2
+    HK -->|"DDL"| PG2
 
-    classDef entry fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A5F
-    classDef det fill:#ECFDF5,stroke:#059669,stroke-width:2px,color:#064E3B
-    classDef ai fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#3B0764
-    classDef store fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#78350F
-    classDef ext fill:#F8FAFC,stroke:#64748B,stroke-width:1.5px,color:#1E293B
-    classDef ops fill:#F0FDFA,stroke:#0D9488,stroke-width:1.5px,color:#134E4A
-    classDef obs fill:#ECFEFF,stroke:#0891B2,stroke-width:1.5px,color:#164E63
+    classDef slate  fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#0f172a
+    classDef blue   fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a
+    classDef purple fill:#ede9fe,stroke:#8b5cf6,stroke-width:1.5px,color:#4c1d95
+    classDef green  fill:#d1fae5,stroke:#10b981,stroke-width:1.5px,color:#065f46
 
-    class OWNER,GE,PT entry
-    class REST,DET det
-    class AE,ADK,RAG,VERTEX ai
-    class PG,GCS,SEC store
-    class EXT ext
-    class SCHED,REFRESH,HK,TRUST,CI ops
-    class OBS obs
+    class SCHED,EXT,CI slate
+    class REFRESH,TRUST,HK,API2 blue
+    class VERTEX2 purple
+    class GCS,PG2 green
+
+    style TRIGGERS fill:transparent,stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
+    style JOBS     fill:transparent,stroke:#3b82f6,stroke-width:1.5px,stroke-dasharray:5 5
+    style TARGETS  fill:transparent,stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
 ```
 
 ## Components

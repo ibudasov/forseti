@@ -33,22 +33,33 @@ Coordination happens purely through the state of the shared artifact—a princip
 ## Core Architectural Components
 
 ```mermaid
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 40, "rankSpacing": 55}}}%%
 flowchart TB
-    subgraph KS["Knowledge Sources (Independent Specialists)"]
+    subgraph KS["Knowledge Sources · Independent Specialists"]
         direction LR
-        KS1["Knowledge Source A"]
-        KS2["Knowledge Source B"]
-        KS3["Knowledge Source C"]
+        KS1("<b>Knowledge Source A</b><br/>Specialist")
+        KS2("<b>Knowledge Source B</b><br/>Specialist")
+        KS3("<b>Knowledge Source C</b><br/>Specialist")
     end
 
-    BB[("Blackboard\n(Shared Structured State)")]
-    CTRL["Control Component\n(Scheduler / Arbiter)"]
+    BB[("<b>Blackboard</b><br/>Shared Structured State")]
+    CTRL("<b>Control Component</b><br/>Scheduler · Arbiter")
 
-    KS1 <-->|"Read scoped state /\nWrite proposals"| BB
-    KS2 <-->|"Read scoped state /\nWrite proposals"| BB
-    KS3 <-->|"Read scoped state /\nWrite proposals"| BB
-    BB -->|"State changes &\nreadiness signals"| CTRL
-    CTRL -->|"Select & activate\nnext specialist(s)"| KS
+    KS1 <-->|"Read scoped state /<br/>Write proposals"| BB
+    KS2 <-->|"Read scoped state /<br/>Write proposals"| BB
+    KS3 <-->|"Read scoped state /<br/>Write proposals"| BB
+    BB -->|"State changes &<br/>readiness signals"| CTRL
+    CTRL -.->|"Select & activate<br/>next specialist(s)"| KS
+
+    classDef blue   fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a
+    classDef purple fill:#ede9fe,stroke:#8b5cf6,stroke-width:1.5px,color:#4c1d95
+    classDef green  fill:#d1fae5,stroke:#10b981,stroke-width:1.5px,color:#065f46
+
+    class KS1,KS2,KS3 purple
+    class BB green
+    class CTRL blue
+
+    style KS fill:transparent,stroke:#8b5cf6,stroke-width:1.5px,stroke-dasharray:5 5
 ```
 
 ### 1. The Blackboard (Shared State)

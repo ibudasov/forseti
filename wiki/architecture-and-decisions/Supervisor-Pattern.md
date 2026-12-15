@@ -19,13 +19,36 @@ Unlike a [Sequential Pipeline](Sequential-Pipeline-Pattern) (where order is fixe
 ### Core Components
 
 ```mermaid
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 35, "rankSpacing": 55}}}%%
 flowchart TB
-    USER(["User / Goal"]) --> SUP["Supervisor Agent\n(LLM Router / Planner)"]
-    SUP <-->|"Tool call"| T["Shared Tools"]
-    SUP <-->|"Delegate / Transfer"| W1["Specialist Worker A"]
-    SUP <-->|"Delegate / Transfer"| W2["Specialist Worker B"]
-    SUP <-->|"Delegate / Transfer"| W3["Specialist Worker C"]
-    SUP --> OUT(["Synthesized Response"])
+    USER(["<b>User / Goal</b><br/>Top-level request"])
+    SUP("<b>Supervisor Agent</b><br/>LLM Router · Planner")
+    T("<b>Shared Tools</b><br/>Deterministic functions")
+    OUT(["<b>Synthesized Response</b><br/>Final output"])
+
+    subgraph WORKERS["Specialist Workers"]
+        direction LR
+        W1("<b>Specialist Worker A</b><br/>Sub-agent")
+        W2("<b>Specialist Worker B</b><br/>Sub-agent")
+        W3("<b>Specialist Worker C</b><br/>Sub-agent")
+    end
+
+    USER --> SUP
+    SUP <-->|"Tool call"| T
+    SUP <-->|"Delegate / Transfer"| W1
+    SUP <-->|"Delegate / Transfer"| W2
+    SUP <-->|"Delegate / Transfer"| W3
+    SUP --> OUT
+
+    classDef slate  fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#0f172a
+    classDef blue   fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a
+    classDef purple fill:#ede9fe,stroke:#8b5cf6,stroke-width:1.5px,color:#4c1d95
+
+    class USER,OUT slate
+    class T blue
+    class SUP,W1,W2,W3 purple
+
+    style WORKERS fill:transparent,stroke:#8b5cf6,stroke-width:1.5px,stroke-dasharray:5 5
 ```
 
 1. **Supervisor (Orchestrator / Root Agent):**
@@ -82,13 +105,32 @@ Forseti **originally started its agentic layer using the Hierarchical / Supervis
 When the agentic workflow was introduced in **Issue `#17`** (commit `05280fae`, Aug 10, 2026) and wired into a runnable workflow in **Issue `#20`** (commit `8a8d6921`, Aug 13, 2026), [ADR 003](003-adk-vs-langgraph) explicitly selected Google ADK for its *"first-class supervisor + specialist topology"*.
 
 ```mermaid
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 35, "rankSpacing": 55}}}%%
 flowchart TB
-    SUP["trade_analyst_supervisor\n(LlmAgent — Gemini)"]
-    SUP <-->|"FunctionTool calls"| TOOLS["5 Deterministic Tools\ninput_resolver · structured_data_collector\nretriever · risk_manager · rules_engine"]
-    SUP <-->|"transfer_to_agent"| FA["fundamental_analyst\n(LlmAgent)"]
-    SUP <-->|"transfer_to_agent"| TA["technical_analyst\n(LlmAgent)"]
-    SUP <-->|"transfer_to_agent"| DS["decision_synthesizer\n(LlmAgent)"]
-    SUP <-->|"transfer_to_agent"| CR["critic_guardrail\n(LlmAgent)"]
+    SUP("<b>trade_analyst_supervisor</b><br/>LlmAgent · Gemini")
+    TOOLS("<b>5 Deterministic Tools</b><br/>input_resolver · structured_data_collector<br/>retriever · risk_manager · rules_engine")
+
+    subgraph SPECS["Specialist Sub-Agents (LlmAgent)"]
+        direction LR
+        FA("<b>fundamental_analyst</b><br/>LlmAgent")
+        TA("<b>technical_analyst</b><br/>LlmAgent")
+        DS("<b>decision_synthesizer</b><br/>LlmAgent")
+        CR("<b>critic_guardrail</b><br/>LlmAgent")
+    end
+
+    SUP <-->|"FunctionTool calls"| TOOLS
+    SUP <-->|"transfer_to_agent"| FA
+    SUP <-->|"transfer_to_agent"| TA
+    SUP <-->|"transfer_to_agent"| DS
+    SUP <-->|"transfer_to_agent"| CR
+
+    classDef blue   fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a
+    classDef purple fill:#ede9fe,stroke:#8b5cf6,stroke-width:1.5px,color:#4c1d95
+
+    class TOOLS blue
+    class SUP,FA,TA,DS,CR purple
+
+    style SPECS fill:transparent,stroke:#8b5cf6,stroke-width:1.5px,stroke-dasharray:5 5
 ```
 
 In that initial design (`agents/orchestration/registry.py` at `05280fae`):

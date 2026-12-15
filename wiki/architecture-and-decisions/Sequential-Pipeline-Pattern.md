@@ -19,13 +19,29 @@ When paired with a terminal verification stage that can send the draft back for 
 ### Core Components
 
 ```mermaid
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 35, "rankSpacing": 50}}}%%
 flowchart LR
-    IN(["Input"]) --> S1["Stage 1\n(Deterministic / Specialist)"]
-    S1 --> S2["Stage 2\n(Specialist)"]
-    S2 --> S3["Stage 3\n(Synthesizer / Generator)"]
-    S3 --> EV["Stage 4\n(Evaluator / Critic)"]
-    EV -->|"Revision requested\n(bounded, ≤ N)"| S3
-    EV -->|"Accepted / Finalized"| OUT(["Output"])
+    IN(["<b>Input</b>"])
+    S1("<b>Stage 1</b><br/>Deterministic · Specialist")
+    S2("<b>Stage 2</b><br/>Specialist")
+    S3("<b>Stage 3</b><br/>Synthesizer · Generator")
+    EV("<b>Stage 4</b><br/>Evaluator · Critic")
+    OUT(["<b>Output</b>"])
+
+    IN --> S1
+    S1 --> S2
+    S2 --> S3
+    S3 --> EV
+    EV -.->|"Revision requested<br/>(bounded, ≤ N)"| S3
+    EV -->|"Accepted / Finalized"| OUT
+
+    classDef slate  fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#0f172a
+    classDef blue   fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a
+    classDef purple fill:#ede9fe,stroke:#8b5cf6,stroke-width:1.5px,color:#4c1d95
+
+    class IN,OUT slate
+    class S1 blue
+    class S2,S3,EV purple
 ```
 
 1. **Deterministic Spine (Control Flow):**
@@ -62,15 +78,45 @@ Forseti's agentic analysis workflow implements a **Deterministic Sequential Pipe
 ### End-to-End Execution Flow in Forseti
 
 ```mermaid
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 35, "rankSpacing": 45}}}%%
 flowchart TB
-    REQ(["AnalyzeRequest\n(ticker / reference)"]) --> R["Stage 0: Input Resolver\n(deterministic)"]
-    R --> DET["Stage 1: Deterministic Pipeline\n(vetoes, checklist, risk math)"]
-    DET --> FA["Stage 2: Fundamental Analyst\n(typed assessment + policy)"]
-    FA --> TA["Stage 3: Technical Analyst\n(typed assessment + policy)"]
-    TA --> DS["Stage 4: Decision Synthesizer\n(typed memo + downgrade-only guardrail)"]
-    DS --> CR["Stage 5: Critic / Guardrail\n(deterministic rules + LLM critique + policy)"]
-    CR -->|"revisions_requested == 1\n(MAX_CRITIC_REVISIONS = 1)"| DS
-    CR -->|"Finalized"| RES(["AnalyzeResponse\n+ AnalysisTrace"])
+    REQ(["<b>AnalyzeRequest</b><br/>Ticker / reference"])
+
+    subgraph DET_STAGES["Deterministic Baseline"]
+        direction TB
+        R("<b>Stage 0 · Input Resolver</b><br/>Deterministic")
+        DET("<b>Stage 1 · Deterministic Pipeline</b><br/>Vetoes · Checklist · Risk Math")
+        R --> DET
+    end
+
+    subgraph LLM_STAGES["ADK Sequential Spine"]
+        direction TB
+        FA("<b>Stage 2 · Fundamental Analyst</b><br/>Typed assessment + policy")
+        TA("<b>Stage 3 · Technical Analyst</b><br/>Typed assessment + policy")
+        DS("<b>Stage 4 · Decision Synthesizer</b><br/>Typed memo + downgrade-only guardrail")
+        CR("<b>Stage 5 · Critic / Guardrail</b><br/>Deterministic rules + LLM critique + policy")
+        FA --> TA
+        TA --> DS
+        DS --> CR
+        CR -.->|"revisions_requested == 1<br/>(MAX_CRITIC_REVISIONS = 1)"| DS
+    end
+
+    RES(["<b>AnalyzeResponse</b><br/>+ AnalysisTrace"])
+
+    REQ --> R
+    DET --> FA
+    CR -->|"Finalized"| RES
+
+    classDef slate  fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#0f172a
+    classDef blue   fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a
+    classDef purple fill:#ede9fe,stroke:#8b5cf6,stroke-width:1.5px,color:#4c1d95
+
+    class REQ,RES slate
+    class R,DET blue
+    class FA,TA,DS,CR purple
+
+    style DET_STAGES fill:transparent,stroke:#3b82f6,stroke-width:1.5px,stroke-dasharray:5 5
+    style LLM_STAGES fill:transparent,stroke:#8b5cf6,stroke-width:1.5px,stroke-dasharray:5 5
 ```
 
 ### Component-to-Code Mapping

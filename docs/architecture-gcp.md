@@ -4,32 +4,126 @@ Project `forseti-505116`, region `europe-west4`. Everything is private: the API
 has no public invoker, identities use short-lived credentials, and all
 infrastructure is Terraform applied through reviewed pipelines.
 
+## Runtime & Observability Topology
+
 ```mermaid
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 35, "rankSpacing": 55}}}%%
 flowchart LR
-  Owner([Owner / verifier]) -->|ID token| API[Cloud Run: forseti-api]
-  AuthorizedUser([Authorized user / group]) -->|agentspaceUser| GeminiEnt[Gemini Enterprise / Discovery Engine: eu]
-  GeminiEnt -->|aiplatform.user| AgentEngine[Vertex AI Agent Engine: forseti-conversational-agent]
-  AgentEngine -->|ID token| API
-  Scheduler[Cloud Scheduler] -.->|GCP-5| Refresh[Cloud Run job: daily refresh]
-  API --> SQL[(Cloud SQL Postgres 15 + pgvector)]
-  API --> Vertex[Vertex AI Gemini]
-  API --> Trace[Cloud Trace / Logging]
-  GeminiEnt --> AuditLogs[Cloud Audit Logs]
-  AgentEngine --> Trace
-  AgentEngine --> Logs
-  Housekeeping[Job: forseti-housekeeping] -->|migrations| SQL
-  Trust[Job: forseti-trust-check] --> SQL
-  Trust --> Vertex
-  Trust -->|reports| GCS[(GCS artifacts bucket)]
-  Refresh --> SQL
-  Logs[Log-based metrics] --> Monitoring[Dashboard + alerts]
-  AuditLogs --> Logs
-  API --> Logs
-  Secrets[Secret Manager] --> API
-  Secrets --> Housekeeping
-  Deploy[GitHub Actions: deploy / infra / ops] -->|OIDC federation| API
-  Deploy -->|staging bundle| StagingGCS[(GCS staging bucket)]
-  Deploy -->|v1alpha registration| GeminiEnt
+    subgraph CALLERS["Callers & Conversational Layer"]
+        direction TB
+        Owner(["<b>Owner / Verifier</b><br/>Direct CLI · Ops"])
+        AuthorizedUser(["<b>Authorized User / Group</b><br/>Enterprise Identity"])
+        GeminiEnt("<b>Gemini Enterprise</b><br/>Discovery Engine (eu)")
+        AgentEngine("<b>Vertex AI Agent Engine</b><br/>forseti-conversational-agent")
+        AuthorizedUser -->|"agentspaceUser"| GeminiEnt
+        GeminiEnt -->|"aiplatform.user"| AgentEngine
+    end
+
+    subgraph RUNTIME["Private Runtime · Cloud Run"]
+        direction TB
+        API("<b>forseti-api</b><br/>Cloud Run Service")
+    end
+
+    subgraph DATA["Data & Models"]
+        direction TB
+        SQL[("<b>Cloud SQL</b><br/>Postgres 15 + pgvector")]
+        Vertex("<b>Vertex AI Gemini</b><br/>Models & Embeddings")
+    end
+
+    subgraph OBS["Observability & Alerting"]
+        direction TB
+        Trace("<b>Cloud Trace / Logging</b><br/>Distributed Traces")
+        AuditLogs("<b>Cloud Audit Logs</b><br/>Discovery Engine Audit")
+        Logs("<b>Log-based Metrics</b><br/>Latency · Cost · Errors")
+        Monitoring("<b>Cloud Monitoring</b><br/>Dashboard + Alerts")
+        AuditLogs --> Logs
+        Logs --> Monitoring
+    end
+
+    Owner -->|"ID token"| API
+    AgentEngine -->|"ID token"| API
+
+    API --> SQL
+    API --> Vertex
+    API --> Trace
+    API --> Logs
+
+    GeminiEnt -.-> AuditLogs
+    AgentEngine -.-> Trace
+    AgentEngine -.-> Logs
+
+    classDef slate  fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#0f172a
+    classDef blue   fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a
+    classDef purple fill:#ede9fe,stroke:#8b5cf6,stroke-width:1.5px,color:#4c1d95
+    classDef green  fill:#d1fae5,stroke:#10b981,stroke-width:1.5px,color:#065f46
+
+    class Owner,AuthorizedUser,Trace,AuditLogs,Logs,Monitoring slate
+    class GeminiEnt,API blue
+    class AgentEngine,Vertex purple
+    class SQL green
+
+    style CALLERS fill:transparent,stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
+    style RUNTIME fill:transparent,stroke:#3b82f6,stroke-width:1.5px,stroke-dasharray:5 5
+    style DATA    fill:transparent,stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
+    style OBS     fill:transparent,stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
+```
+
+## Jobs, Secrets & CI/CD Topology
+
+```mermaid
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 35, "rankSpacing": 55}}}%%
+flowchart LR
+    subgraph TRIGGERS["Triggers, Secrets & CI/CD"]
+        direction TB
+        Scheduler(["<b>Cloud Scheduler</b><br/>Daily Refresh Trigger"])
+        Secrets("<b>Secret Manager</b><br/>DB URLs · API Keys")
+        Deploy(["<b>GitHub Actions</b><br/>deploy · infra · ops"])
+    end
+
+    subgraph JOBS["Cloud Run Jobs"]
+        direction TB
+        Refresh("<b>forseti-daily-refresh</b><br/>Market Data + RAG Ingest")
+        Trust("<b>forseti-trust-check</b><br/>Coverage & Trust Audit")
+        Housekeeping("<b>forseti-housekeeping</b><br/>Migrations & DB Roles")
+    end
+
+    subgraph TARGETS["Storage, Models & Services"]
+        direction TB
+        GCS[("<b>GCS Artifacts Bucket</b><br/>Raw Docs & Reports")]
+        Vertex2("<b>Vertex AI Gemini</b><br/>Embeddings & Judges")
+        SQL2[("<b>Cloud SQL</b><br/>Postgres 15 + pgvector")]
+        API2("<b>forseti-api</b><br/>Cloud Run Service")
+        StagingGCS[("<b>GCS Staging Bucket</b><br/>Agent Engine Bundles")]
+        GeminiEnt2("<b>Gemini Enterprise</b><br/>Discovery Engine (eu)")
+    end
+
+    Scheduler -.->|"GCP-5"| Refresh
+    Secrets --> Housekeeping
+    Secrets --> API2
+
+    Refresh --> SQL2
+    Trust --> GCS
+    Trust --> Vertex2
+    Trust --> SQL2
+    Housekeeping -->|"migrations"| SQL2
+
+    Deploy -->|"OIDC federation"| API2
+    Deploy -->|"staging bundle"| StagingGCS
+    Deploy -->|"v1alpha registration"| GeminiEnt2
+
+    classDef slate  fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#0f172a
+    classDef blue   fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a
+    classDef purple fill:#ede9fe,stroke:#8b5cf6,stroke-width:1.5px,color:#4c1d95
+    classDef green  fill:#d1fae5,stroke:#10b981,stroke-width:1.5px,color:#065f46
+
+    class Scheduler,Deploy,Secrets slate
+    class Refresh,Trust,Housekeeping,API2,GeminiEnt2 blue
+    class Vertex2 purple
+    class GCS,SQL2,StagingGCS green
+
+    style TRIGGERS fill:transparent,stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
+    style JOBS     fill:transparent,stroke:#3b82f6,stroke-width:1.5px,stroke-dasharray:5 5
+    style TARGETS  fill:transparent,stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5
 ```
 
 ## Components and reasoning
