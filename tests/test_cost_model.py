@@ -189,14 +189,17 @@ def test_default_critic_and_judge_models_are_priced_and_attributed_per_step():
 
     default_settings = settings()
     assert default_settings.GEMINI_MODEL == "gemini-2.5-flash-lite"
-    assert default_settings.CRITIC_MODEL == "gemini-2.5-flash"
-    assert default_settings.JUDGE_MODEL == "gemini-2.5-pro"
+    assert default_settings.CRITIC_MODEL == "gemini-4-hydrogen"
+    assert default_settings.CRITIC_THINKING_LEVEL == "LOW"
+    assert default_settings.JUDGE_MODEL == "gemini-4-neon"
+    assert default_settings.JUDGE_THINKING_LEVEL == "MEDIUM"
+    assert settings(CRITIC_THINKING_LEVEL="high", JUDGE_THINKING_LEVEL="low").CRITIC_THINKING_LEVEL == "HIGH"
     assert check_pricing_coverage(default_settings) == []
     assert check_pricing_coverage(settings(CRITIC_MODEL="unknown-critic")) == ["unknown-critic"]
     assert check_pricing_coverage(settings(JUDGE_MODEL="unknown-judge")) == ["unknown-judge"]
 
     assert model_for_agent("fundamental_analyst", default_settings) == "gemini-2.5-flash-lite"
-    assert model_for_agent("critic_guardrail", default_settings) == "gemini-2.5-flash"
+    assert model_for_agent("critic_guardrail", default_settings) == "gemini-4-hydrogen"
 
     steps = [
         TraceStep(
@@ -209,18 +212,26 @@ def test_default_critic_and_judge_models_are_priced_and_attributed_per_step():
             sequence=2,
             agent_name="critic_guardrail",
             status="completed",
-            token_usage={"prompt_token_count": 1_000_000},
+            token_usage={"prompt_token_count": 1_000_000, "thoughts_token_count": 100_000},
         ),
     ]
     estimate, breakdown = price_trace(
         steps,
-        {"prompt_token_count": 2_000_000},
+        {"prompt_token_count": 2_000_000, "thoughts_token_count": 100_000},
         settings=default_settings,
     )
     assert estimate.status == "priced"
-    assert estimate.usd == pytest.approx(0.10 + 0.30)
+    assert estimate.usd == pytest.approx(0.10 + 1.65 + 0.1 * 8.25)
     models_by_step = {line["step"]: line["model"] for line in breakdown["lines"]}
     assert models_by_step == {
         "1:fundamental_analyst": "gemini-2.5-flash-lite",
-        "2:critic_guardrail": "gemini-2.5-flash",
+        "2:critic_guardrail": "gemini-4-hydrogen",
     }
+
+    neon_estimate = price_usage(
+        "gemini-4-neon",
+        {"prompt_token_count": 1_000_000, "candidates_token_count": 100_000, "thoughts_token_count": 100_000},
+        settings=default_settings,
+    )
+    assert neon_estimate.status == "priced"
+    assert neon_estimate.usd == pytest.approx(3.30 + 0.2 * 16.50)

@@ -30,9 +30,10 @@ from app.schemas.fundamentals import (
 )
 from app.services.cost_model import format_cost_usd, price_usage
 from app.services.fundamental_analyst import ModelOutput, RetryableModelError
-from app.services.llm_schema import gemini_token_usage, inline_response_schema, strict_parse_json
+from app.services.llm_schema import inline_response_schema, strict_parse_json
 from app.services.redaction import redact
 from app.services.token_pricing import token_totals
+from app.services.vertex_genai import generate_structured_json
 from app.settings import get_settings
 
 DEFAULT_MAX_RETRIES = 1
@@ -54,33 +55,30 @@ class GeminiComponentJudgeModel:
         vertex_project: str | None,
         vertex_location: str,
         temperature: float = 0.0,
+        thinking_level: str | None = None,
     ) -> None:
         self.model_name = model_name
         self._vertex_project = vertex_project
         self._vertex_location = vertex_location
         self._temperature = temperature
+        self._thinking_level = thinking_level
 
     def generate(self, prompt: str) -> ModelOutput:
         if not self._vertex_project:
             raise RetryableModelError("vertex_project_not_configured")
         try:
-            import vertexai
-            from vertexai.generative_models import GenerationConfig, GenerativeModel
-
-            vertexai.init(project=self._vertex_project, location=self._vertex_location)
-            response = GenerativeModel(self.model_name).generate_content(
-                prompt,
-                generation_config=GenerationConfig.from_dict(
-                    {
-                        "temperature": self._temperature,
-                        "response_mime_type": "application/json",
-                        "response_schema": inline_response_schema(ComponentJudgeVerdict),
-                    }
-                ),
+            text, token_usage = generate_structured_json(
+                model_name=self.model_name,
+                prompt=prompt,
+                vertex_project=self._vertex_project,
+                vertex_location=self._vertex_location,
+                response_schema=inline_response_schema(ComponentJudgeVerdict),
+                temperature=self._temperature,
+                thinking_level=self._thinking_level,
             )
         except Exception as exc:
             raise RetryableModelError(str(exc)) from exc
-        return ModelOutput(text=response.text, token_usage=gemini_token_usage(response))
+        return ModelOutput(text=text, token_usage=token_usage)
 
 
 class ComponentJudge:
@@ -100,6 +98,7 @@ class ComponentJudge:
             vertex_project=settings.VERTEX_AI_PROJECT,
             vertex_location=settings.VERTEX_AI_LOCATION,
             temperature=0.0,
+            thinking_level=settings.JUDGE_THINKING_LEVEL,
         )
         self.max_retries = resolved_retries
 

@@ -1084,18 +1084,18 @@ def test_system_judge_panel_defaults_to_judge_model_and_preserves_order_concurre
 
     monkeypatch.setattr(system_judges_module, "get_settings", lambda: Settings(_env_file=None))
     live_default = SystemJudgePanel()
-    assert live_default.model_port.model_name == "gemini-2.5-pro"
+    assert live_default.model_port.model_name == "gemini-4-neon"
     assert live_default.max_workers == 3
 
-    override_panel = SystemJudgePanel(model_name="gemini-2.5-flash", max_workers=2)
-    assert override_panel.model_port.model_name == "gemini-2.5-flash"
+    override_panel = SystemJudgePanel(model_name="gemini-4-hydrogen", max_workers=2)
+    assert override_panel.model_port.model_name == "gemini-4-hydrogen"
     assert override_panel.max_workers == 2
 
     with pytest.raises(ValueError, match="max_workers"):
         SystemJudgePanel(model_port=_ScriptedJudgeModel([]), max_workers=0)
 
     class _StatelessPort:
-        model_name = "gemini-2.5-pro"
+        model_name = "gemini-4-neon"
 
         def generate(self, prompt: str, *, response_schema=None) -> ModelOutput:
             del response_schema
@@ -1109,7 +1109,7 @@ def test_system_judge_panel_defaults_to_judge_model_and_preserves_order_concurre
     projections = [build_projection_from_trace(trace) for trace in traces]
     concurrent_panel = SystemJudgePanel(model_port=_StatelessPort(), max_retries=0, max_workers=3)
     report = concurrent_panel.evaluate_runs(projections)
-    assert report.versions.judge_model_name == "gemini-2.5-pro"
+    assert report.versions.judge_model_name == "gemini-4-neon"
     assert [run.run_id for run in report.runs] == [f"run-{idx}" for idx in range(5)]
     assert report.metrics.overall_system_pass_rate == 1.0
     assert report.metrics.token_usage["estimated_cost_usd"] is not None

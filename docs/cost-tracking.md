@@ -19,8 +19,12 @@ reported as `unpriced`.
 
 `MockEmbeddingClient` is never billed. Specialists and the Decision Synthesizer
 use `GEMINI_MODEL`, the Critic (`critic_guardrail`) uses `CRITIC_MODEL`
-(`trace_cost.model_for_agent`), and post-hoc Component/System/Calibration LLM
-judges use `JUDGE_MODEL`.
+(`trace_cost.model_for_agent`, default `gemini-4-hydrogen` with
+`CRITIC_THINKING_LEVEL=LOW`), and post-hoc Component/System/Calibration LLM
+judges use `JUDGE_MODEL` (default `gemini-4-neon` with
+`JUDGE_THINKING_LEVEL=MEDIUM`). Gemini 4 models automatically route regional
+`europe-*` locations (such as `europe-west4`) to the `eu` multi-region endpoint
+via `app/services/vertex_genai.py` to preserve EU data residency.
 
 ## How pricing works
 
