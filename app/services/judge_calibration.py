@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -68,6 +69,7 @@ from app.services.token_pricing import token_totals
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CALIBRATION_CORPUS = REPO_ROOT / "tests" / "fixtures" / "judge_calibration" / "corpus.json"
+DEFAULT_CALIBRATION_LIVE_MAX_WORKERS = 3
 
 _JUDGE_KEYS: tuple[CalibrationJudgeKey, ...] = (
     "component",
@@ -553,7 +555,18 @@ def run_judge_calibration(
     judge_model_name: str | None = None,
     min_bad_claim_recall: float = MIN_BAD_CLAIM_RECALL,
     min_cohens_kappa: float = MIN_COHENS_KAPPA,
+    max_workers: int | None = None,
 ) -> CalibrationReport:
+    total_samples = len(corpus.component_samples) + len(corpus.system_samples)
+    is_live = all(
+        arg is None
+        for arg in (component_judge, system_panel, component_model_port, system_model_port)
+    )
+    effective_workers = _resolve_calibration_max_workers(
+        total_samples=total_samples,
+        max_workers=max_workers,
+        is_live=is_live,
+    )
     resolved_component_judge = _resolve_component_judge(
         component_judge=component_judge,
         component_model_port=component_model_port,
@@ -565,24 +578,12 @@ def run_judge_calibration(
         judge_model_name=judge_model_name,
     )
 
-    outcomes: list[CalibrationSampleOutcome] = []
-    failures: list[str] = []
-    component_usage: dict[str, int] = {}
-    system_usage: dict[str, int] = {}
-
-    for sample in corpus.component_samples:
-        outcome, failure = _evaluate_component_sample(resolved_component_judge, sample)
-        outcomes.append(outcome)
-        _accumulate_usage(component_usage, outcome.token_usage)
-        if failure is not None:
-            failures.append(failure)
-
-    for sample in corpus.system_samples:
-        outcome, failure = _evaluate_system_sample(resolved_system_panel, sample)
-        outcomes.append(outcome)
-        _accumulate_usage(system_usage, outcome.token_usage)
-        if failure is not None:
-            failures.append(failure)
+    outcomes, failures, component_usage, system_usage = _evaluate_calibration_samples(
+        corpus=corpus,
+        component_judge=resolved_component_judge,
+        system_panel=resolved_system_panel,
+        max_workers=effective_workers,
+    )
 
     versions = CalibrationVersionStamps(
         component=JudgeLevelVersionStamp(
@@ -730,6 +731,89 @@ def _resolve_system_panel(
     if system_panel is not None:
         return system_panel
     return SystemJudgePanel(model_port=system_model_port, model_name=judge_model_name)
+
+
+_SampleResult = tuple[CalibrationSampleOutcome, str | None]
+
+
+def _resolve_calibration_max_workers(
+    *,
+    total_samples: int,
+    max_workers: int | None,
+    is_live: bool,
+) -> int:
+    if max_workers is not None and max_workers < 1:
+        raise ValueError("max_workers must be >= 1.")
+    if total_samples == 0:
+        return 1
+    default_workers = DEFAULT_CALIBRATION_LIVE_MAX_WORKERS if is_live else 1
+    requested = default_workers if max_workers is None else max_workers
+    return max(1, min(requested, total_samples))
+
+
+def _evaluate_calibration_samples(
+    *,
+    corpus: CalibrationCorpus,
+    component_judge: ComponentJudge,
+    system_panel: SystemJudgePanel,
+    max_workers: int,
+) -> tuple[list[CalibrationSampleOutcome], list[str], dict[str, int], dict[str, int]]:
+    if not corpus.component_samples and not corpus.system_samples:
+        return [], [], {}, {}
+
+    if max_workers > 1:
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            component_futures: list[Future[_SampleResult]] = [
+                executor.submit(_evaluate_component_sample, component_judge, sample)
+                for sample in corpus.component_samples
+            ]
+            system_futures: list[Future[_SampleResult]] = [
+                executor.submit(_evaluate_system_sample, system_panel, sample)
+                for sample in corpus.system_samples
+            ]
+            component_results = [future.result() for future in component_futures]
+            system_results = [future.result() for future in system_futures]
+    else:
+        component_results = [
+            _evaluate_component_sample(component_judge, sample)
+            for sample in corpus.component_samples
+        ]
+        system_results = [
+            _evaluate_system_sample(system_panel, sample)
+            for sample in corpus.system_samples
+        ]
+
+    outcomes: list[CalibrationSampleOutcome] = []
+    failures: list[str] = []
+    component_usage: dict[str, int] = {}
+    system_usage: dict[str, int] = {}
+    _record_sample_results(
+        component_results,
+        outcomes=outcomes,
+        failures=failures,
+        usage_target=component_usage,
+    )
+    _record_sample_results(
+        system_results,
+        outcomes=outcomes,
+        failures=failures,
+        usage_target=system_usage,
+    )
+    return outcomes, failures, component_usage, system_usage
+
+
+def _record_sample_results(
+    results: Sequence[_SampleResult],
+    *,
+    outcomes: list[CalibrationSampleOutcome],
+    failures: list[str],
+    usage_target: dict[str, int],
+) -> None:
+    for outcome, failure in results:
+        outcomes.append(outcome)
+        _accumulate_usage(usage_target, outcome.token_usage)
+        if failure is not None:
+            failures.append(failure)
 
 
 def _evaluate_component_sample(

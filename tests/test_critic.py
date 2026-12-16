@@ -598,6 +598,10 @@ def test_critic_prompt_states_objection_citation_warning_and_conciseness_rules()
 
     assert 'Every objection MUST include a non-empty claim and source "model".' in prompt
     assert 'if no specific citation ID applies, use severity "low" instead.' in prompt
+    assert (
+        'When category is "unsupported_claim", wrap the exact flagged draft phrase in double quotes ("...") in claim.'
+        in prompt
+    )
     assert "warning_codes MUST contain ONLY exact strings present in Deterministic warning codes" in prompt
     assert "at most 5 distinct, material objections" in prompt
 

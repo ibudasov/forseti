@@ -104,7 +104,7 @@ class Settings(BaseSettings):
         default="gemini-4-neon", validation_alias="JUDGE_MODEL"
     )
     JUDGE_THINKING_LEVEL: Literal["LOW", "MEDIUM", "HIGH"] = Field(
-        default="MEDIUM", validation_alias="JUDGE_THINKING_LEVEL"
+        default="LOW", validation_alias="JUDGE_THINKING_LEVEL"
     )
 
     @field_validator("CRITIC_THINKING_LEVEL", "JUDGE_THINKING_LEVEL", mode="before")

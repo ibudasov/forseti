@@ -36,6 +36,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional Gemini model override (defaults to Settings.JUDGE_MODEL).",
     )
     parser.add_argument(
+        "--max-workers",
+        type=int,
+        default=None,
+        help="Max concurrent judge worker threads (defaults to 3 for live runs, 1 for injected stubs).",
+    )
+    parser.add_argument(
         "--confirm-cost",
         default="",
         help="Must be 'yes' (or set CONFIRM_COST=yes) before making live Vertex AI calls.",
@@ -90,6 +96,7 @@ def main(
         component_model_port=component_model_port,
         system_model_port=system_model_port,
         judge_model_name=args.judge_model,
+        max_workers=args.max_workers,
     )
     _emit_report(report, args=args)
     return 0 if report.gate.passed else 1

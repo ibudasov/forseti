@@ -1383,3 +1383,233 @@ def test_apply_revision_memo_preserves_dropped_what_would_change_and_key_risks()
     )
     assert [item.claim for item in kept.response.what_would_change] == ["Updated trigger."]
     assert [item.claim for item in kept.response.key_risks] == ["Updated technical risk."]
+
+
+def test_preserve_revision_sections_filters_items_matching_targeted_unsupported_claims():
+    from agents.orchestration.blackboard import _apply_revision_memo
+    from app.schemas.memo import DecisionMemoItem
+    from app.services.decision_synthesizer import build_decision_synthesis_request
+
+    baseline = _baseline(decision="watchlist", with_risk=False)
+    typed_req = build_decision_synthesis_request(
+        run_id="run-rev-filter-unsupported",
+        ticker="AMD",
+        as_of_date=AS_OF,
+        snapshot_at=datetime(2026, 9, 8, tzinfo=timezone.utc),
+        baseline_decision="watchlist",
+        baseline_confidence=0.6,
+        entry_range=None,
+        stop_loss=None,
+        take_profit=None,
+        risk_reward=None,
+        position_size_eur=None,
+        time_stop_at=None,
+        reasons=["Fundamental growth remains solid."],
+        warnings=[],
+        diagnosis=None,
+        analyst_views=[],
+        known_metric_ids=["revenue_growth:2026-06-30", "sma_200:2026-09-08"],
+        known_chunk_ids=[10],
+        known_warning_codes=[],
+        critic_objections=[
+            CritiqueObjection(
+                objection_id="obj_risk",
+                category="unsupported_claim",
+                severity="medium",
+                source="model",
+                claim="Drop unsupported claim 'Current price is 10.29% above the 20-day swing low.'",
+                metric_ids=["sma_200:2026-09-08"],
+            ),
+            CritiqueObjection(
+                objection_id="obj_change",
+                category="unsupported_claim",
+                severity="low",
+                source="model",
+                claim="Breakout above 200-day resistance guarantees a rally.",
+            ),
+        ],
+        revision_objection_ids=["obj_risk", "obj_change"],
+        revision_targets=[
+            CritiqueRevisionTarget(objection_id="obj_risk", target="key_risks", action="soften_claims"),
+            CritiqueRevisionTarget(objection_id="obj_change", target="what_would_change", action="soften_claims"),
+        ],
+        allowed_decisions=["watchlist", "no_trade"],
+        max_confidence=0.6,
+    )
+    initial_resp = DecisionMemoResponse(
+        run_id=typed_req.run_id,
+        context_hash=typed_req.context_hash,
+        proposed_decision="watchlist",
+        confidence=0.6,
+        thesis="Strong fundamentals face technical headwinds.",
+        key_reasons=[DecisionMemoItem(claim="Revenue grew steadily.", metric_ids=["revenue_growth:2026-06-30"])],
+        key_risks=[
+            DecisionMemoItem(
+                claim="Current price is 10.29% above the 20-day swing low.",
+                metric_ids=["sma_200:2026-09-08"],
+            ),
+            DecisionMemoItem(
+                claim="Closing price remains below the 200-day SMA.",
+                metric_ids=["sma_200:2026-09-08"],
+            ),
+        ],
+        what_would_change=[
+            DecisionMemoItem(
+                claim="Breakout above 200-day resistance guarantees a rally.",
+                chunk_ids=[10],
+            )
+        ],
+    )
+    initial_result = DecisionMemoResult(
+        response=initial_resp,
+        validation=DecisionMemoValidation(accepted=True),
+        rendered_memo=render_decision_memo(initial_resp, typed_req),
+        used_fallback=False,
+        model_name="offline-synth",
+        prompt_version="decision-synthesizer.v1",
+    )
+
+    revised_empty_resp = DecisionMemoResponse(
+        run_id=typed_req.run_id,
+        context_hash=typed_req.context_hash,
+        proposed_decision="watchlist",
+        confidence=0.5,
+        thesis="Revised thesis dropping unsupported claims.",
+        key_reasons=[DecisionMemoItem(claim="Revenue grew steadily.", metric_ids=["revenue_growth:2026-06-30"])],
+        key_risks=[],
+        what_would_change=[],
+    )
+    revised_empty_result = DecisionMemoResult(
+        response=revised_empty_resp,
+        validation=DecisionMemoValidation(accepted=True),
+        rendered_memo=render_decision_memo(revised_empty_resp, typed_req),
+        used_fallback=False,
+        model_name="offline-synth",
+        prompt_version="decision-synthesizer.v1",
+    )
+
+    effective, _ = _apply_revision_memo(
+        response=baseline.model_copy(deep=True),
+        session_state={},
+        typed_result=revised_empty_result,
+        typed_request=typed_req,
+        raw_output=revised_empty_result.rendered_memo,
+        initial_memo_result=initial_result,
+    )
+    assert [item.claim for item in effective.response.key_risks] == [
+        "Closing price remains below the 200-day SMA."
+    ]
+    assert effective.response.what_would_change == []
+
+
+def test_critic_revision_retries_verbatim_unsupported_claim_before_accepting(monkeypatch):
+    baseline = _baseline(decision="watchlist")
+    quoted_claim = "Demand is guaranteed with zero downside risk forever."
+    synth_outputs = [
+        {
+            "proposed_decision": "watchlist",
+            "confidence": baseline.confidence,
+            "thesis": "Initial thesis.",
+            "key_reasons": [
+                {"claim": quoted_claim, "metric_ids": [], "chunk_ids": [10], "warning_codes": []}
+            ],
+            "key_risks": [],
+            "what_would_change": [],
+        },
+        {
+            "proposed_decision": "watchlist",
+            "confidence": baseline.confidence,
+            "thesis": "Revised thesis.",
+            "key_reasons": [
+                {"claim": quoted_claim, "metric_ids": [], "chunk_ids": [10], "warning_codes": []}
+            ],
+            "key_risks": [],
+            "what_would_change": [],
+        },
+        {
+            "proposed_decision": "watchlist",
+            "confidence": baseline.confidence,
+            "thesis": "Revised thesis with grounded claims.",
+            "key_reasons": [
+                {
+                    "claim": "Demand remains strong based on filing evidence.",
+                    "metric_ids": [],
+                    "chunk_ids": [10],
+                    "warning_codes": [],
+                }
+            ],
+            "key_risks": [],
+            "what_would_change": [],
+        },
+    ]
+    workflow, seen_synth_requests = _setup_blackboard_workflow(
+        monkeypatch,
+        baseline=baseline,
+        synth_outputs=synth_outputs,
+        synth_max_retries=1,
+    )
+
+    critic_calls = []
+
+    def _revise_unsupported(self, critique_request):
+        del self
+        critic_calls.append(critique_request)
+        if len(critic_calls) > 1:
+            return CritiqueResult(
+                response=CritiqueResponse(
+                    run_id=critique_request.run_id,
+                    context_hash=critique_request.context_hash,
+                    status="completed",
+                    verdict="accept",
+                    summary="Revision resolved.",
+                ),
+                validation=CritiqueValidation(accepted=True),
+                model_name="offline-critic",
+                prompt_version="critic-guardrail.v1",
+            )
+        return CritiqueResult(
+            response=CritiqueResponse(
+                run_id=critique_request.run_id,
+                context_hash=critique_request.context_hash,
+                status="completed",
+                verdict="revise",
+                objections=[
+                    CritiqueObjection(
+                        objection_id="model:unsupported:1",
+                        category="unsupported_claim",
+                        severity="medium",
+                        source="model",
+                        claim=f'Soften unsupported claim "{quoted_claim}" to match chunk 10.',
+                        chunk_ids=[10],
+                    )
+                ],
+                revision_instructions="Soften the unsupported revenue growth certainty.",
+                revision_objection_ids=["model:unsupported:1"],
+                revision_targets=[
+                    CritiqueRevisionTarget(
+                        objection_id="model:unsupported:1",
+                        target="key_reasons",
+                        action="soften_claims",
+                    )
+                ],
+                summary="Soften unsupported claim.",
+            ),
+            validation=CritiqueValidation(accepted=True),
+            model_name="offline-critic",
+            prompt_version="critic-guardrail.v1",
+        )
+
+    monkeypatch.setattr(AgenticAnalysisWorkflow, "_review_critique", _revise_unsupported)
+
+    response = workflow.analyze("NVDA", request=AnalyzeRequest(ticker="NVDA", as_of_date=AS_OF))
+
+    assert len(critic_calls) == 1
+    assert len(seen_synth_requests) == 3
+    synth_prompts = getattr(workflow.decision_synthesizer, "_seen_prompts")
+    assert len(synth_prompts) == 3
+    assert "unresolved_unsupported_claim" in synth_prompts[2].split("DecisionSynthesisRequest:\n", 1)[0]
+    assert response.memo is not None
+    assert all(quoted_claim not in item.claim for item in response.memo.key_reasons)
+    assert response.trace is not None
+    assert response.trace.synthesizer_effect is not None
+    assert response.trace.synthesizer_effect.fallback_used is False

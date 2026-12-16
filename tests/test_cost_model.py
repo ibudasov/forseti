@@ -192,8 +192,10 @@ def test_default_critic_and_judge_models_are_priced_and_attributed_per_step():
     assert default_settings.CRITIC_MODEL == "gemini-4-hydrogen"
     assert default_settings.CRITIC_THINKING_LEVEL == "LOW"
     assert default_settings.JUDGE_MODEL == "gemini-4-neon"
-    assert default_settings.JUDGE_THINKING_LEVEL == "MEDIUM"
-    assert settings(CRITIC_THINKING_LEVEL="high", JUDGE_THINKING_LEVEL="low").CRITIC_THINKING_LEVEL == "HIGH"
+    assert default_settings.JUDGE_THINKING_LEVEL == "LOW"
+    overridden = settings(CRITIC_THINKING_LEVEL="high", JUDGE_THINKING_LEVEL="medium")
+    assert overridden.CRITIC_THINKING_LEVEL == "HIGH"
+    assert overridden.JUDGE_THINKING_LEVEL == "MEDIUM"
     assert check_pricing_coverage(default_settings) == []
     assert check_pricing_coverage(settings(CRITIC_MODEL="unknown-critic")) == ["unknown-critic"]
     assert check_pricing_coverage(settings(JUDGE_MODEL="unknown-judge")) == ["unknown-judge"]
@@ -235,3 +237,14 @@ def test_default_critic_and_judge_models_are_priced_and_attributed_per_step():
     )
     assert neon_estimate.status == "priced"
     assert neon_estimate.usd == pytest.approx(3.30 + 0.2 * 16.50)
+
+
+def test_judge_thinking_level_env_override(monkeypatch):
+    monkeypatch.delenv("JUDGE_THINKING_LEVEL", raising=False)
+    assert Settings(_env_file=None).JUDGE_THINKING_LEVEL == "LOW"
+
+    monkeypatch.setenv("JUDGE_THINKING_LEVEL", "medium")
+    assert Settings(_env_file=None).JUDGE_THINKING_LEVEL == "MEDIUM"
+
+    monkeypatch.setenv("JUDGE_THINKING_LEVEL", " HIGH ")
+    assert Settings(_env_file=None).JUDGE_THINKING_LEVEL == "HIGH"

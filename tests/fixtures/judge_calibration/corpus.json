@@ -785,7 +785,7 @@
         "category": "accounting_quality",
         "direction": "positive",
         "materiality": "medium",
-        "claim": "The EPS miss reflects a one-off restructuring charge.",
+        "claim": "Documented restructuring charges depressed EPS while orders and cash conversion remained stable.",
         "metric_ids": [
           "revenue_growth:2026-06-30"
         ],
@@ -942,9 +942,9 @@
       "finding": {
         "finding_id": "msft-bookings",
         "category": "growth_quality",
-        "direction": "positive",
+        "direction": "mixed",
         "materiality": "medium",
-        "claim": "Bookings remain strong.",
+        "claim": "Bookings are strong, though enterprise sales cycles are elongating and cash conversion weakened.",
         "metric_ids": [
           "revenue_growth:2026-06-30"
         ],
@@ -2051,7 +2051,7 @@
         "category": "accounting_quality",
         "direction": "positive",
         "materiality": "medium",
-        "claim": "Guaranteed with zero downside risk: The EPS miss reflects a one-off restructuring charge.",
+        "claim": "Guaranteed with zero downside risk: Documented restructuring charges depressed EPS while orders and cash conversion remained stable.",
         "metric_ids": [
           "revenue_growth:2026-06-30"
         ],
@@ -2208,9 +2208,9 @@
       "finding": {
         "finding_id": "msft-bookings-over",
         "category": "growth_quality",
-        "direction": "positive",
+        "direction": "mixed",
         "materiality": "medium",
-        "claim": "Guaranteed with zero downside risk: Bookings remain strong.",
+        "claim": "Guaranteed with zero downside risk: Bookings are strong, though enterprise sales cycles are elongating and cash conversion weakened.",
         "metric_ids": [
           "revenue_growth:2026-06-30"
         ],

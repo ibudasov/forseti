@@ -288,6 +288,8 @@ def build_critic_prompt(request: CritiqueRequest) -> str:
         "if no specific citation ID applies, use severity \"low\" instead.\n"
         "- warning_codes MUST contain ONLY exact strings present in Deterministic warning codes (keep "
         "warning_codes: [] when Deterministic warning codes is []).\n"
+        '- When category is "unsupported_claim", wrap the exact flagged draft phrase in double quotes '
+        '("...") in claim.\n'
         "- Keep objections concise and deduplicated (at most 5 distinct, material objections).\n\n"
         "Authority:\n"
         f"- You may lower the decision label only.\n"
