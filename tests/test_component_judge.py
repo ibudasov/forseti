@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-import sys
-from types import ModuleType, SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -345,37 +343,23 @@ def test_evaluate_component_suite_handles_zero_claim_suite():
     assert report.failures == []
 
 
-def test_gemini_component_judge_model_uses_temperature_zero_and_inline_schema(monkeypatch):
+def test_gemini_component_judge_model_uses_google_genai_and_inline_schema(monkeypatch):
+    import app.services.component_judge as component_judge_module
+
     captured: dict[str, object] = {}
 
-    class _FakeGenerationConfig:
-        @classmethod
-        def from_dict(cls, config: dict[str, object]) -> dict[str, object]:
-            captured["generation_config"] = config
-            return config
+    def _fake_generate_structured_json(**kwargs: object) -> tuple[str, dict[str, int]]:
+        captured.update(kwargs)
+        return _verdict_json(), {
+            "prompt_token_count": 12,
+            "candidates_token_count": 4,
+            "total_token_count": 16,
+        }
 
-    class _FakeGenerativeModel:
-        def __init__(self, model_name: str) -> None:
-            captured["model_name"] = model_name
-
-        def generate_content(self, prompt: str, generation_config: object) -> object:
-            captured["prompt"] = prompt
-            return SimpleNamespace(
-                text=_verdict_json(),
-                usage_metadata=SimpleNamespace(prompt_token_count=12, candidates_token_count=4, total_token_count=16),
-            )
-
-    fake_vertexai = ModuleType("vertexai")
-    setattr(fake_vertexai, "init", lambda **kwargs: captured.update({"init": kwargs}))
-    fake_gen_models = ModuleType("vertexai.generative_models")
-    setattr(fake_gen_models, "GenerationConfig", _FakeGenerationConfig)
-    setattr(fake_gen_models, "GenerativeModel", _FakeGenerativeModel)
-
-    monkeypatch.setitem(sys.modules, "vertexai", fake_vertexai)
-    monkeypatch.setitem(sys.modules, "vertexai.generative_models", fake_gen_models)
+    monkeypatch.setattr(component_judge_module, "generate_structured_json", _fake_generate_structured_json)
 
     unconfigured = GeminiComponentJudgeModel(
-        model_name="gemini-2.5-flash-lite",
+        model_name="gemini-4-neon",
         vertex_project=None,
         vertex_location="europe-west4",
     )
@@ -383,20 +367,20 @@ def test_gemini_component_judge_model_uses_temperature_zero_and_inline_schema(mo
         unconfigured.generate("prompt")
 
     model = GeminiComponentJudgeModel(
-        model_name="gemini-2.5-flash-lite",
+        model_name="gemini-4-neon",
         vertex_project="forseti-test",
         vertex_location="europe-west4",
+        thinking_level="MEDIUM",
     )
     output = model.generate("grade this claim")
 
-    assert captured["init"] == {"project": "forseti-test", "location": "europe-west4"}
-    assert captured["model_name"] == "gemini-2.5-flash-lite"
+    assert captured["model_name"] == "gemini-4-neon"
+    assert captured["vertex_project"] == "forseti-test"
+    assert captured["vertex_location"] == "europe-west4"
     assert captured["prompt"] == "grade this claim"
-    config = captured["generation_config"]
-    assert isinstance(config, dict)
-    assert config["temperature"] == 0.0
-    assert config["response_mime_type"] == "application/json"
-    assert config["response_schema"] == inline_response_schema(ComponentJudgeVerdict)
+    assert captured["temperature"] == 0.0
+    assert captured["thinking_level"] == "MEDIUM"
+    assert captured["response_schema"] == inline_response_schema(ComponentJudgeVerdict)
     assert output.token_usage == {
         "prompt_token_count": 12,
         "candidates_token_count": 4,
@@ -499,11 +483,20 @@ def test_cli_component_judge_passes_judge_model_override_with_confirm_cost(monke
     captured: dict[str, object] = {}
 
     class _FakeGeminiJudgeModel:
-        def __init__(self, *, model_name: str, vertex_project: str | None, vertex_location: str, temperature: float = 0.0):
+        def __init__(
+            self,
+            *,
+            model_name: str,
+            vertex_project: str | None,
+            vertex_location: str,
+            temperature: float = 0.0,
+            thinking_level: str | None = None,
+        ):
             captured["model_name"] = model_name
             captured["vertex_project"] = vertex_project
             captured["vertex_location"] = vertex_location
             captured["temperature"] = temperature
+            captured["thinking_level"] = thinking_level
             self.model_name = model_name
             self._port = _StubModelPort(
                 [
@@ -637,10 +630,10 @@ def test_component_judge_defaults_to_judge_model_setting_and_cli_override(monkey
 
     monkeypatch.setattr(component_judge_module, "get_settings", lambda: Settings(_env_file=None))
     default_judge = ComponentJudge()
-    assert default_judge.model_port.model_name == "gemini-2.5-pro"
+    assert default_judge.model_port.model_name == "gemini-4-neon"
 
-    explicit_judge = ComponentJudge(model_name="gemini-2.5-flash")
-    assert explicit_judge.model_port.model_name == "gemini-2.5-flash"
+    explicit_judge = ComponentJudge(model_name="gemini-4-hydrogen")
+    assert explicit_judge.model_port.model_name == "gemini-4-hydrogen"
 
     monkeypatch.setattr(eval_script, "get_settings", lambda: Settings(_env_file=None, VERTEX_AI_PROJECT="proj-test"))
     captured: dict[str, object] = {}
@@ -653,8 +646,10 @@ def test_component_judge_defaults_to_judge_model_setting_and_cli_override(monkey
             vertex_project: str | None,
             vertex_location: str,
             temperature: float = 0.0,
+            thinking_level: str | None = None,
         ):
             captured["model_name"] = model_name
+            captured["thinking_level"] = thinking_level
             self.model_name = model_name
             usage = {"prompt_token_count": 5, "candidates_token_count": 5}
             self._port = _StubModelPort(
@@ -668,4 +663,5 @@ def test_component_judge_defaults_to_judge_model_setting_and_cli_override(monkey
     monkeypatch.setattr(eval_script, "GeminiComponentJudgeModel", _FakeGeminiJudge)
     exit_code = eval_script.main(["--component-judge", "--confirm-cost", "yes", "--json"])
     assert exit_code == 0
-    assert captured["model_name"] == "gemini-2.5-pro"
+    assert captured["model_name"] == "gemini-4-neon"
+    assert captured["thinking_level"] == "MEDIUM"

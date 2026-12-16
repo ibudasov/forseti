@@ -46,7 +46,7 @@ from app.schemas.system_judges import (
     SystemRunProjection,
     TensionProjection,
 )
-from app.services.component_judge import ComponentJudge, ComponentJudgeModelPort, GeminiComponentJudgeModel
+from app.services.component_judge import ComponentJudge, ComponentJudgeModelPort
 from app.services.cost_model import UsageLine, format_cost_usd, price_lines
 from app.services.llm_schema import inline_response_schema, strict_parse_json
 from app.services.redaction import redact
@@ -65,7 +65,6 @@ from app.services.system_judges import (
     judge_d_passed,
 )
 from app.services.token_pricing import token_totals
-from app.settings import get_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CALIBRATION_CORPUS = REPO_ROOT / "tests" / "fixtures" / "judge_calibration" / "corpus.json"
@@ -718,15 +717,7 @@ def _resolve_component_judge(
     if component_model_port is not None:
         return ComponentJudge(model_port=component_model_port)
     if judge_model_name is not None:
-        settings = get_settings()
-        return ComponentJudge(
-            model_port=GeminiComponentJudgeModel(
-                model_name=judge_model_name,
-                vertex_project=settings.VERTEX_AI_PROJECT,
-                vertex_location=settings.VERTEX_AI_LOCATION,
-                temperature=0.0,
-            )
-        )
+        return ComponentJudge(model_name=judge_model_name)
     return ComponentJudge()
 
 

@@ -189,6 +189,7 @@ def _resolve_component_judge(
             vertex_project=settings.VERTEX_AI_PROJECT,
             vertex_location=settings.VERTEX_AI_LOCATION,
             temperature=0.0,
+            thinking_level=settings.JUDGE_THINKING_LEVEL,
         )
     )
 

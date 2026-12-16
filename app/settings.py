@@ -4,9 +4,9 @@ from functools import lru_cache
 from typing import Literal, Optional
 
 try:
-    from pydantic import BaseSettings, Field
+    from pydantic import BaseSettings, Field, field_validator
 except Exception:  # pydantic v2 moved BaseSettings into pydantic-settings
-    from pydantic import Field
+    from pydantic import Field, field_validator
     from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -94,11 +94,24 @@ class Settings(BaseSettings):
         default="gemini-2.5-flash-lite", validation_alias="GEMINI_MODEL"
     )
     CRITIC_MODEL: str = Field(
-        default="gemini-2.5-flash", validation_alias="CRITIC_MODEL"
+        default="gemini-4-hydrogen", validation_alias="CRITIC_MODEL"
+    )
+    CRITIC_THINKING_LEVEL: Literal["LOW", "MEDIUM", "HIGH"] = Field(
+        default="LOW", validation_alias="CRITIC_THINKING_LEVEL"
     )
     JUDGE_MODEL: str = Field(
-        default="gemini-2.5-pro", validation_alias="JUDGE_MODEL"
+        default="gemini-4-neon", validation_alias="JUDGE_MODEL"
     )
+    JUDGE_THINKING_LEVEL: Literal["LOW", "MEDIUM", "HIGH"] = Field(
+        default="MEDIUM", validation_alias="JUDGE_THINKING_LEVEL"
+    )
+
+    @field_validator("CRITIC_THINKING_LEVEL", "JUDGE_THINKING_LEVEL", mode="before")
+    @classmethod
+    def _normalize_thinking_level(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
     MODEL_PRICING_USD_PER_MILLION: dict[str, dict[str, float]] = Field(
         default_factory=dict,
         validation_alias="MODEL_PRICING_USD_PER_MILLION",

@@ -124,7 +124,7 @@ Publishing Forseti externally through **Google Cloud Agent Marketplace** is a co
 
 ### 5.3 Pricing and metering alignment (`app/pricing/catalog.json`)
 
-Forseti already tracks per-run token and character consumption against a versioned, pinned pricing catalog in `app/pricing/catalog.json` (`version: "2026-10-31"`, persisted on `agent_runs.pricing_version`, `agent_runs.cost_usd`, and `agent_runs.cost_breakdown`):
+Forseti already tracks per-run token and character consumption against a versioned, pinned pricing catalog in `app/pricing/catalog.json` (`version: "2026-12-16"`, persisted on `agent_runs.pricing_version`, `agent_runs.cost_usd`, and `agent_runs.cost_breakdown`):
 
 | Catalog model (`app/pricing/catalog.json`) | Unit | Input | Output | Cached input |
 |---|---|---|---|---|
@@ -132,6 +132,11 @@ Forseti already tracks per-run token and character consumption against a version
 | `gemini-2.5-flash-lite` | `per_million_tokens` | `$0.10` | `$0.40` | `$0.01` |
 | `gemini-2.5-flash` | `per_million_tokens` | `$0.30` | `$2.50` | `$0.075` |
 | `gemini-2.5-pro` (`<= 200k` / `> 200k` long context) | `per_million_tokens` | `$1.25` / `$2.50` | `$10.00` / `$15.00` | `$0.31` / `$0.625` |
+| `gemini-3.5-flash-lite` | `per_million_tokens` | `$0.30` | `$2.50` | `$0.03` |
+| `gemini-3.8-flash` (EU regional intro) | `per_million_tokens` | `$0.825` | `$4.125` | `$0.0825` |
+| `gemini-4-hydrogen` (EU multi-region) | `per_million_tokens` | `$1.65` | `$8.25` | `$0.0825` |
+| `gemini-4-neon` (EU multi-region) | `per_million_tokens` | `$3.30` | `$16.50` | `$0.165` |
+| `gemini-4-carbon` (EU multi-region) | `per_million_tokens` | `$4.40` | `$22.00` | `$0.22` |
 | `text-embedding-004` | `per_million_characters` | `$0.025` | `$0.0` | `$0.0` |
 
 Before commercial launch, map Marketplace billing dimensions to this metering foundation:

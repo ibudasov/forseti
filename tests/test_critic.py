@@ -890,8 +890,8 @@ def test_critic_defaults_to_critic_model_setting(monkeypatch):
 
     monkeypatch.setattr(critic_module, "get_settings", lambda: Settings(_env_file=None))
     default_critic = Critic()
-    assert default_critic.model_port.model_name == "gemini-2.5-flash"
+    assert default_critic.model_port.model_name == "gemini-4-hydrogen"
 
-    monkeypatch.setattr(critic_module, "get_settings", lambda: Settings(_env_file=None, CRITIC_MODEL="gemini-2.5-pro"))
+    monkeypatch.setattr(critic_module, "get_settings", lambda: Settings(_env_file=None, CRITIC_MODEL="gemini-3.8-flash"))
     override_critic = Critic()
-    assert override_critic.model_port.model_name == "gemini-2.5-pro"
+    assert override_critic.model_port.model_name == "gemini-3.8-flash"

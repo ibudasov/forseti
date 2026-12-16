@@ -17,7 +17,8 @@ from app.schemas.critique import (
     CritiqueResult,
     CritiqueValidation,
 )
-from app.services.llm_schema import gemini_token_usage, strict_parse_json
+from app.services.llm_schema import strict_parse_json
+from app.services.vertex_genai import generate_structured_json
 from app.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -94,31 +95,30 @@ class GeminiCriticModel:
         vertex_project: str | None,
         vertex_location: str,
         temperature: float,
+        thinking_level: str | None = None,
     ) -> None:
         self.model_name = model_name
         self._vertex_project = vertex_project
         self._vertex_location = vertex_location
         self._temperature = temperature
+        self._thinking_level = thinking_level
 
     def generate(self, prompt: str) -> ModelOutput:
         if not self._vertex_project:
             raise RetryableModelError("vertex_project_not_configured")
         try:
-            import vertexai
-            from vertexai.generative_models import GenerativeModel
-
-            vertexai.init(project=self._vertex_project, location=self._vertex_location)
-            response = GenerativeModel(self.model_name).generate_content(
-                prompt,
-                generation_config={
-                    "temperature": self._temperature,
-                    "response_mime_type": "application/json",
-                    "response_schema": _gemini_response_schema(),
-                },
+            text, token_usage = generate_structured_json(
+                model_name=self.model_name,
+                prompt=prompt,
+                vertex_project=self._vertex_project,
+                vertex_location=self._vertex_location,
+                response_schema=_gemini_response_schema(),
+                temperature=self._temperature,
+                thinking_level=self._thinking_level,
             )
         except Exception as exc:
             raise RetryableModelError(str(exc)) from exc
-        return ModelOutput(text=response.text, token_usage=gemini_token_usage(response))
+        return ModelOutput(text=text, token_usage=token_usage)
 
 
 class Critic:
@@ -134,6 +134,7 @@ class Critic:
             vertex_project=settings.VERTEX_AI_PROJECT,
             vertex_location=settings.VERTEX_AI_LOCATION,
             temperature=settings.AGENT_MODEL_TEMPERATURE,
+            thinking_level=settings.CRITIC_THINKING_LEVEL,
         )
         self.max_retries = settings.AGENT_MAX_RETRIES if max_retries is None else max_retries
 
