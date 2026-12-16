@@ -2,12 +2,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Protocol, Sequence
+import json
+import os
+from pathlib import Path
+import re
+from typing import Any, Protocol, Sequence, runtime_checkable
+
+import httpx
 
 from scripts.paper_trading.alpaca_client import AlpacaApiError
+from scripts.paper_trading.forseti_client import ForsetiApiError
 from scripts.paper_trading.models import (
+    AccountMode,
     BracketOrderPlan,
     ExecutionItemResult,
     ExecutionOutcome,
@@ -18,9 +26,29 @@ from scripts.paper_trading.models import (
     SkippedSignal,
     SubmittedOrder,
     TimeInForce,
+    TradeBacktestSnapshotSummary,
     TradeSignal,
+    format_backtest_metrics_brief,
+    redact_public_text,
+    sanitize_snapshot_payload,
 )
 from scripts.paper_trading.planner import build_order_plan
+
+DEFAULT_PENDING_SNAPSHOT_DIR = "/tmp/forseti-pending-snapshots"
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+@runtime_checkable
+class ForsetiBacktestClient(Protocol):
+    """Minimal Forseti API contract for persisting trade-time backtest snapshots."""
+
+    def persist_trade_snapshot(self, payload: dict[str, Any]) -> dict[str, Any]: ...
+
+
+def default_pending_snapshot_dir() -> Path:
+    """Resolve the fallback directory for pending trade-time backtest snapshots."""
+    raw = (os.getenv("FORSETI_PENDING_SNAPSHOT_DIR") or "").strip()
+    return Path(raw or DEFAULT_PENDING_SNAPSHOT_DIR)
 
 
 class PaperBroker(Protocol):
@@ -43,6 +71,15 @@ class _BrokerContext:
     remaining_buying_power: Decimal | None
 
 
+@dataclass(frozen=True)
+class _BacktestSnapshotContext:
+    forseti: ForsetiBacktestClient | None
+    account_mode: AccountMode
+    as_of_date: date | None
+    pending_snapshot_dir: Path | None
+    notes: list[str]
+
+
 def execute_signals(
     signals: Sequence[TradeSignal],
     *,
@@ -52,8 +89,14 @@ def execute_signals(
     allow_duplicate: bool = False,
     duplicate_suffix: str | None = None,
     require_clean_critic: bool = False,
+    forseti: ForsetiBacktestClient | None = None,
+    account_mode: AccountMode = "paper",
+    as_of_date: date | None = None,
+    pending_snapshot_dir: Path | None = None,
 ) -> ExecutionReport:
     """Plan and optionally submit Alpaca Paper bracket orders for parsed Forseti signals."""
+    if account_mode not in ("paper", "live"):
+        raise ValueError(f"Unsupported account_mode: {account_mode!r}")
     if execute and broker is None:
         raise ValueError(
             "Alpaca Paper credentials (ALPACA_PAPER_API_KEY and ALPACA_PAPER_API_SECRET) "
@@ -62,6 +105,13 @@ def execute_signals(
 
     notes: list[str] = []
     broker_context = _load_broker_context(broker, execute=execute, notes=notes)
+    snapshot_context = _BacktestSnapshotContext(
+        forseti=forseti,
+        account_mode=account_mode,
+        as_of_date=as_of_date,
+        pending_snapshot_dir=pending_snapshot_dir,
+        notes=notes,
+    )
     suffix = _resolve_duplicate_suffix(allow_duplicate, duplicate_suffix)
     seen_trade_symbols: set[str] = set()
     results: list[ExecutionItemResult] = []
@@ -78,6 +128,7 @@ def execute_signals(
             allow_duplicate=allow_duplicate,
             id_suffix=item_suffix,
             require_clean_critic=require_clean_critic,
+            snapshot_context=snapshot_context,
         )
         results.append(item_result)
 
@@ -90,7 +141,7 @@ def execute_signals(
 
 
 def render_execution_report(report: ExecutionReport) -> str:
-    """Render a concise human-readable summary of planned or submitted paper orders."""
+    """Render a redacted human-readable summary of planned or submitted paper orders."""
     lines = [
         f"Mode: {report.mode} | Broker duplicate check: {'yes' if report.broker_checked else 'skipped'}",
     ]
@@ -99,16 +150,18 @@ def render_execution_report(report: ExecutionReport) -> str:
 
     if not report.results:
         lines.append("No Forseti signals to evaluate.")
-        return "\n".join(lines) + "\n"
+        return redact_public_text("\n".join(lines) + "\n")
 
     for item in report.results:
         lines.extend(_render_item_lines(item))
+
+    lines.extend(_render_backtest_snapshots_lines(report.results))
 
     if report.mode == "dry_run" and any(item.outcome == "dry_run" for item in report.results):
         lines.append("Dry-run only: pass --execute to submit these bracket orders to Alpaca Paper Trading.")
     if report.mode == "execute" and any(item.outcome == "submitted" for item in report.results):
         lines.append("Submitted orders appear automatically in TradingView when connected to your Alpaca Paper account.")
-    return "\n".join(lines) + "\n"
+    return redact_public_text("\n".join(lines) + "\n")
 
 
 def render_account_status(
@@ -200,6 +253,7 @@ def _process_signal(
     allow_duplicate: bool,
     id_suffix: str | None,
     require_clean_critic: bool = False,
+    snapshot_context: _BacktestSnapshotContext | None = None,
 ) -> ExecutionItemResult:
     planned = build_order_plan(signal, time_in_force=time_in_force, id_suffix=id_suffix)
     if isinstance(planned, SkippedSignal):
@@ -256,6 +310,7 @@ def _process_signal(
         broker=broker,
         broker_context=broker_context,
         seen_trade_symbols=seen_trade_symbols,
+        snapshot_context=snapshot_context,
     )
 
 
@@ -326,6 +381,7 @@ def _submit_plan(
     broker: PaperBroker,
     broker_context: _BrokerContext,
     seen_trade_symbols: set[str],
+    snapshot_context: _BacktestSnapshotContext | None = None,
 ) -> ExecutionItemResult:
     try:
         submitted = broker.submit_bracket_order(plan)
@@ -341,6 +397,12 @@ def _submit_plan(
     seen_trade_symbols.add(plan.symbol)
     if broker_context.remaining_buying_power is not None:
         broker_context.remaining_buying_power -= plan.estimated_notional_usd
+
+    backtest_snapshot, backtest_warning, pending_path = _persist_order_backtest_snapshot(
+        plan=plan,
+        submitted=submitted,
+        snapshot_context=snapshot_context,
+    )
     return ExecutionItemResult(
         ticker=plan.symbol,
         outcome="submitted",
@@ -352,7 +414,113 @@ def _submit_plan(
         ),
         plan=plan,
         submitted_order=submitted,
+        backtest_snapshot=backtest_snapshot,
+        backtest_warning=backtest_warning,
+        pending_snapshot_path=pending_path,
     )
+
+
+def build_trade_snapshot_request(
+    *,
+    plan: BracketOrderPlan,
+    submitted: SubmittedOrder,
+    account_mode: AccountMode,
+    as_of_date: date | None,
+) -> dict[str, Any]:
+    """Build a redacted TradeBacktestSnapshotRequest payload from an accepted broker order."""
+    client_order_id = submitted.client_order_id or plan.client_order_id
+    raw_payload: dict[str, Any] = {
+        "client_order_id": client_order_id,
+        "account_mode": account_mode,
+        "ticker": plan.symbol,
+        "broker_order_id": submitted.order_id,
+        "trace_id": plan.trace_id,
+        "agent_run_id": None,
+        "as_of_date": as_of_date.isoformat() if as_of_date is not None else None,
+        "start_date": None,
+        "order_plan": plan.to_summary_dict(),
+        "submitted_at": datetime.now(timezone.utc).isoformat(),
+    }
+    return dict(sanitize_snapshot_payload(raw_payload))
+
+
+def _persist_order_backtest_snapshot(
+    *,
+    plan: BracketOrderPlan,
+    submitted: SubmittedOrder,
+    snapshot_context: _BacktestSnapshotContext | None,
+) -> tuple[TradeBacktestSnapshotSummary | None, str | None, str | None]:
+    if snapshot_context is None or snapshot_context.forseti is None:
+        return None, None, None
+
+    request_payload = build_trade_snapshot_request(
+        plan=plan,
+        submitted=submitted,
+        account_mode=snapshot_context.account_mode,
+        as_of_date=snapshot_context.as_of_date,
+    )
+    client_order_id = str(request_payload["client_order_id"])
+    try:
+        response_payload = snapshot_context.forseti.persist_trade_snapshot(request_payload)
+        summary = TradeBacktestSnapshotSummary.from_api_response(
+            response_payload,
+            fallback_client_order_id=client_order_id,
+            fallback_account_mode=snapshot_context.account_mode,
+            fallback_ticker=plan.symbol,
+        )
+        return summary, None, None
+    except (ForsetiApiError, httpx.HTTPError) as exc:
+        pending_path = _write_pending_snapshot(
+            request_payload,
+            client_order_id=client_order_id,
+            pending_snapshot_dir=snapshot_context.pending_snapshot_dir,
+        )
+        snapshot_context.notes.append(
+            f"backtest_persist_failed for {plan.symbol} ({client_order_id}): "
+            f"{redact_public_text(str(exc))}. Replay with: "
+            f"python -m scripts.paper_trading --replay-pending-snapshot {pending_path} "
+            f'--forseti-url "$FORSETI_API_BASE_URL"'
+        )
+        return None, "backtest_persist_failed", str(pending_path)
+
+
+def _write_pending_snapshot(
+    payload: dict[str, Any],
+    *,
+    client_order_id: str,
+    pending_snapshot_dir: Path | None,
+) -> Path:
+    target_dir = pending_snapshot_dir or default_pending_snapshot_dir()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    safe_id = _SAFE_FILENAME_RE.sub("-", client_order_id).strip("-") or "snapshot"
+    artifact_path = target_dir / f"pending-{safe_id}.json"
+    redacted_payload = sanitize_snapshot_payload(payload)
+    artifact_path.write_text(json.dumps(redacted_payload, indent=2) + "\n", encoding="utf-8")
+    return artifact_path
+
+
+def _render_backtest_snapshots_lines(results: Sequence[ExecutionItemResult]) -> list[str]:
+    snapshot_items = [
+        item for item in results if item.backtest_snapshot is not None or item.backtest_warning is not None
+    ]
+    if not snapshot_items:
+        return []
+    lines = ["Backtest Snapshots:"]
+    seen_caveats: list[str] = []
+    for item in snapshot_items:
+        snap = item.backtest_snapshot
+        if snap is not None:
+            lines.append(f"  - {snap.ticker} ({snap.account_mode}, client_order_id={snap.client_order_id}):")
+            lines.append(f"      Symbol: {format_backtest_metrics_brief(snap.symbol_summary)}")
+            lines.append(f"      Portfolio: {format_backtest_metrics_brief(snap.portfolio_summary)}")
+            if snap.survivorship_caveat and snap.survivorship_caveat not in seen_caveats:
+                seen_caveats.append(snap.survivorship_caveat)
+        if item.backtest_warning:
+            pending_info = f" pending_snapshot={item.pending_snapshot_path}" if item.pending_snapshot_path else ""
+            lines.append(f"  - {item.ticker}: warning={item.backtest_warning}{pending_info}")
+    for caveat in seen_caveats:
+        lines.append(f"  Survivorship caveat: {caveat}")
+    return lines
 
 
 def _render_item_lines(item: ExecutionItemResult) -> list[str]:

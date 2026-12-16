@@ -24,11 +24,11 @@ def _flatten_columns(frame: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-def fetch_price_history(ticker: str) -> pd.DataFrame:
-    settings = get_settings()
+def fetch_price_history(ticker: str, *, period: str | None = None) -> pd.DataFrame:
+    resolved_period = period or get_settings().INGEST_PRICE_PERIOD
     return yf.download(
         ticker,
-        period=settings.INGEST_PRICE_PERIOD,
+        period=resolved_period,
         interval="1d",
         auto_adjust=False,
         progress=False,
@@ -63,7 +63,12 @@ def to_price_bars(security_id: int, frame: pd.DataFrame) -> list[PriceBar]:
     return bars
 
 
-def ingest_prices(engine=None, ticker: Optional[str] = None) -> tuple[int, list[str]]:
+def ingest_prices(
+    engine=None,
+    ticker: Optional[str] = None,
+    *,
+    period: str | None = None,
+) -> tuple[int, list[str]]:
     active_securities = list_active_securities(engine=engine)
     if ticker is not None:
         normalized_ticker = ticker.strip().upper()
@@ -74,7 +79,11 @@ def ingest_prices(engine=None, ticker: Optional[str] = None) -> tuple[int, list[
 
     for security in active_securities:
         try:
-            frame = fetch_price_history(security.ticker)
+            frame = (
+                fetch_price_history(security.ticker)
+                if period is None
+                else fetch_price_history(security.ticker, period=period)
+            )
             if frame.empty:
                 raise ValueError("empty price frame")
             bars = to_price_bars(security.id, frame)

@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
+import httpx
+
 from scripts.paper_trading.alpaca_client import (
     ALPACA_PAPER_BASE_URL,
     AlpacaApiError,
@@ -26,9 +28,15 @@ from scripts.paper_trading.forseti_client import (
     ForsetiApiClient,
     ForsetiApiError,
 )
-from scripts.paper_trading.models import TimeInForce, TradeSignal
+from scripts.paper_trading.models import (
+    ExecutionReport,
+    TimeInForce,
+    TradeSignal,
+    sanitize_snapshot_payload,
+)
 from scripts.paper_trading.planner import SignalParseError, parse_forseti_payload
 from scripts.paper_trading.runner import (
+    default_pending_snapshot_dir,
     execute_signals,
     render_account_status,
     render_execution_report,
@@ -72,6 +80,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--status",
         action="store_true",
         help="Display current Alpaca Paper account summary, open positions, and open orders.",
+    )
+    source_group.add_argument(
+        "--replay-pending-snapshot",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Replay pending backtest snapshot JSON file (or directory of *.json files) to "
+            "POST /backtests/trade-snapshots without submitting Alpaca broker orders."
+        ),
     )
 
     parser.add_argument(
@@ -135,6 +154,14 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Alpaca Paper API base URL (must be {ALPACA_PAPER_BASE_URL}).",
     )
     parser.add_argument(
+        "--pending-snapshot-dir",
+        default=None,
+        help=(
+            "Directory for pending backtest snapshot JSON artifacts "
+            "(default: $FORSETI_PENDING_SNAPSHOT_DIR or /tmp/forseti-pending-snapshots)."
+        ),
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="output_json",
@@ -161,6 +188,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def run_cli(args: argparse.Namespace) -> int:
+    if args.replay_pending_snapshot is not None:
+        return _run_replay_pending_snapshot(args)
+
     alpaca_url = validate_paper_base_url(
         args.alpaca_url or os.getenv("ALPACA_PAPER_BASE_URL") or ALPACA_PAPER_BASE_URL
     )
@@ -169,34 +199,111 @@ def run_cli(args: argparse.Namespace) -> int:
     if args.screen_and_analyze:
         return _run_screen_and_analyze(args, alpaca_url=alpaca_url)
 
-    signals = _load_signals(args)
+    return _run_signals_cli(args, alpaca_url=alpaca_url)
+
+
+def _forseti_connection(args: argparse.Namespace) -> tuple[str, str | None]:
+    forseti_url = args.forseti_url or os.getenv("FORSETI_API_BASE_URL") or DEFAULT_FORSETI_BASE_URL
+    bearer_token = os.getenv("FORSETI_API_BEARER_TOKEN") or os.getenv("FORSETI_API_ID_TOKEN")
+    return forseti_url, bearer_token
+
+
+def _resolve_pending_snapshot_dir(raw_dir: str | None) -> Path | None:
+    if raw_dir and raw_dir.strip():
+        return Path(raw_dir.strip())
+    return None
+
+
+def _run_signals_cli(args: argparse.Namespace, *, alpaca_url: str) -> int:
     broker = _build_optional_broker(
         alpaca_url=alpaca_url,
         execute=bool(args.execute),
         skip_broker_check=bool(args.skip_broker_check),
     )
     time_in_force = TIME_IN_FORCE_LOOKUP[args.time_in_force]
+    pending_snapshot_dir = _resolve_pending_snapshot_dir(args.pending_snapshot_dir)
+    forseti_url, bearer_token = _forseti_connection(args)
 
     try:
-        report = execute_signals(
-            signals,
+        report = _execute_with_optional_forseti(
+            args=args,
             broker=broker,
-            execute=bool(args.execute),
             time_in_force=time_in_force,
-            allow_duplicate=bool(args.allow_duplicate),
+            forseti_url=forseti_url,
+            bearer_token=bearer_token,
+            pending_snapshot_dir=pending_snapshot_dir,
         )
     finally:
         if broker is not None:
             broker.close()
 
-    rendered = json.dumps(report.to_dict(), indent=2) + "\n" if args.output_json else render_execution_report(report)
+    rendered = (
+        json.dumps(sanitize_snapshot_payload(report.to_dict()), indent=2) + "\n"
+        if args.output_json
+        else render_execution_report(report)
+    )
     _emit_output(rendered, output_path=args.output)
     return 1 if report.has_failures else 0
 
 
+def _execute_with_optional_forseti(
+    *,
+    args: argparse.Namespace,
+    broker: AlpacaPaperClient | None,
+    time_in_force: TimeInForce,
+    forseti_url: str,
+    bearer_token: str | None,
+    pending_snapshot_dir: Path | None,
+) -> ExecutionReport:
+    if args.input_file:
+        signals = parse_forseti_payload(_read_json_input(args.input_file))
+        if not args.execute:
+            return execute_signals(
+                signals,
+                broker=broker,
+                execute=False,
+                time_in_force=time_in_force,
+                allow_duplicate=bool(args.allow_duplicate),
+                pending_snapshot_dir=pending_snapshot_dir,
+            )
+        with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as client:
+            return execute_signals(
+                signals,
+                broker=broker,
+                execute=True,
+                time_in_force=time_in_force,
+                allow_duplicate=bool(args.allow_duplicate),
+                forseti=client,
+                pending_snapshot_dir=pending_snapshot_dir,
+            )
+
+    with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as client:
+        signals = _fetch_forseti_signals(client, args)
+        return execute_signals(
+            signals,
+            broker=broker,
+            execute=bool(args.execute),
+            time_in_force=time_in_force,
+            allow_duplicate=bool(args.allow_duplicate),
+            forseti=client if args.execute else None,
+            pending_snapshot_dir=pending_snapshot_dir,
+        )
+
+
+def _fetch_forseti_signals(client: ForsetiApiClient, args: argparse.Namespace) -> list[TradeSignal]:
+    if args.screening:
+        return parse_forseti_payload(client.screen_universe())
+    tickers = _expand_tickers(args.ticker or [])
+    signals: list[TradeSignal] = []
+    for ticker in tickers:
+        response_payload = client.analyze_ticker(ticker, pipeline=args.pipeline)
+        signals.extend(parse_forseti_payload(response_payload))
+    return signals
+
+
 def _run_screen_and_analyze(args: argparse.Namespace, *, alpaca_url: str) -> int:
-    forseti_url = args.forseti_url or os.getenv("FORSETI_API_BASE_URL") or DEFAULT_FORSETI_BASE_URL
-    bearer_token = os.getenv("FORSETI_API_BEARER_TOKEN") or os.getenv("FORSETI_API_ID_TOKEN")
+    forseti_url, bearer_token = _forseti_connection(args)
+    pending_snapshot_dir = _resolve_pending_snapshot_dir(args.pending_snapshot_dir)
     broker = _build_optional_broker(
         alpaca_url=alpaca_url,
         execute=bool(args.execute),
@@ -214,17 +321,107 @@ def _run_screen_and_analyze(args: argparse.Namespace, *, alpaca_url: str) -> int
                 allow_duplicate=bool(args.allow_duplicate),
                 require_clean_critic=not bool(args.allow_critic_penalty),
                 trading_days_only=bool(args.trading_days_only),
+                pending_snapshot_dir=pending_snapshot_dir,
             )
     finally:
         if broker is not None:
             broker.close()
 
     if args.output_json:
-        rendered = redact_public_text(json.dumps(report.to_dict(), indent=2)) + "\n"
+        rendered = json.dumps(sanitize_snapshot_payload(report.to_dict()), indent=2) + "\n"
     else:
         rendered = render_auto_markdown(report)
     _emit_output(rendered, output_path=args.output)
     return 1 if report.has_failures else 0
+
+
+def _run_replay_pending_snapshot(args: argparse.Namespace) -> int:
+    target_files = _resolve_pending_snapshot_files(
+        args.replay_pending_snapshot or "",
+        args.pending_snapshot_dir,
+    )
+    if not target_files:
+        empty_summary: dict[str, Any] = {"total": 0, "replayed": [], "failed": []}
+        rendered = (
+            json.dumps(empty_summary, indent=2) + "\n"
+            if args.output_json
+            else "No pending backtest snapshots found to replay.\n"
+        )
+        _emit_output(rendered, output_path=args.output)
+        return 0
+
+    forseti_url, bearer_token = _forseti_connection(args)
+    replayed: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as forseti:
+        for file_path in target_files:
+            _replay_single_snapshot(file_path, forseti=forseti, replayed=replayed, failed=failed)
+
+    summary = {"total": len(target_files), "replayed": replayed, "failed": failed}
+    rendered = (
+        json.dumps(sanitize_snapshot_payload(summary), indent=2) + "\n"
+        if args.output_json
+        else _render_replay_text(summary)
+    )
+    _emit_output(rendered, output_path=args.output)
+    return 1 if failed else 0
+
+
+def _resolve_pending_snapshot_files(raw_target: str, raw_dir: str | None) -> list[Path]:
+    cleaned = raw_target.strip()
+    if cleaned:
+        target = Path(cleaned)
+        if not target.exists():
+            raise FileNotFoundError(f"Pending snapshot path does not exist: {target}")
+        if target.is_dir():
+            return sorted(path for path in target.glob("*.json") if path.is_file())
+        return [target]
+
+    directory = _resolve_pending_snapshot_dir(raw_dir) or default_pending_snapshot_dir()
+    if not directory.exists():
+        return []
+    return sorted(path for path in directory.glob("*.json") if path.is_file())
+
+
+def _replay_single_snapshot(
+    file_path: Path,
+    *,
+    forseti: ForsetiApiClient,
+    replayed: list[dict[str, Any]],
+    failed: list[dict[str, Any]],
+) -> None:
+    try:
+        raw_payload = json.loads(file_path.read_text(encoding="utf-8"))
+        if not isinstance(raw_payload, dict):
+            raise ValueError(f"Pending snapshot '{file_path}' must contain a JSON object.")
+        sanitized = dict(sanitize_snapshot_payload(raw_payload))
+        response = forseti.persist_trade_snapshot(sanitized)
+    except (ForsetiApiError, httpx.HTTPError, ValueError, OSError) as exc:
+        failed.append({"path": str(file_path), "error": redact_public_text(str(exc))})
+        return
+
+    file_path.unlink()
+    replayed.append(
+        {
+            "path": str(file_path),
+            "client_order_id": response.get("client_order_id") or sanitized.get("client_order_id"),
+            "ticker": response.get("ticker") or sanitized.get("ticker"),
+            "snapshot_id": response.get("id"),
+        }
+    )
+
+
+def _render_replay_text(summary: dict[str, Any]) -> str:
+    lines = [
+        f"Replayed {len(summary['replayed'])}/{summary['total']} pending backtest snapshot(s)."
+    ]
+    for item in summary["replayed"]:
+        lines.append(
+            f"  [REPLAYED] {item['ticker']} client_order_id={item['client_order_id']} (removed {item['path']})"
+        )
+    for item in summary["failed"]:
+        lines.append(f"  [FAILED] {item['path']}: {item['error']}")
+    return redact_public_text("\n".join(lines) + "\n")
 
 
 def _emit_output(rendered: str, *, output_path: str | None) -> None:
@@ -251,25 +448,6 @@ def _run_status(*, alpaca_url: str, output_json: bool) -> int:
     else:
         print(render_account_status(account, positions, orders), end="")
     return 0
-
-
-def _load_signals(args: argparse.Namespace) -> list[TradeSignal]:
-    if args.input_file:
-        payload = _read_json_input(args.input_file)
-        return parse_forseti_payload(payload)
-
-    forseti_url = args.forseti_url or os.getenv("FORSETI_API_BASE_URL") or DEFAULT_FORSETI_BASE_URL
-    bearer_token = os.getenv("FORSETI_API_BEARER_TOKEN") or os.getenv("FORSETI_API_ID_TOKEN")
-
-    with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as client:
-        if args.screening:
-            return parse_forseti_payload(client.screen_universe())
-        tickers = _expand_tickers(args.ticker or [])
-        signals: list[TradeSignal] = []
-        for ticker in tickers:
-            response_payload = client.analyze_ticker(ticker, pipeline=args.pipeline)
-            signals.extend(parse_forseti_payload(response_payload))
-        return signals
 
 
 def _expand_tickers(raw_entries: Sequence[str]) -> list[str]:

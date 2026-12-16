@@ -36,7 +36,16 @@ EXPECTED_OPERATIONS = {
     ("get", "/screening", "run_screening"),
     ("get", "/universe", "list_universe"),
 }
-EXCLUDED_PATHS = {"/", "/health", "/healthz", "/live", "/livez", "/diagnostics/universe"}
+EXCLUDED_PATHS = {
+    "/",
+    "/health",
+    "/healthz",
+    "/live",
+    "/livez",
+    "/diagnostics/universe",
+    "/backtests/run",
+    "/backtests/trade-snapshots",
+}
 
 
 @pytest.fixture

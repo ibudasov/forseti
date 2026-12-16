@@ -40,11 +40,11 @@ def _flatten_columns(frame: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-def fetch_vix_history() -> pd.DataFrame:
-    settings = get_settings()
+def fetch_vix_history(*, period: str | None = None) -> pd.DataFrame:
+    resolved_period = period or get_settings().INGEST_PRICE_PERIOD
     return yf.download(
         _VIX_TICKER,
-        period=settings.INGEST_PRICE_PERIOD,
+        period=resolved_period,
         interval="1d",
         auto_adjust=False,
         progress=False,
@@ -71,8 +71,8 @@ def to_macro_rows(frame: pd.DataFrame) -> list[MacroDaily]:
     return rows
 
 
-def ingest_vix(engine=None) -> int:
-    frame = fetch_vix_history()
+def ingest_vix(engine=None, *, period: str | None = None) -> int:
+    frame = fetch_vix_history() if period is None else fetch_vix_history(period=period)
     if frame.empty:
         raise ValueError("empty VIX frame")
     rows = to_macro_rows(frame)

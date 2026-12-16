@@ -14,7 +14,7 @@ from app.ingestion.earnings import ingest_earnings
 from app.ingestion.features import compute_technical_features
 from app.ingestion.fundamentals import backfill_fundamental_observations, ingest_fundamentals
 from app.ingestion.prices import ingest_prices
-from app.ingestion.universe import seed_universe
+from app.ingestion.universe import SURVIVORSHIP_CAVEAT, seed_universe
 from app.ingestion.vix import ingest_vix
 from app.settings import get_settings
 
@@ -35,15 +35,24 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="When backfilling fundamentals, refetch SEC payloads after replaying stored raw payloads",
     )
+    parser.add_argument(
+        "--price-period",
+        default=None,
+        help="Override INGEST_PRICE_PERIOD for prices and ^VIX (e.g. 2y, 5y, 10y, max)",
+    )
     return parser
 
 
-def _run_prices(ticker: str | None) -> tuple[int, list[str]]:
-    return ingest_prices(ticker=ticker)
+def _run_prices(ticker: str | None, *, price_period: str | None = None) -> tuple[int, list[str]]:
+    if price_period is None:
+        return ingest_prices(ticker=ticker)
+    return ingest_prices(ticker=ticker, period=price_period)
 
 
-def _run_vix(_: str | None) -> tuple[int, list[str]]:
-    return ingest_vix(), []
+def _run_vix(_: str | None, *, price_period: str | None = None) -> tuple[int, list[str]]:
+    if price_period is None:
+        return ingest_vix(), []
+    return ingest_vix(period=price_period), []
 
 
 def _run_fundamentals(ticker: str | None) -> tuple[int, list[str]]:
@@ -76,7 +85,10 @@ def _source_handlers() -> dict[str, Callable[[str | None], tuple[int, list[str]]
 
 def _write_coverage_report() -> None:
     report = build_coverage_report()
-    payload = {"sources": [source.as_dict() for source in report]}
+    payload = {
+        "survivorship_caveat": SURVIVORSHIP_CAVEAT,
+        "sources": [source.as_dict() for source in report],
+    }
     report_path = Path(get_settings().INGEST_REPORT_PATH)
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -91,6 +103,7 @@ class StructuredIngestionResult:
     failed_sources: list[str]
     duration_seconds: float
     coverage_report_written: bool
+    survivorship_caveat: str = SURVIVORSHIP_CAVEAT
 
 
 def _attempted_count_for_source(
@@ -107,20 +120,42 @@ def _attempted_count_for_source(
     return len(active_tickers)
 
 
+def _apply_handler_overrides(
+    handlers: dict[str, Callable[[str | None], tuple[int, list[str]]]],
+    *,
+    source: str,
+    refetch_fundamentals: bool,
+    price_period: str | None,
+) -> None:
+    if source == "fundamentals-backfill" and refetch_fundamentals:
+        handlers["fundamentals-backfill"] = lambda t: _run_fundamentals_backfill(
+            t,
+            refetch=True,
+        )
+    if price_period is None:
+        return
+    if handlers.get("prices") is _run_prices:
+        handlers["prices"] = lambda t: _run_prices(t, price_period=price_period)
+    if handlers.get("vix") is _run_vix:
+        handlers["vix"] = lambda t: _run_vix(t, price_period=price_period)
+
+
 def run_structured_ingestion(
     *,
     source: str = "all",
     ticker: str | None = None,
     refetch_fundamentals: bool = False,
     active_tickers: Sequence[str] | None = None,
+    price_period: str | None = None,
 ) -> StructuredIngestionResult:
     """Execute structured ingestion and return per-source counts, attempts, and failures."""
     handlers = _source_handlers()
-    if source == "fundamentals-backfill" and refetch_fundamentals:
-        handlers["fundamentals-backfill"] = lambda t: _run_fundamentals_backfill(
-            t,
-            refetch=True,
-        )
+    _apply_handler_overrides(
+        handlers,
+        source=source,
+        refetch_fundamentals=refetch_fundamentals,
+        price_period=price_period,
+    )
 
     start_time = time.monotonic()
     selected_sources = [
@@ -193,6 +228,7 @@ def main() -> int:
         source=args.source,
         ticker=args.ticker,
         refetch_fundamentals=getattr(args, "refetch_fundamentals", False),
+        price_period=getattr(args, "price_period", None),
     )
 
     any_failed_tickers = any(tickers for tickers in result.failed_tickers_by_source.values())

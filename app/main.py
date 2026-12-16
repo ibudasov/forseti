@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 
 from agents.orchestration.workflow import GoogleWorkflowError
+from app.api.backtests import router as backtests_router
 from app.db.repository import list_active_securities
 from app.db.session import dispose_engines, get_engine
 from app.schemas.analyze import AnalysisTrace, AnalyzeRequest, AnalyzeResponse, EvidenceBlock
@@ -56,6 +57,7 @@ app = FastAPI(title="Forseti API", lifespan=lifespan)
 # Register SessionContextMiddleware BEFORE configure_tracing(app) so OpenTelemetryMiddleware wraps outside it.
 app.add_middleware(SessionContextMiddleware)
 configure_tracing(app)
+app.include_router(backtests_router)
 
 
 def _parse_database_url(url: str) -> Optional[dict]:

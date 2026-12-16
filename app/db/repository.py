@@ -25,6 +25,11 @@ from app.db.models import (
     TechnicalFeature,
 )
 from app.db.session import get_engine, get_session
+from app.services.fundamental_pit import (
+    PROJECTED_FUNDAMENTAL_METRICS,
+    filter_observations_as_of,
+    resolve_point_in_time_fundamental,
+)
 
 
 def _normalize_ticker(ticker: str) -> str:
@@ -266,6 +271,68 @@ def get_latest_technical_feature(
         return session.exec(stmt).first()
 
 
+_FUNDAMENTAL_FIELD_TO_METRIC: tuple[tuple[str, str], ...] = (
+    ("revenue_growth", "revenue_growth_yoy"),
+    ("fcf", "free_cash_flow"),
+    ("debt_to_equity", "debt_to_equity"),
+    ("eps_trend", "diluted_eps_growth_delta"),
+    ("margins", "net_margin"),
+)
+
+
+def _observed_projected_metric_names(ticker: str, engine=None) -> set[str]:
+    engine = engine or get_engine()
+    normalized_ticker = _normalize_ticker(ticker)
+    stmt = (
+        select(FundamentalObservation.metric_name)
+        .join(Security)
+        .where(Security.ticker == normalized_ticker)
+        .where(FundamentalObservation.metric_name.in_(sorted(PROJECTED_FUNDAMENTAL_METRICS)))
+        .distinct()
+    )
+    with get_session(engine) as session:
+        return set(session.exec(stmt).all())
+
+
+def _backfill_unobserved_metrics(
+    ticker: str,
+    resolved: Fundamental,
+    observed_metric_names: set[str],
+    engine=None,
+) -> Fundamental:
+    backfill_fields = [
+        field_name
+        for field_name, metric_name in _FUNDAMENTAL_FIELD_TO_METRIC
+        if getattr(resolved, field_name) is None and metric_name not in observed_metric_names
+    ]
+    if not backfill_fields:
+        return resolved
+
+    engine = engine or get_engine()
+    stmt = (
+        select(Fundamental)
+        .join(Security)
+        .where(Security.ticker == _normalize_ticker(ticker))
+        .where(Fundamental.as_of_date == resolved.as_of_date)
+        .order_by(Fundamental.id.desc())
+        .limit(1)
+    )
+    with get_session(engine) as session:
+        seeded = session.exec(stmt).first()
+
+    if seeded is None:
+        return resolved
+
+    updates = {
+        field_name: getattr(seeded, field_name)
+        for field_name in backfill_fields
+        if getattr(seeded, field_name) is not None
+    }
+    if not updates:
+        return resolved
+    return resolved.model_copy(update=updates)
+
+
 def get_latest_fundamental(
     ticker: str,
     engine=None,
@@ -273,6 +340,18 @@ def get_latest_fundamental(
 ) -> Optional[Fundamental]:
     engine = engine or get_engine()
     ticker = _normalize_ticker(ticker)
+    observed_metric_names = _observed_projected_metric_names(ticker, engine=engine)
+    if observed_metric_names:
+        resolved = resolve_point_in_time_fundamental(ticker, as_of_date=as_of_date, engine=engine)
+        if resolved is None:
+            return None
+        return _backfill_unobserved_metrics(
+            ticker,
+            resolved,
+            observed_metric_names,
+            engine=engine,
+        )
+
     stmt = (
         select(Fundamental)
         .join(Security)
@@ -301,6 +380,7 @@ def list_fundamental_observations(
     metric_name: str | None = None,
     fiscal_period: str | None = None,
     authoritative_only: bool = False,
+    as_of_date: date | None = None,
     engine=None,
 ) -> List[FundamentalObservation]:
     engine = engine or get_engine()
@@ -314,6 +394,8 @@ def list_fundamental_observations(
         stmt = stmt.where(FundamentalObservation.metric_name == metric_name)
     if fiscal_period is not None:
         stmt = stmt.where(FundamentalObservation.fiscal_period == fiscal_period)
+    if as_of_date is not None:
+        stmt = stmt.where(FundamentalObservation.period_end <= as_of_date)
     stmt = stmt.order_by(
         FundamentalObservation.metric_name.asc(),
         FundamentalObservation.fiscal_period.asc(),
@@ -326,6 +408,9 @@ def list_fundamental_observations(
     with get_session(engine) as session:
         observations = list(session.exec(stmt).all())
 
+    if as_of_date is not None:
+        observations = filter_observations_as_of(observations, as_of_date)
+
     if not authoritative_only:
         return observations
     return _authoritative_observations(observations)
@@ -336,12 +421,14 @@ def get_latest_authoritative_observation(
     metric_name: str,
     fiscal_period: str,
     engine=None,
+    as_of_date: date | None = None,
 ) -> Optional[FundamentalObservation]:
     observations = list_fundamental_observations(
         ticker,
         metric_name=metric_name,
         fiscal_period=fiscal_period,
         authoritative_only=True,
+        as_of_date=as_of_date,
         engine=engine,
     )
     return observations[-1] if observations else None

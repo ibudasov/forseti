@@ -122,3 +122,15 @@ def test_alpha_vantage_api_key_reads_from_dotenv_when_env_unset(monkeypatch, tmp
     settings = Settings(_env_file=dotenv)
 
     assert settings.ALPHA_VANTAGE_API_KEY == "from-dotenv-key"
+
+
+def test_backtest_require_auth_defaults_to_false(monkeypatch):
+    monkeypatch.delenv("BACKTEST_REQUIRE_AUTH", raising=False)
+    settings = Settings(_env_file=None)
+    assert settings.BACKTEST_REQUIRE_AUTH is False
+
+
+def test_backtest_require_auth_parses_env_override(monkeypatch):
+    monkeypatch.setenv("BACKTEST_REQUIRE_AUTH", "true")
+    settings = Settings(_env_file=None)
+    assert settings.BACKTEST_REQUIRE_AUTH is True

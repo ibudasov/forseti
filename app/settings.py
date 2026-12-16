@@ -73,6 +73,7 @@ class Settings(BaseSettings):
         validation_alias="EARNINGS_FALLBACK_ENABLED",
     )
     INGEST_PRICE_PERIOD: str = Field(default="2y", validation_alias="INGEST_PRICE_PERIOD")
+    BACKTEST_REQUIRE_AUTH: bool = Field(default=False, validation_alias="BACKTEST_REQUIRE_AUTH")
     ACCOUNT_CAPITAL_EUR: float = Field(default=10000.0, validation_alias="ACCOUNT_CAPITAL_EUR")
     RISK_PER_TRADE_PCT: float = Field(default=0.01, validation_alias="RISK_PER_TRADE_PCT")
 

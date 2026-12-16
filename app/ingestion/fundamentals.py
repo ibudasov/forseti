@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Literal, Optional
 
@@ -16,6 +16,7 @@ from app.db.repository import (
     upsert_fundamental,
     upsert_fundamental_observations,
 )
+from app.services.fundamental_pit import filter_observations_as_of
 from app.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -184,9 +185,13 @@ class EdgarClient:
         )
 
 
-def to_fundamental(security_id: int, payload: dict[str, Any]) -> Optional[Fundamental]:
+def to_fundamental(
+    security_id: int,
+    payload: dict[str, Any],
+    as_of_date: date | None = None,
+) -> Optional[Fundamental]:
     observations = normalize_fundamental_observations(security_id, payload)
-    return project_latest_fundamental(security_id, payload, observations)
+    return project_latest_fundamental(security_id, payload, observations, as_of_date=as_of_date)
 
 
 def normalize_fundamental_observations(
@@ -223,17 +228,23 @@ def project_latest_fundamental(
     security_id: int,
     payload: dict[str, Any],
     observations: list[FundamentalObservation],
+    as_of_date: date | None = None,
 ) -> Optional[Fundamental]:
-    target_period = _latest_annual_period_end(observations)
+    eligible_observations = (
+        filter_observations_as_of(observations, as_of_date)
+        if as_of_date is not None
+        else observations
+    )
+    target_period = _latest_annual_period_end(eligible_observations)
     fiscal_periods = {"FY"}
     if target_period is None:
-        target_period = _latest_quarterly_period_end(observations)
+        target_period = _latest_quarterly_period_end(eligible_observations)
         fiscal_periods = {"Q1", "Q2", "Q3", "Q4"}
     if target_period is None:
         return None
 
     observations_by_metric = _observations_for_period(
-        observations,
+        eligible_observations,
         period_end=target_period,
         fiscal_periods=fiscal_periods,
     )
@@ -281,7 +292,12 @@ def ingest_fundamentals(engine=None, ticker: Optional[str] = None) -> tuple[int,
                     continue
 
                 upsert_fundamental_observations(observations, engine=engine)
-                projection = project_latest_fundamental(security.id, payload, observations)
+                projection = project_latest_fundamental(
+                    security.id,
+                    payload,
+                    observations,
+                    as_of_date=datetime.now(timezone.utc).date(),
+                )
                 if projection is not None:
                     upsert_fundamental(projection, engine=engine)
 
@@ -328,6 +344,7 @@ def backfill_fundamental_observations(
                 fundamental.security_id,
                 fundamental.raw_payload,
                 observations,
+                as_of_date=datetime.now(timezone.utc).date(),
             )
             if projection is not None:
                 upsert_fundamental(projection, engine=engine)
