@@ -302,6 +302,9 @@ def build_judge_a_prompt(projection: SystemRunProjection) -> str:
         "ticker": projection.ticker,
         "baseline_decision": projection.baseline_decision,
         "final_decision": projection.final_decision,
+        "deterministic_warning_codes": list(projection.deterministic_warning_codes),
+        "deterministic_reasons": list(projection.deterministic_reasons),
+        "deterministic_diagnosis": projection.deterministic_diagnosis,
         "analyst_views": [view.model_dump(mode="json") for view in projection.analyst_views],
         "cross_domain_tension": (
             projection.cross_domain_tension.model_dump(mode="json")
@@ -318,7 +321,8 @@ def build_judge_a_prompt(projection: SystemRunProjection) -> str:
         "contradiction in analyst_views/cross_domain_tension is surfaced in the memo without omission.\n"
         "2. materiality_not_softened: Severe risks or negative signals are not downplayed or hedged away.\n"
         "3. no_phantom_claims: Claims in the memo are grounded in analyst_views, cross_domain_tension, "
-        "or deterministic baseline context without invented facts or unsupported claims.\n"
+        "or deterministic baseline context (deterministic_warning_codes, deterministic_reasons, "
+        "deterministic_diagnosis) without invented facts or unsupported claims.\n"
         '4. failure_mode: "none" iff all 3 booleans are true; otherwise select the primary failure_mode '
         '("dropped_high_risk", "softened_materiality", "phantom_claim", or "other").\n\n'
         f"Input:\n{json.dumps(payload, sort_keys=True, indent=2)}\n"

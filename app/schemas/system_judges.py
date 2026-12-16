@@ -94,6 +94,9 @@ class SystemRunProjection(BaseModel):
     as_of_date: str | None = None
     baseline_decision: str | None = None
     final_decision: str | None = None
+    deterministic_warning_codes: list[str] = Field(default_factory=list)
+    deterministic_reasons: list[str] = Field(default_factory=list)
+    deterministic_diagnosis: dict[str, object] | None = None
     analyst_views: list[SpecialistViewProjection] = Field(default_factory=list)
     cross_domain_tension: TensionProjection | None = None
     pre_critic_memo: MemoProjection | None = None

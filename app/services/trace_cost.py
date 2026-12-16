@@ -14,12 +14,15 @@ from app.settings import Settings, get_settings
 
 UNATTRIBUTED_STEP = "unattributed_model_calls"
 EMBEDDING_STEP = "query_embeddings"
+SYNTHESIZER_STEP = "decision_synthesizer"
 
 
 def model_for_agent(agent_name: str, settings: Settings) -> str:
     """Return the Gemini model an agent runs on."""
     if agent_name == "critic_guardrail":
         return settings.CRITIC_MODEL
+    if agent_name == SYNTHESIZER_STEP:
+        return settings.SYNTHESIZER_MODEL
     return settings.GEMINI_MODEL
 
 
@@ -29,6 +32,7 @@ def price_trace(
     *,
     embedding_model: str | None = None,
     embedding_characters: int = 0,
+    synthesizer_token_usage: Mapping[str, int] | None = None,
     settings: Settings | None = None,
 ) -> tuple[CostEstimate, dict[str, Any]]:
     """Return the run's cost estimate and the JSON-ready per-step breakdown."""
@@ -41,7 +45,16 @@ def price_trace(
         )
         for step in steps
     ]
-    unattributed = _unattributed_usage(steps, total_token_usage)
+    has_synthesizer_usage = bool(synthesizer_token_usage and any(synthesizer_token_usage.values()))
+    if has_synthesizer_usage and synthesizer_token_usage is not None:
+        lines.append(
+            UsageLine(SYNTHESIZER_STEP, configured_settings.SYNTHESIZER_MODEL, synthesizer_token_usage)
+        )
+    unattributed = _unattributed_usage(
+        steps,
+        total_token_usage,
+        extra_attributed=synthesizer_token_usage if has_synthesizer_usage else None,
+    )
     if unattributed:
         lines.append(
             UsageLine(UNATTRIBUTED_STEP, configured_settings.GEMINI_MODEL, unattributed)
@@ -59,14 +72,23 @@ def price_trace(
     return report.estimate, breakdown
 
 
+def _add_usage(attributed: dict[str, int], usage: Mapping[str, int]) -> None:
+    for field_name, value in usage.items():
+        attributed[field_name] = attributed.get(field_name, 0) + value
+
+
 def _unattributed_usage(
-    steps: Sequence[TraceStep], total_token_usage: Mapping[str, int]
+    steps: Sequence[TraceStep],
+    total_token_usage: Mapping[str, int],
+    *,
+    extra_attributed: Mapping[str, int] | None = None,
 ) -> dict[str, int]:
     """Usage in the run total that no trace step reports (typed services, revision loop)."""
     attributed: dict[str, int] = {}
     for step in steps:
-        for field_name, value in step.token_usage.items():
-            attributed[field_name] = attributed.get(field_name, 0) + value
+        _add_usage(attributed, step.token_usage)
+    if extra_attributed:
+        _add_usage(attributed, extra_attributed)
     remainder = {
         field_name: total - attributed.get(field_name, 0)
         for field_name, total in total_token_usage.items()

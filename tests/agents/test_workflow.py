@@ -829,9 +829,12 @@ def test_trace_carries_cost_estimate_for_run_token_usage(monkeypatch):
 
     trace = response.trace
     assert trace.cost_status == "priced"
-    assert trace.estimated_cost_usd == pytest.approx((1000 * 0.10 + 500 * 0.40) / 1_000_000)
+    assert trace.estimated_cost_usd == pytest.approx((1000 * 1.65 + 500 * 8.25) / 1_000_000)
     assert trace.pricing_version
     assert trace.cost_breakdown["lines"]
+    synth_lines = [line for line in trace.cost_breakdown["lines"] if line["step"] == "decision_synthesizer"]
+    assert len(synth_lines) == 1
+    assert synth_lines[0]["model"] == "gemini-4-hydrogen"
 
 
 def test_persisted_run_stores_cost_columns(monkeypatch, db_engine):
@@ -845,9 +848,162 @@ def test_persisted_run_stores_cost_columns(monkeypatch, db_engine):
 
     trace = load_trace(run_id, engine=db_engine)
 
-    assert trace.estimated_cost_usd == pytest.approx(0.10)
+    assert trace.estimated_cost_usd == pytest.approx(1.65)
     assert trace.cost_status == "priced"
     assert trace.pricing_version
+    synth_lines = [line for line in trace.cost_breakdown["lines"] if line["step"] == "decision_synthesizer"]
+    assert len(synth_lines) == 1
+    assert synth_lines[0]["model"] == "gemini-4-hydrogen"
+
+
+def test_rejected_critic_revision_prices_all_synthesizer_tokens_via_synthesizer_model(monkeypatch):
+    from app.schemas.synthesis import DecisionMemoResponse, DecisionMemoResult, DecisionMemoValidation
+
+    _enable_critic(
+        monkeypatch,
+        mode="enforced",
+        critique_result=_critique_result(
+            verdict="revise",
+            revision_instructions="Revise draft.",
+            objections=[_model_objection()],
+            token_usage={"prompt_token_count": 500, "candidates_token_count": 100},
+        ),
+    )
+    workflow = _blackboard_workflow(
+        monkeypatch,
+        baseline=_watchlist_response(),
+        critic_mode="enforced",
+        synth_outputs=[
+            {
+                "proposed_decision": "watchlist",
+                "confidence": 0.5,
+                "thesis": "Initial watchlist draft.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            },
+        ],
+        synth_token_usage={"prompt_token_count": 1000, "candidates_token_count": 200},
+    )
+    rejected_revision_tokens = {"prompt_token_count": 800, "candidates_token_count": 300}
+
+    def _upgrade_revision(self, **kwargs):
+        typed_request = kwargs["typed_request"]
+        upgrade_resp = DecisionMemoResponse(
+            run_id=typed_request.run_id,
+            context_hash=typed_request.context_hash,
+            proposed_decision="trade",
+            confidence=0.9,
+            thesis="Illegal upgrade.",
+        )
+        typed_res = DecisionMemoResult(
+            response=upgrade_resp,
+            rendered_memo="Decision: trade",
+            validation=DecisionMemoValidation(accepted=True),
+            used_fallback=False,
+            token_usage=dict(rejected_revision_tokens),
+            model_name="gemini-4-hydrogen",
+            prompt_version="decision-synthesizer.v1",
+        )
+        return workflow_module._DecisionRevisionResult(
+            raw_output="Decision: trade",
+            token_usage=dict(rejected_revision_tokens),
+            latency_ms=4.0,
+            typed_request=typed_request,
+            typed_result=typed_res,
+        )
+
+    monkeypatch.setattr(workflow_module.AgenticAnalysisWorkflow, "_request_synthesis_revision", _upgrade_revision)
+
+    response = workflow.analyze("NVDA")
+
+    assert "critic_revision_failed" in response.warnings
+    assert response.critic_effect is not None
+    assert "critic_revision_rejected_deterministic" in response.critic_effect.reason_codes
+    assert response.trace is not None
+    critic_step = [step for step in response.trace.steps if step.agent_name == "critic_guardrail"][0]
+    assert critic_step.status == "degraded"
+    lines_by_step = {line["step"]: line for line in response.trace.cost_breakdown["lines"]}
+    assert "unattributed_model_calls" not in lines_by_step
+    assert lines_by_step["decision_synthesizer"]["model"] == "gemini-4-hydrogen"
+    assert lines_by_step["decision_synthesizer"]["token_usage"] == {
+        "prompt_token_count": 1800,
+        "candidates_token_count": 500,
+    }
+
+
+def test_preserved_initial_revision_does_not_double_count_initial_synthesizer_tokens(monkeypatch):
+    from app.schemas.synthesis import DecisionMemoResponse, DecisionMemoResult, DecisionMemoValidation
+
+    _enable_critic(
+        monkeypatch,
+        mode="enforced",
+        critique_result=_critique_result(
+            verdict="revise",
+            revision_instructions="Revise draft.",
+            objections=[_model_objection()],
+            token_usage={"prompt_token_count": 400, "candidates_token_count": 100},
+        ),
+    )
+    baseline = _watchlist_response()
+    workflow = _blackboard_workflow(
+        monkeypatch,
+        baseline=baseline,
+        critic_mode="enforced",
+        synth_outputs=[
+            {
+                "proposed_decision": "watchlist",
+                "confidence": 0.5,
+                "thesis": "Initial draft.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            },
+        ],
+        synth_token_usage={"prompt_token_count": 1000, "candidates_token_count": 200},
+    )
+    fallback_revision_tokens = {"prompt_token_count": 700, "candidates_token_count": 150}
+
+    def _fallback_revision(self, **kwargs):
+        typed_request = kwargs["typed_request"]
+        fallback_resp = DecisionMemoResponse(
+            run_id=typed_request.run_id,
+            context_hash=typed_request.context_hash,
+            proposed_decision="watchlist",
+            confidence=0.45,
+            thesis="Deterministic fallback.",
+        )
+        typed_res = DecisionMemoResult(
+            response=fallback_resp,
+            rendered_memo="Decision: watchlist",
+            validation=DecisionMemoValidation(accepted=True),
+            used_fallback=True,
+            token_usage=dict(fallback_revision_tokens),
+            model_name="gemini-4-hydrogen",
+            prompt_version="decision-synthesizer.v1",
+        )
+        return workflow_module._DecisionRevisionResult(
+            raw_output="Decision: watchlist",
+            token_usage=dict(fallback_revision_tokens),
+            latency_ms=5.0,
+            typed_request=typed_request,
+            typed_result=typed_res,
+        )
+
+    monkeypatch.setattr(workflow_module.AgenticAnalysisWorkflow, "_request_synthesis_revision", _fallback_revision)
+
+    response = workflow.analyze("NVDA")
+
+    assert response.memo is not None
+    assert response.memo.thesis == "Initial draft."
+    assert response.trace is not None
+    lines_by_step = {line["step"]: line for line in response.trace.cost_breakdown["lines"]}
+    assert "unattributed_model_calls" not in lines_by_step
+    assert lines_by_step["decision_synthesizer"]["model"] == "gemini-4-hydrogen"
+    assert lines_by_step["decision_synthesizer"]["token_usage"] == {
+        "prompt_token_count": 1700,
+        "candidates_token_count": 350,
+    }
 
 
 def test_completed_non_deterministic_steps_do_not_exceed_event_count(monkeypatch):

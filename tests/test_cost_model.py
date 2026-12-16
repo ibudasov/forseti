@@ -185,22 +185,31 @@ def test_model_token_pricing_wrapper_reads_catalog_rates():
 
 def test_default_critic_and_judge_models_are_priced_and_attributed_per_step():
     from app.schemas.analyze import TraceStep
-    from app.services.trace_cost import model_for_agent, price_trace
+    from app.services.trace_cost import SYNTHESIZER_STEP, model_for_agent, price_trace
 
     default_settings = settings()
     assert default_settings.GEMINI_MODEL == "gemini-2.5-flash-lite"
+    assert default_settings.SYNTHESIZER_MODEL == "gemini-4-hydrogen"
+    assert default_settings.SYNTHESIZER_THINKING_LEVEL == "LOW"
     assert default_settings.CRITIC_MODEL == "gemini-4-hydrogen"
     assert default_settings.CRITIC_THINKING_LEVEL == "LOW"
     assert default_settings.JUDGE_MODEL == "gemini-4-neon"
     assert default_settings.JUDGE_THINKING_LEVEL == "LOW"
-    overridden = settings(CRITIC_THINKING_LEVEL="high", JUDGE_THINKING_LEVEL="medium")
+    overridden = settings(
+        SYNTHESIZER_THINKING_LEVEL="high",
+        CRITIC_THINKING_LEVEL="high",
+        JUDGE_THINKING_LEVEL="medium",
+    )
+    assert overridden.SYNTHESIZER_THINKING_LEVEL == "HIGH"
     assert overridden.CRITIC_THINKING_LEVEL == "HIGH"
     assert overridden.JUDGE_THINKING_LEVEL == "MEDIUM"
     assert check_pricing_coverage(default_settings) == []
+    assert check_pricing_coverage(settings(SYNTHESIZER_MODEL="unknown-synth")) == ["unknown-synth"]
     assert check_pricing_coverage(settings(CRITIC_MODEL="unknown-critic")) == ["unknown-critic"]
     assert check_pricing_coverage(settings(JUDGE_MODEL="unknown-judge")) == ["unknown-judge"]
 
     assert model_for_agent("fundamental_analyst", default_settings) == "gemini-2.5-flash-lite"
+    assert model_for_agent("decision_synthesizer", default_settings) == "gemini-4-hydrogen"
     assert model_for_agent("critic_guardrail", default_settings) == "gemini-4-hydrogen"
 
     steps = [
@@ -212,6 +221,12 @@ def test_default_critic_and_judge_models_are_priced_and_attributed_per_step():
         ),
         TraceStep(
             sequence=2,
+            agent_name="decision_synthesizer",
+            status="completed",
+            token_usage={},
+        ),
+        TraceStep(
+            sequence=3,
             agent_name="critic_guardrail",
             status="completed",
             token_usage={"prompt_token_count": 1_000_000, "thoughts_token_count": 100_000},
@@ -219,15 +234,23 @@ def test_default_critic_and_judge_models_are_priced_and_attributed_per_step():
     ]
     estimate, breakdown = price_trace(
         steps,
-        {"prompt_token_count": 2_000_000, "thoughts_token_count": 100_000},
+        {
+            "prompt_token_count": 3_000_000,
+            "candidates_token_count": 100_000,
+            "thoughts_token_count": 100_000,
+        },
+        synthesizer_token_usage={"prompt_token_count": 1_000_000, "candidates_token_count": 100_000},
         settings=default_settings,
     )
     assert estimate.status == "priced"
-    assert estimate.usd == pytest.approx(0.10 + 1.65 + 0.1 * 8.25)
+    expected_synth_usd = 1.65 + 0.1 * 8.25
+    assert estimate.usd == pytest.approx(0.10 + (1.65 + 0.1 * 8.25) + expected_synth_usd)
     models_by_step = {line["step"]: line["model"] for line in breakdown["lines"]}
     assert models_by_step == {
         "1:fundamental_analyst": "gemini-2.5-flash-lite",
-        "2:critic_guardrail": "gemini-4-hydrogen",
+        "2:decision_synthesizer": "gemini-4-hydrogen",
+        "3:critic_guardrail": "gemini-4-hydrogen",
+        SYNTHESIZER_STEP: "gemini-4-hydrogen",
     }
 
     neon_estimate = price_usage(
@@ -239,12 +262,52 @@ def test_default_critic_and_judge_models_are_priced_and_attributed_per_step():
     assert neon_estimate.usd == pytest.approx(3.30 + 0.2 * 16.50)
 
 
+def test_trace_cost_prices_synthesizer_usage_and_subtracts_from_unattributed():
+    from app.schemas.analyze import TraceStep
+    from app.services.trace_cost import SYNTHESIZER_STEP, UNATTRIBUTED_STEP, price_trace
+
+    steps = [
+        TraceStep(
+            sequence=1,
+            agent_name="decision_synthesizer",
+            status="completed",
+            token_usage={},
+        )
+    ]
+    estimate, breakdown = price_trace(
+        steps,
+        {"prompt_token_count": 1_500_000, "candidates_token_count": 200_000},
+        synthesizer_token_usage={"prompt_token_count": 1_000_000, "candidates_token_count": 100_000},
+        settings=settings(),
+    )
+
+    lines_by_step = {line["step"]: line for line in breakdown["lines"]}
+    assert lines_by_step[SYNTHESIZER_STEP]["model"] == "gemini-4-hydrogen"
+    assert lines_by_step[SYNTHESIZER_STEP]["token_usage"] == {
+        "prompt_token_count": 1_000_000,
+        "candidates_token_count": 100_000,
+    }
+    assert lines_by_step[UNATTRIBUTED_STEP]["model"] == "gemini-2.5-flash-lite"
+    assert lines_by_step[UNATTRIBUTED_STEP]["token_usage"] == {
+        "prompt_token_count": 500_000,
+        "candidates_token_count": 100_000,
+    }
+    expected_usd = (1.65 + 0.1 * 8.25) + (0.5 * 0.10 + 0.1 * 0.40)
+    assert estimate.usd == pytest.approx(expected_usd)
+
+
 def test_judge_thinking_level_env_override(monkeypatch):
     monkeypatch.delenv("JUDGE_THINKING_LEVEL", raising=False)
+    monkeypatch.delenv("SYNTHESIZER_THINKING_LEVEL", raising=False)
     assert Settings(_env_file=None).JUDGE_THINKING_LEVEL == "LOW"
+    assert Settings(_env_file=None).SYNTHESIZER_THINKING_LEVEL == "LOW"
 
     monkeypatch.setenv("JUDGE_THINKING_LEVEL", "medium")
+    monkeypatch.setenv("SYNTHESIZER_THINKING_LEVEL", "medium")
     assert Settings(_env_file=None).JUDGE_THINKING_LEVEL == "MEDIUM"
+    assert Settings(_env_file=None).SYNTHESIZER_THINKING_LEVEL == "MEDIUM"
 
     monkeypatch.setenv("JUDGE_THINKING_LEVEL", " HIGH ")
+    monkeypatch.setenv("SYNTHESIZER_THINKING_LEVEL", " high ")
     assert Settings(_env_file=None).JUDGE_THINKING_LEVEL == "HIGH"
+    assert Settings(_env_file=None).SYNTHESIZER_THINKING_LEVEL == "HIGH"

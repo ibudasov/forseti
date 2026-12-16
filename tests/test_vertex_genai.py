@@ -219,3 +219,41 @@ def test_critic_and_system_judge_models_delegate_to_google_genai(monkeypatch):
         critic_model.generate("critique prompt")
     with pytest.raises(JudgeRetryableError, match="transient_error"):
         judge_model.generate("judge prompt")
+
+
+def test_decision_synthesizer_model_delegates_to_google_genai(monkeypatch):
+    import app.services.decision_synthesizer as synth_module
+    from app.services.decision_synthesizer import (
+        GeminiDecisionSynthesizerModel,
+        RetryableModelError as SynthRetryableError,
+    )
+
+    calls: list[dict[str, object]] = []
+
+    def _fake_generate(**kwargs: object) -> tuple[str, dict[str, int]]:
+        calls.append(dict(kwargs))
+        return '{"ok": true}', {"prompt_token_count": 9, "candidates_token_count": 4, "total_token_count": 13}
+
+    monkeypatch.setattr(synth_module, "generate_structured_json", _fake_generate)
+
+    synth_model = GeminiDecisionSynthesizerModel(
+        model_name="gemini-4-hydrogen",
+        vertex_project="forseti-test",
+        vertex_location="europe-west4",
+        temperature=0.2,
+        thinking_level="LOW",
+    )
+    synth_out = synth_model.generate("synth prompt")
+    assert synth_out.text == '{"ok": true}'
+    assert synth_out.token_usage == {"prompt_token_count": 9, "candidates_token_count": 4, "total_token_count": 13}
+    assert calls[-1]["model_name"] == "gemini-4-hydrogen"
+    assert calls[-1]["thinking_level"] == "LOW"
+    assert calls[-1]["response_schema"] == synth_module._response_schema()
+
+    def _boom(**kwargs: object) -> tuple[str, dict[str, int]]:
+        del kwargs
+        raise RuntimeError("transient_error")
+
+    monkeypatch.setattr(synth_module, "generate_structured_json", _boom)
+    with pytest.raises(SynthRetryableError, match="transient_error"):
+        synth_model.generate("synth prompt")
