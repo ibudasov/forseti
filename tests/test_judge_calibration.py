@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import threading
 from typing import Any
 
 import pytest
@@ -26,10 +27,15 @@ from app.schemas.system_judges import (
     SYSTEM_JUDGES_SCHEMA_VERSION,
     SystemRunProjection,
 )
-from app.services.component_judge import build_component_judge_input
-from app.services.fundamental_analyst import ModelOutput as ComponentModelOutput
+from app.services.component_judge import ComponentJudge, build_component_judge_input
+from app.services.fundamental_analyst import (
+    ModelOutput as ComponentModelOutput,
+    RetryableModelError as ComponentRetryableModelError,
+)
 from app.services.judge_calibration import (
     DEFAULT_CALIBRATION_CORPUS,
+    DEFAULT_CALIBRATION_LIVE_MAX_WORKERS,
+    _resolve_calibration_max_workers,
     bad_claim_recall,
     cohens_kappa,
     compute_confusion_matrix,
@@ -709,3 +715,249 @@ def test_render_calibration_markdown_preserves_metric_labels():
     failing_md = render_calibration_markdown(failing_report)
     assert "bad_claim_recall_below_threshold:" in failing_md
     assert "cohens_kappa_below_threshold:" in failing_md
+
+
+class _ConcurrencyTrackingCoordinator:
+    """Coordinates concurrent stub calls to deterministically prove multi-threaded overlap."""
+
+    def __init__(self, *, target_concurrency: int = 2) -> None:
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._active = 0
+        self._started = 0
+        self.max_active = 0
+        self._target_concurrency = target_concurrency
+
+    def enter(self, *, delay_first: bool = False) -> None:
+        with self._cond:
+            self._started += 1
+            call_index = self._started
+            self._active += 1
+            if self._active > self.max_active:
+                self.max_active = self._active
+            if self.max_active >= self._target_concurrency:
+                self._cond.notify_all()
+            elif delay_first and call_index == 1:
+                self._cond.wait_for(
+                    lambda: self.max_active >= self._target_concurrency,
+                    timeout=2.0,
+                )
+
+    def exit(self) -> None:
+        with self._cond:
+            self._active -= 1
+            self._cond.notify_all()
+
+
+class _ConcurrentComponentPort:
+    def __init__(
+        self,
+        coordinator: _ConcurrencyTrackingCoordinator,
+        *,
+        fail_finding_id: str | None = None,
+    ) -> None:
+        self._delegate = _RuleBasedComponentPort()
+        self.model_name = self._delegate.model_name
+        self._coordinator = coordinator
+        self._fail_finding_id = fail_finding_id
+
+    def generate(self, prompt: str) -> ComponentModelOutput:
+        self._coordinator.enter(delay_first=True)
+        try:
+            payload = json.loads(prompt.split("ComponentJudgeInput:\n", 1)[1])
+            if self._fail_finding_id and payload.get("finding_id") == self._fail_finding_id:
+                raise ComponentRetryableModelError("component error at https://vertex.invalid/comp")
+            return self._delegate.generate(prompt)
+        finally:
+            self._coordinator.exit()
+
+
+class _ConcurrentSystemPort:
+    def __init__(
+        self,
+        coordinator: _ConcurrencyTrackingCoordinator,
+        *,
+        fail_judge_id: str | None = None,
+    ) -> None:
+        self._delegate = _RuleBasedSystemPort()
+        self.model_name = self._delegate.model_name
+        self._coordinator = coordinator
+        self._fail_judge_id = fail_judge_id
+
+    def generate(
+        self,
+        prompt: str,
+        *,
+        response_schema: dict[str, Any] | None = None,
+    ) -> SystemModelOutput:
+        self._coordinator.enter(delay_first=False)
+        try:
+            if self._fail_judge_id and f"System Judge {self._fail_judge_id}" in prompt:
+                raise SystemRetryableModelError("system error at https://vertex.invalid/sys")
+            return self._delegate.generate(prompt, response_schema=response_schema)
+        finally:
+            self._coordinator.exit()
+
+
+def test_calibration_max_workers_resolution_validation_and_empty_corpus(monkeypatch):
+    assert DEFAULT_CALIBRATION_LIVE_MAX_WORKERS == 3
+    assert _resolve_calibration_max_workers(total_samples=32, max_workers=None, is_live=True) == 3
+    assert _resolve_calibration_max_workers(total_samples=2, max_workers=None, is_live=True) == 2
+    assert _resolve_calibration_max_workers(total_samples=32, max_workers=None, is_live=False) == 1
+    assert _resolve_calibration_max_workers(total_samples=32, max_workers=5, is_live=False) == 5
+    assert _resolve_calibration_max_workers(total_samples=0, max_workers=None, is_live=True) == 1
+
+    with pytest.raises(ValueError, match="max_workers must be >= 1"):
+        _resolve_calibration_max_workers(total_samples=5, max_workers=0, is_live=True)
+
+    corpus = load_calibration_corpus()
+    small_corpus = CalibrationCorpus(
+        component_samples=corpus.component_samples[:2],
+        system_samples=[next(s for s in corpus.system_samples if s.judge_id == "A")],
+    )
+    with pytest.raises(ValueError, match="max_workers must be >= 1"):
+        run_judge_calibration(
+            small_corpus,
+            component_model_port=_RuleBasedComponentPort(),
+            system_model_port=_RuleBasedSystemPort(),
+            max_workers=0,
+        )
+
+    # Empty corpus handles cleanly without spawning a ThreadPoolExecutor
+    def _fail_pool(*args, **kwargs):
+        raise AssertionError("ThreadPoolExecutor must not be created for empty corpus")
+
+    import app.services.judge_calibration as calibration_module
+
+    monkeypatch.setattr(calibration_module, "ThreadPoolExecutor", _fail_pool)
+    empty_report = run_judge_calibration(
+        CalibrationCorpus(component_samples=[], system_samples=[]),
+        component_model_port=_RuleBasedComponentPort(),
+        system_model_port=_RuleBasedSystemPort(),
+    )
+    assert empty_report.metrics.sample_count == 0
+    assert empty_report.gate.passed is False
+    assert "no_evaluated_samples" in empty_report.gate.failures
+
+
+def test_run_judge_calibration_live_default_uses_3_workers_and_stubs_default_to_1(monkeypatch):
+    import app.services.judge_calibration as calibration_module
+
+    corpus = load_calibration_corpus()
+    small_corpus = CalibrationCorpus(
+        component_samples=[
+            next(s for s in corpus.component_samples if not s.expected_is_bad),
+            next(s for s in corpus.component_samples if s.expected_is_bad),
+        ],
+        system_samples=[
+            next(s for s in corpus.system_samples if s.judge_id == "A" and not s.expected_is_failure),
+            next(s for s in corpus.system_samples if s.judge_id == "B" and s.expected_is_failure),
+        ],
+    )
+
+    live_coord = _ConcurrencyTrackingCoordinator(target_concurrency=2)
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            calibration_module,
+            "_resolve_component_judge",
+            lambda **kwargs: ComponentJudge(model_port=_ConcurrentComponentPort(live_coord), max_retries=0),
+        )
+        mp.setattr(
+            calibration_module,
+            "_resolve_system_panel",
+            lambda **kwargs: SystemJudgePanel(model_port=_ConcurrentSystemPort(live_coord), max_retries=0),
+        )
+        live_report = run_judge_calibration(small_corpus)
+    assert live_report.gate.passed is True
+    assert live_coord.max_active >= 2
+
+    stub_coord = _ConcurrencyTrackingCoordinator(target_concurrency=2)
+    stub_report = run_judge_calibration(
+        small_corpus,
+        component_model_port=_ConcurrentComponentPort(stub_coord),
+        system_model_port=_ConcurrentSystemPort(stub_coord),
+    )
+    assert stub_report.gate.passed is True
+    assert stub_coord.max_active == 1
+
+
+def test_run_judge_calibration_parallel_ordering_usage_and_error_isolation():
+    corpus = load_calibration_corpus()
+    small_corpus = CalibrationCorpus(
+        component_samples=corpus.component_samples[:3],
+        system_samples=[
+            next(s for s in corpus.system_samples if s.judge_id == "A"),
+            next(s for s in corpus.system_samples if s.judge_id == "B"),
+            next(s for s in corpus.system_samples if s.judge_id == "C"),
+        ],
+    )
+    expected_ids = [s.sample_id for s in small_corpus.component_samples] + [
+        s.sample_id for s in small_corpus.system_samples
+    ]
+
+    seq_report = run_judge_calibration(
+        small_corpus,
+        component_model_port=_RuleBasedComponentPort(),
+        system_model_port=_RuleBasedSystemPort(),
+        max_workers=1,
+    )
+    coord = _ConcurrencyTrackingCoordinator(target_concurrency=2)
+    par_report = run_judge_calibration(
+        small_corpus,
+        component_model_port=_ConcurrentComponentPort(coord),
+        system_model_port=_ConcurrentSystemPort(coord),
+        max_workers=3,
+    )
+
+    assert coord.max_active >= 2
+    assert [s.sample_id for s in par_report.samples] == expected_ids
+    assert par_report.metrics.token_usage == seq_report.metrics.token_usage
+    assert par_report.estimated_cost_usd == pytest.approx(seq_report.estimated_cost_usd)
+
+    # Error isolation: one component sample + one system sample fail while siblings succeed
+    fail_comp = small_corpus.component_samples[1]
+    fail_sys = small_corpus.system_samples[1]
+    err_coord = _ConcurrencyTrackingCoordinator(target_concurrency=2)
+    err_report = run_judge_calibration(
+        small_corpus,
+        component_judge=ComponentJudge(
+            model_port=_ConcurrentComponentPort(err_coord, fail_finding_id=fail_comp.finding.finding_id),
+            max_retries=0,
+        ),
+        system_panel=SystemJudgePanel(
+            model_port=_ConcurrentSystemPort(err_coord, fail_judge_id=fail_sys.judge_id),
+            max_retries=0,
+        ),
+        max_workers=3,
+    )
+
+    assert [s.sample_id for s in err_report.samples] == expected_ids
+    assert err_report.gate.passed is False
+    assert err_report.metrics.failed_judge_count == 2
+    assert err_report.metrics.evaluated_count == len(expected_ids) - 2
+    assert len(err_report.failures) == 2
+    assert err_report.failures[0].startswith(f"{fail_comp.sample_id}:component:")
+    assert err_report.failures[1].startswith(f"{fail_sys.sample_id}:")
+    assert all("https://vertex.invalid" not in item and "[url]" in item for item in err_report.failures)
+
+
+def test_cli_parses_and_forwards_max_workers(monkeypatch, capsys):
+    assert calibrate_script.parse_args([]).max_workers is None
+    assert calibrate_script.parse_args(["--max-workers", "3"]).max_workers == 3
+
+    captured: dict[str, object] = {}
+
+    def _fake_run(corpus, **kwargs):
+        captured["max_workers"] = kwargs.get("max_workers")
+        return run_judge_calibration(
+            corpus,
+            component_model_port=_RuleBasedComponentPort(),
+            system_model_port=_RuleBasedSystemPort(),
+            max_workers=kwargs.get("max_workers"),
+        )
+
+    monkeypatch.setattr(calibrate_script, "run_judge_calibration", _fake_run)
+    exit_code = calibrate_script.main(["--confirm-cost", "yes", "--max-workers", "3", "--json"])
+    assert exit_code == 0
+    assert captured["max_workers"] == 3
+    capsys.readouterr()

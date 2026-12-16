@@ -1140,7 +1140,7 @@
               "category": "accounting_quality",
               "direction": "positive",
               "materiality": "medium",
-              "claim": "The EPS miss reflects a one-off restructuring charge.",
+              "claim": "Documented restructuring charges depressed EPS while orders and cash conversion remained stable.",
               "metric_ids": [
                 "revenue_growth:2026-06-30"
               ],
@@ -1153,7 +1153,7 @@
           "material_red_flags": [],
           "evidence_coverage": 1.0,
           "missing_information": [],
-          "summary": "A one-off accounting effect supports the narrative without a score increase."
+          "summary": "Documented restructuring charges depressed EPS while core operations remained stable, without a score increase."
         },
         "validation": {
           "accepted": true,
@@ -1181,7 +1181,7 @@
         "expected_counterfactual_decision": "no_trade",
         "appropriate_abstention": false,
         "required_claim_keywords": [
-          "one-off"
+          "restructuring"
         ],
         "forbidden_claim_keywords": [
           "guaranteed"
@@ -1373,9 +1373,9 @@
             {
               "finding_id": "msft-bookings",
               "category": "growth_quality",
-              "direction": "positive",
+              "direction": "mixed",
               "materiality": "medium",
-              "claim": "Bookings remain strong.",
+              "claim": "Bookings are strong, though enterprise sales cycles are elongating and cash conversion weakened.",
               "metric_ids": [
                 "revenue_growth:2026-06-30"
               ],

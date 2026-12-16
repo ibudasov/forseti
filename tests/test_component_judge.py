@@ -664,4 +664,4 @@ def test_component_judge_defaults_to_judge_model_setting_and_cli_override(monkey
     exit_code = eval_script.main(["--component-judge", "--confirm-cost", "yes", "--json"])
     assert exit_code == 0
     assert captured["model_name"] == "gemini-4-neon"
-    assert captured["thinking_level"] == "MEDIUM"
+    assert captured["thinking_level"] == "LOW"

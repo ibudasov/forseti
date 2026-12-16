@@ -1090,3 +1090,465 @@ def test_deterministic_fallback_preserves_high_materiality_risks_and_conflict_ch
     warn_fallback = build_deterministic_fallback(warn_req)
     assert len(warn_fallback.what_would_change) == 1
     assert warn_fallback.what_would_change[0].warning_codes == ["stale_price_data"]
+
+
+def _failed_tech_request(
+    *,
+    tech_status: str = "failed",
+    extra_reasons: list[str] | None = None,
+    warnings: list[str] | None = None,
+    known_warning_codes: list[str] | None = None,
+) -> DecisionSynthesisRequest:
+    fund_view = AnalystView(
+        agent_name="fundamental_analyst",
+        status="completed",
+        overall_signal="negative",
+        findings=[
+            AnalystFinding(
+                finding_id="f1",
+                category="profitability",
+                direction="negative",
+                materiality="high",
+                claim="EPS trend has declined significantly.",
+                metric_ids=["diluted_eps:FY:2026-06-30"],
+                source_agent="fundamental_analyst",
+            )
+        ],
+        summary="Free cash flow remains positive while EPS declined.",
+    )
+    tech_view = AnalystView(
+        agent_name="technical_analyst",
+        status=tech_status,
+        overall_signal="neutral",
+        findings=[],
+        summary="",
+    )
+    values = _request_values(baseline_decision="no_trade", allowed_decisions=["no_trade"])
+    values.update(
+        ticker="LMT",
+        entry_range=None,
+        stop_loss=None,
+        take_profit=None,
+        risk_reward=None,
+        position_size_eur=None,
+        time_stop_at=None,
+        reasons=extra_reasons
+        or [
+            "fcf: fcf: 5000000000.00 > 0",
+            "close_vs_sma50: close: 500.00 > 480.00",
+            "close_vs_sma200: close: 500.00 > 450.00",
+            "rsi_healthy: rsi_14: 55.00 in [45, 65]",
+        ],
+        warnings=warnings or [],
+        analyst_views=[fund_view, tech_view],
+        known_metric_ids=[
+            "close_vs_sma50",
+            "close_vs_sma200",
+            "diluted_eps:FY:2026-06-30",
+            "fcf",
+            "rsi_healthy",
+        ],
+        known_warning_codes=known_warning_codes or [],
+    )
+    return build_decision_synthesis_request(**values)
+
+
+@pytest.mark.parametrize("tech_status", ["failed", "insufficient_data"])
+def test_prompt_and_validation_guard_phantom_technical_claims_when_technical_analyst_unavailable(tech_status):
+    request = _failed_tech_request(tech_status=tech_status)
+    prompt = build_decision_synthesizer_prompt(request)
+
+    assert f"technical_analyst status='{tech_status}' with no findings" in prompt
+    assert "do NOT claim, paraphrase, or infer moving averages" in prompt
+
+    phantom_memo = json.dumps(
+        {
+            "schema_version": "1.0",
+            "run_id": request.run_id,
+            "context_hash": request.context_hash,
+            "proposed_decision": "no_trade",
+            "confidence": request.baseline_confidence,
+            "thesis": "Financial strain outweighs positive free cash flow and moving average trends.",
+            "key_reasons": [
+                {
+                    "claim": "Current stock price is above the 50-day moving average.",
+                    "metric_ids": ["close_vs_sma50"],
+                    "chunk_ids": [],
+                    "warning_codes": [],
+                }
+            ],
+            "key_risks": [
+                {
+                    "claim": "EPS trend has declined significantly.",
+                    "metric_ids": ["diluted_eps:FY:2026-06-30"],
+                    "chunk_ids": [],
+                    "warning_codes": [],
+                }
+            ],
+            "what_would_change": [
+                {
+                    "claim": "Recovery above the 200-day moving average would shift technical momentum.",
+                    "metric_ids": ["close_vs_sma200"],
+                    "chunk_ids": [],
+                    "warning_codes": [],
+                }
+            ],
+        }
+    )
+    clean_memo = json.dumps(
+        {
+            "schema_version": "1.0",
+            "run_id": request.run_id,
+            "context_hash": request.context_hash,
+            "proposed_decision": "no_trade",
+            "confidence": request.baseline_confidence,
+            "thesis": "Financial strain from declining EPS outweighs positive free cash flow.",
+            "key_reasons": [
+                {
+                    "claim": "Free cash flow remains positive.",
+                    "metric_ids": ["fcf"],
+                    "chunk_ids": [],
+                    "warning_codes": [],
+                }
+            ],
+            "key_risks": [
+                {
+                    "claim": "EPS trend has declined significantly.",
+                    "metric_ids": ["diluted_eps:FY:2026-06-30"],
+                    "chunk_ids": [],
+                    "warning_codes": [],
+                }
+            ],
+            "what_would_change": [
+                {
+                    "claim": "Stabilization and sustained improvement in diluted EPS.",
+                    "metric_ids": ["diluted_eps:FY:2026-06-30"],
+                    "chunk_ids": [],
+                    "warning_codes": [],
+                }
+            ],
+        }
+    )
+
+    model = _FakeModel([phantom_memo, clean_memo])
+    result = DecisionSynthesizer(model_port=model, max_retries=1).synthesize(request)
+
+    assert result.validation.accepted is True
+    assert result.used_fallback is False
+    assert model.calls == 2
+    retry_prefix = model.prompts[1].split("DecisionSynthesisRequest:\n", 1)[0]
+    assert "ungrounded_technical_claim" in retry_prefix
+    assert f"technical_analyst status is '{tech_status}'" in retry_prefix
+    assert "remove all SMA, 50-day/200-day moving average" in retry_prefix
+
+
+def test_failed_technical_guard_allows_deep_below_sma200_warning_gate_and_rejects_sma_prose():
+    request = _failed_tech_request(
+        tech_status="failed",
+        extra_reasons=["deep_below_sma200: close: 18.23 < 41.01 (0.90 * sma_200)"],
+        warnings=["deep_below_sma200: close: 18.23 < 41.01 (0.90 * sma_200)"],
+        known_warning_codes=["deep_below_sma200"],
+    )
+    prompt = build_decision_synthesizer_prompt(request)
+    assert "warning_codes=['deep_below_sma200']" in prompt
+
+    valid_warning_memo = DecisionMemoResponse(
+        run_id=request.run_id,
+        context_hash=request.context_hash,
+        proposed_decision="no_trade",
+        confidence=request.baseline_confidence,
+        thesis="Deterministic veto and declining EPS keep this on no_trade.",
+        key_reasons=[],
+        key_risks=[
+            DecisionMemoItem(
+                claim="Deterministic hard-veto warning deep_below_sma200 is active.",
+                warning_codes=["deep_below_sma200"],
+            ),
+            DecisionMemoItem(
+                claim="EPS trend has declined significantly.",
+                metric_ids=["diluted_eps:FY:2026-06-30"],
+            ),
+        ],
+        what_would_change=[
+            DecisionMemoItem(
+                claim="Resolution of the deep_below_sma200 deterministic warning gate.",
+                warning_codes=["deep_below_sma200"],
+            )
+        ],
+    )
+    ok_validation = validate_decision_memo(valid_warning_memo, request)
+    assert ok_validation.accepted is True
+    assert ok_validation.reason_codes == []
+
+    invented_sma_memo = valid_warning_memo.model_copy(
+        update={
+            "thesis": "The stock trades below its 200-day moving average with weak technical momentum.",
+        }
+    )
+    bad_validation = validate_decision_memo(invented_sma_memo, request)
+    assert bad_validation.accepted is False
+    assert "ungrounded_technical_claim" in bad_validation.reason_codes
+
+
+def test_absent_technical_analyst_still_allows_deterministic_sma_claims_and_fallback_reasons():
+    request = _failed_tech_request(tech_status="absent")
+    prompt = build_decision_synthesizer_prompt(request)
+    assert "Technical analyst status guard" not in prompt
+
+    memo = DecisionMemoResponse(
+        run_id=request.run_id,
+        context_hash=request.context_hash,
+        proposed_decision="no_trade",
+        confidence=request.baseline_confidence,
+        thesis="Price remains above the 50-day SMA, but declining EPS blocks the setup.",
+        key_reasons=[
+            DecisionMemoItem(
+                claim="Close exceeds the 50-day moving average.",
+                metric_ids=["close_vs_sma50"],
+            )
+        ],
+        key_risks=[
+            DecisionMemoItem(
+                claim="EPS trend has declined significantly.",
+                metric_ids=["diluted_eps:FY:2026-06-30"],
+            )
+        ],
+    )
+    validation = validate_decision_memo(memo, request)
+    assert validation.accepted is True
+
+    absent_fallback = build_deterministic_fallback(request)
+    absent_reason_claims = [item.claim for item in absent_fallback.key_reasons]
+    assert any("close_vs_sma50:" in claim for claim in absent_reason_claims)
+
+
+def test_deterministic_fallback_filters_sma_rsi_reasons_only_when_technical_analyst_failed():
+    failed_req = _failed_tech_request(
+        tech_status="failed",
+        extra_reasons=[
+            "fcf: fcf: 5000000000.00 > 0",
+            "close_vs_sma50: close: 500.00 > 480.00",
+            "close_vs_sma200: close: 500.00 > 450.00",
+            "rsi_healthy: rsi_14: 55.00 in [45, 65]",
+            "deep_below_sma200: close: 18.23 < 41.01 (0.90 * sma_200)",
+        ],
+        known_warning_codes=["deep_below_sma200"],
+    )
+    fallback = build_deterministic_fallback(failed_req)
+    reason_claims = [item.claim for item in fallback.key_reasons]
+    risk_claims = [item.claim for item in fallback.key_risks]
+
+    assert reason_claims == ["fcf: fcf: 5000000000.00 > 0"]
+    assert not any("close_vs_sma" in claim or "rsi_healthy" in claim for claim in reason_claims)
+    assert any("deep_below_sma200:" in claim for claim in risk_claims)
+    deep_risk = next(item for item in fallback.key_risks if "deep_below_sma200:" in item.claim)
+    assert deep_risk.warning_codes == ["deep_below_sma200"]
+
+
+def test_unsupported_claim_revision_guidance_and_retry_rejects_quoted_verbatim_copies():
+    values = _request_values(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    values["known_metric_ids"] = ["net_margin:FY:2026-06-30", "rsi:2026-09-08"]
+    values["critic_objections"] = [
+        CritiqueObjection(
+            objection_id="obj_cite",
+            category="unsupported_claim",
+            severity="medium",
+            source="model",
+            claim=(
+                "Unsupported claim: 'The company exhibits robust and improving profitability, "
+                "as evidenced by its net margin.' lacks net margin citation."
+            ),
+            metric_ids=["net_margin:FY:2026-06-30"],
+        ),
+        CritiqueObjection(
+            objection_id="obj_soften",
+            category="unsupported_claim",
+            severity="low",
+            source="model",
+            claim="Soften ungrounded magnitude 'Revenue growth is guaranteed at 34% forever.'",
+        ),
+    ]
+    values["revision_objection_ids"] = ["obj_cite", "obj_soften"]
+    values["revision_targets"] = [
+        CritiqueRevisionTarget(objection_id="obj_cite", target="key_reasons", action="add_citations"),
+        CritiqueRevisionTarget(objection_id="obj_soften", target="key_reasons", action="soften_claims"),
+    ]
+    request = build_decision_synthesis_request(**values)
+
+    prompt = build_decision_synthesizer_prompt(request)
+    assert "do NOT copy ungrounded analyst_views findings verbatim" in prompt
+    assert "never repeat a flagged unsupported_claim wording verbatim unchanged" in prompt
+    assert "(a) rewrite the claim and attach valid metric_ids, chunk_ids, or warning_codes" in prompt
+    assert "(b) soften or qualify overstated certainty" in prompt
+    assert "(c) drop the unsupported claim entirely" in prompt
+
+    verbatim_bad_payload = {
+        "schema_version": "1.0",
+        "run_id": request.run_id,
+        "context_hash": request.context_hash,
+        "proposed_decision": "watchlist",
+        "confidence": request.baseline_confidence,
+        "thesis": "Revenue growth is guaranteed at 34% forever while momentum stabilizes.",
+        "key_reasons": [
+            {
+                "claim": "The company exhibits robust and improving profitability, as evidenced by its net margin.",
+                "metric_ids": ["rsi:2026-09-08"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            }
+        ],
+        "key_risks": [],
+        "what_would_change": [],
+    }
+    resolved_good_payload = {
+        "schema_version": "1.0",
+        "run_id": request.run_id,
+        "context_hash": request.context_hash,
+        "proposed_decision": "watchlist",
+        "confidence": request.baseline_confidence,
+        "thesis": "Profitability metrics support watching while awaiting technical confirmation.",
+        "key_reasons": [
+            {
+                "claim": "The company exhibits robust and improving profitability, as evidenced by its net margin.",
+                "metric_ids": ["net_margin:FY:2026-06-30"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            },
+            {
+                "claim": "Revenue growth remains supportive based on reported filings.",
+                "metric_ids": ["net_margin:FY:2026-06-30"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            },
+        ],
+        "key_risks": [],
+        "what_would_change": [],
+    }
+
+    model = _FakeModel([json.dumps(verbatim_bad_payload), json.dumps(resolved_good_payload)])
+    result = DecisionSynthesizer(model_port=model, max_retries=1).synthesize(request)
+
+    assert result.validation.accepted is True
+    assert result.used_fallback is False
+    assert model.calls == 2
+    retry_prefix = model.prompts[1].split("DecisionSynthesisRequest:\n", 1)[0]
+    assert "unresolved_unsupported_claim" in retry_prefix
+    assert "obj_cite" in retry_prefix
+    assert "obj_soften" in retry_prefix
+
+
+@pytest.mark.parametrize(
+    "bad_claim",
+    [
+        "Moving-average support remains intact.",
+        "Price holds above sma_200 on the daily chart.",
+        "Indicator rsi_14 signals healthy momentum.",
+        "Indicators show shifting technical-momentum.",
+    ],
+)
+def test_failed_technical_guard_catches_hyphenated_and_underscore_tokens(bad_claim):
+    request = _failed_tech_request(tech_status="failed")
+    memo = DecisionMemoResponse(
+        run_id=request.run_id,
+        context_hash=request.context_hash,
+        proposed_decision="no_trade",
+        confidence=request.baseline_confidence,
+        thesis="Declining EPS outweighs positive free cash flow.",
+        key_reasons=[
+            DecisionMemoItem(
+                claim=bad_claim,
+                metric_ids=["fcf"],
+            )
+        ],
+        key_risks=[
+            DecisionMemoItem(
+                claim="EPS trend has declined significantly.",
+                metric_ids=["diluted_eps:FY:2026-06-30"],
+            )
+        ],
+    )
+    validation = validate_decision_memo(memo, request)
+    assert validation.accepted is False
+    assert "ungrounded_technical_claim" in validation.reason_codes
+
+
+def test_unquoted_and_curly_quoted_unsupported_claims_rejected_until_resolved():
+    values = _request_values(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    values["known_metric_ids"] = ["net_margin:FY:2026-06-30", "revenue_growth:2026-06-30", "rsi:2026-09-08"]
+    values["critic_objections"] = [
+        CritiqueObjection(
+            objection_id="obj_unquoted_cite",
+            category="unsupported_claim",
+            severity="medium",
+            source="model",
+            claim="The company exhibits robust and improving profitability, as evidenced by its net margin.",
+            metric_ids=["net_margin:FY:2026-06-30"],
+        ),
+        CritiqueObjection(
+            objection_id="obj_curly_soften",
+            category="unsupported_claim",
+            severity="low",
+            source="model",
+            claim="Soften ungrounded claim “34% revenue growth is guaranteed forever.”",
+        ),
+    ]
+    values["revision_objection_ids"] = ["obj_unquoted_cite", "obj_curly_soften"]
+    values["revision_targets"] = [
+        CritiqueRevisionTarget(objection_id="obj_unquoted_cite", target="key_reasons", action="add_citations"),
+        CritiqueRevisionTarget(objection_id="obj_curly_soften", target="key_reasons", action="soften_claims"),
+    ]
+    request = build_decision_synthesis_request(**values)
+
+    verbatim_bad = {
+        "schema_version": "1.0",
+        "run_id": request.run_id,
+        "context_hash": request.context_hash,
+        "proposed_decision": "watchlist",
+        "confidence": request.baseline_confidence,
+        "thesis": "34% revenue growth is guaranteed forever despite momentum caution.",
+        "key_reasons": [
+            {
+                "claim": "The company exhibits robust and improving profitability, as evidenced by its net margin.",
+                "metric_ids": ["rsi:2026-09-08"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            }
+        ],
+        "key_risks": [],
+        "what_would_change": [],
+    }
+    resolved_good = {
+        "schema_version": "1.0",
+        "run_id": request.run_id,
+        "context_hash": request.context_hash,
+        "proposed_decision": "watchlist",
+        "confidence": request.baseline_confidence,
+        "thesis": "Profitability and revenue growth support monitoring while risks remain.",
+        "key_reasons": [
+            {
+                "claim": "The company exhibits robust and improving profitability, as evidenced by its net margin.",
+                "metric_ids": ["net_margin:FY:2026-06-30"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            },
+            {
+                "claim": "Revenue growth remains supportive per reported results.",
+                "metric_ids": ["revenue_growth:2026-06-30"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            },
+        ],
+        "key_risks": [],
+        "what_would_change": [],
+    }
+
+    model = _FakeModel([json.dumps(verbatim_bad), json.dumps(resolved_good)])
+    result = DecisionSynthesizer(model_port=model, max_retries=1).synthesize(request)
+
+    assert result.validation.accepted is True
+    assert result.used_fallback is False
+    assert model.calls == 2
+    retry_prefix = model.prompts[1].split("DecisionSynthesisRequest:\n", 1)[0]
+    assert "unresolved_unsupported_claim" in retry_prefix
+    assert "obj_unquoted_cite" in retry_prefix
+    assert "obj_curly_soften" in retry_prefix

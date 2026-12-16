@@ -95,6 +95,7 @@ from app.services.cross_domain_tension import CrossDomainTensionResolution, reso
 from app.services.decision_synthesizer import (
     DecisionSynthesizer,
     build_decision_memo,
+    item_matches_targeted_unsupported_claim,
     memo_hash,
     render_decision_memo,
     validate_decision_memo,
@@ -1035,6 +1036,8 @@ def _valid_carried_items(
             and set(item.chunk_ids) <= known_chunks
             and set(item.warning_codes) <= known_warnings
         ):
+            continue
+        if item_matches_targeted_unsupported_claim(item.claim, typed_request):
             continue
         carried.append(item)
     return carried

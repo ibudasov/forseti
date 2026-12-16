@@ -772,29 +772,31 @@ def test_bad_claim_recall_below_threshold_preserved_while_secrets_scrubbed():
 def test_committed_empirical_baseline_passes_measured_live_metrics_and_flags_drops():
     baseline = load_release_eval_baseline(COMMITTED_BASELINE)
 
+    # Measured live metrics from Release Eval run #49696089831 (after fixture fixes).
     passing = aggregate_release_eval_report(
         baseline=baseline,
         component_report=_component_report(faithfulness=1.0, overstatement=0.0, unsupported=0.0),
         system_report=_system_report(
-            judge_a_rate=0.85,
-            judge_b_rate=0.55,
-            judge_c_rate=0.95,
-            judge_d_rate=0.75,
-            overall_rate=0.20,
+            judge_a_rate=0.833333,
+            judge_b_rate=0.857143,
+            judge_c_rate=1.0,
+            judge_d_rate=1.0,
+            overall_rate=0.50,
         ),
     )
     assert passing.verdict == "PASS"
     assert passing.failure_reasons == []
 
+    # Drops below ratcheted floors (0.75, 0.90, 0.80, 0.40) and component ceiling (0.08) fail.
     regressed = aggregate_release_eval_report(
         baseline=baseline,
         component_report=_component_report(faithfulness=1.0, overstatement=0.0, unsupported=0.0909),
         system_report=_system_report(
-            judge_a_rate=0.85,
-            judge_b_rate=0.45,
-            judge_c_rate=0.95,
-            judge_d_rate=0.65,
-            overall_rate=0.15,
+            judge_a_rate=0.833333,
+            judge_b_rate=0.74,
+            judge_c_rate=0.89,
+            judge_d_rate=0.79,
+            overall_rate=0.39,
         ),
     )
     assert regressed.verdict == "FAIL"
@@ -802,6 +804,7 @@ def test_committed_empirical_baseline_passes_measured_live_metrics_and_flags_dro
     assert regressed_names == {
         "component.semantic_unsupported_rate",
         "system.judge_b_pass_rate",
+        "system.judge_c_pass_rate",
         "system.judge_d_consistency_rate",
         "system.overall_system_pass_rate",
     }
