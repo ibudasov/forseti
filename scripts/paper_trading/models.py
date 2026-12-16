@@ -1,14 +1,101 @@
 """Immutable domain models for Forseti-to-Alpaca paper trading orders."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import re
 from typing import Any, Literal
 
+AccountMode = Literal["paper", "live"]
 TimeInForce = Literal["gtc", "day"]
 Decision = Literal["trade", "watchlist", "no_trade"]
 ExecutionOutcome = Literal["dry_run", "submitted", "skipped", "rejected", "failed"]
+
+_URL_RE = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'<>\\]+")
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_BEARER_TOKEN_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+\b")
+_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?")
+_ALPACA_KEY_RE = re.compile(r"\b(?:PK|AK)[A-Z0-9]{16,}\b")
+_PROJECT_NUMBER_RE = re.compile(r"(projects/)\d+")
+_LONG_NUMBER_RE = re.compile(r"(?<!\.)\b\d{9,}\b")
+
+_FORBIDDEN_PAYLOAD_KEYS = frozenset(
+    {
+        "account_number",
+        "api_key",
+        "api_secret",
+        "apca_api_key_id",
+        "apca_api_secret_key",
+        "authorization",
+        "bearer_token",
+        "id_token",
+        "password",
+        "database_url",
+    }
+)
+_ALLOWLISTED_ID_KEYS = frozenset(
+    {
+        "client_order_id",
+        "trace_id",
+        "run_id",
+        "order_id",
+        "symbol_backtest_run_id",
+        "portfolio_backtest_run_id",
+        "broker_order_id",
+        "strategy_config_hash",
+        "agent_run_id",
+    }
+)
+
+
+def redact_public_text(text: str) -> str:
+    """Scrub URLs, emails, bearer/JWT tokens, Alpaca keys, project numbers, and long IDs."""
+    scrubbed = _URL_RE.sub("[url]", text)
+    scrubbed = _EMAIL_RE.sub("[email]", scrubbed)
+    scrubbed = _BEARER_TOKEN_RE.sub("[token]", scrubbed)
+    scrubbed = _JWT_RE.sub("[token]", scrubbed)
+    scrubbed = _ALPACA_KEY_RE.sub("[secret]", scrubbed)
+    scrubbed = _PROJECT_NUMBER_RE.sub(r"\1[project-number]", scrubbed)
+    return _LONG_NUMBER_RE.sub("[id]", scrubbed)
+
+
+def _scrub_payload_string(text: str, *, allow_long_number: bool) -> str:
+    scrubbed = _URL_RE.sub("[url]", text)
+    scrubbed = _EMAIL_RE.sub("[email]", scrubbed)
+    scrubbed = _BEARER_TOKEN_RE.sub("[token]", scrubbed)
+    scrubbed = _JWT_RE.sub("[token]", scrubbed)
+    scrubbed = _ALPACA_KEY_RE.sub("[secret]", scrubbed)
+    scrubbed = _PROJECT_NUMBER_RE.sub(r"\1[project-number]", scrubbed)
+    if allow_long_number:
+        return scrubbed
+    return _LONG_NUMBER_RE.sub("[id]", scrubbed)
+
+
+def sanitize_snapshot_payload(value: Any) -> Any:
+    """Recursively strip forbidden keys and scrub URLs/secrets while keeping structural IDs."""
+    if isinstance(value, str):
+        return _scrub_payload_string(value, allow_long_number=False)
+    if isinstance(value, Mapping):
+        sanitized: dict[str, Any] = {}
+        for raw_key, item in value.items():
+            normalized_key = str(raw_key).strip().lower().replace("-", "_")
+            if normalized_key in _FORBIDDEN_PAYLOAD_KEYS:
+                continue
+            if isinstance(item, str):
+                sanitized[str(raw_key)] = _scrub_payload_string(
+                    item,
+                    allow_long_number=normalized_key in _ALLOWLISTED_ID_KEYS,
+                )
+            else:
+                sanitized[str(raw_key)] = sanitize_snapshot_payload(item)
+        return sanitized
+    if isinstance(value, list):
+        return [sanitize_snapshot_payload(item) for item in value]
+    if isinstance(value, tuple):
+        return [sanitize_snapshot_payload(item) for item in value]
+    return value
 
 
 def format_decimal(value: Decimal, *, max_decimals: int = 4) -> str:
@@ -268,6 +355,130 @@ class SubmittedOrder:
         }
 
 
+def _optional_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text if text else None
+
+
+def _parse_optional_decimal_text(value: Any) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+def _format_win_rate(value: Any) -> str:
+    parsed = _parse_optional_decimal_text(value)
+    if parsed is None:
+        return "n/a"
+    pct = parsed * Decimal("100") if parsed <= Decimal("1") else parsed
+    return f"{pct.quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)}%"
+
+
+def _format_eur(
+    value: Any,
+    *,
+    default_value: Decimal | None = None,
+    trim_whole: bool = False,
+) -> str:
+    parsed = _parse_optional_decimal_text(value)
+    if parsed is None:
+        parsed = default_value
+    if parsed is None:
+        return "n/a"
+    if trim_whole and parsed == parsed.to_integral_value():
+        return f"€{int(parsed):,}"
+    return f"€{parsed.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):,.2f}"
+
+
+def format_backtest_metrics_brief(summary: Mapping[str, Any]) -> str:
+    """Render a compact single-line summary of key backtest metrics without '|' characters."""
+    if not summary:
+        return "n/a"
+    total_trades = summary.get("total_trades", 0)
+    win_rate = _format_win_rate(summary.get("win_rate"))
+    net_ret = _parse_optional_decimal_text(summary.get("net_return_after_costs_pct"))
+    net_str = f"{net_ret.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)}%" if net_ret is not None else "n/a"
+    max_dd = _format_eur(summary.get("max_drawdown_eur"))
+    cap = _format_eur(summary.get("phase1_drawdown_cap_eur"), default_value=Decimal("1000"), trim_whole=True)
+    exceeded = bool(summary.get("exceeded_drawdown_cap", False))
+    cap_status = "EXCEEDED" if exceeded else "ok"
+    return (
+        f"{total_trades} trades, win_rate={win_rate}, "
+        f"net_return={net_str}, max_dd={max_dd} vs {cap} cap ({cap_status})"
+    )
+
+
+@dataclass(frozen=True)
+class TradeBacktestSnapshotSummary:
+    """Persisted symbol + portfolio backtest snapshot attached to a submitted order."""
+
+    client_order_id: str
+    account_mode: AccountMode
+    ticker: str
+    symbol_backtest_run_id: str | None = None
+    portfolio_backtest_run_id: str | None = None
+    as_of_date: str | None = None
+    engine_version: str | None = None
+    strategy_config_hash: str | None = None
+    survivorship_caveat: str | None = None
+    symbol_summary: dict[str, Any] = field(default_factory=dict)
+    portfolio_summary: dict[str, Any] = field(default_factory=dict)
+    snapshot_id: int | None = None
+
+    @classmethod
+    def from_api_response(
+        cls,
+        payload: Mapping[str, Any],
+        *,
+        fallback_client_order_id: str,
+        fallback_account_mode: AccountMode,
+        fallback_ticker: str,
+    ) -> TradeBacktestSnapshotSummary:
+        raw_mode = payload.get("account_mode")
+        resolved_mode: AccountMode = "live" if raw_mode == "live" else (
+            "paper" if raw_mode == "paper" else fallback_account_mode
+        )
+        raw_symbol = payload.get("symbol_summary")
+        raw_portfolio = payload.get("portfolio_summary")
+        raw_id = payload.get("id")
+        return cls(
+            snapshot_id=raw_id if isinstance(raw_id, int) and not isinstance(raw_id, bool) else None,
+            client_order_id=_optional_text(payload.get("client_order_id")) or fallback_client_order_id,
+            account_mode=resolved_mode,
+            ticker=(_optional_text(payload.get("ticker")) or fallback_ticker).upper(),
+            symbol_backtest_run_id=_optional_text(payload.get("symbol_backtest_run_id")),
+            portfolio_backtest_run_id=_optional_text(payload.get("portfolio_backtest_run_id")),
+            as_of_date=_optional_text(payload.get("as_of_date")),
+            engine_version=_optional_text(payload.get("engine_version")),
+            strategy_config_hash=_optional_text(payload.get("strategy_config_hash")),
+            survivorship_caveat=_optional_text(payload.get("survivorship_caveat")),
+            symbol_summary=dict(raw_symbol) if isinstance(raw_symbol, Mapping) else {},
+            portfolio_summary=dict(raw_portfolio) if isinstance(raw_portfolio, Mapping) else {},
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.snapshot_id,
+            "client_order_id": self.client_order_id,
+            "account_mode": self.account_mode,
+            "ticker": self.ticker,
+            "symbol_backtest_run_id": self.symbol_backtest_run_id,
+            "portfolio_backtest_run_id": self.portfolio_backtest_run_id,
+            "as_of_date": self.as_of_date,
+            "engine_version": self.engine_version,
+            "strategy_config_hash": self.strategy_config_hash,
+            "survivorship_caveat": self.survivorship_caveat,
+            "symbol_summary": dict(self.symbol_summary),
+            "portfolio_summary": dict(self.portfolio_summary),
+        }
+
+
 @dataclass(frozen=True)
 class ExecutionItemResult:
     """Per-ticker result recorded in the final execution report."""
@@ -278,6 +489,9 @@ class ExecutionItemResult:
     detail: str
     plan: BracketOrderPlan | None = None
     submitted_order: SubmittedOrder | None = None
+    backtest_snapshot: TradeBacktestSnapshotSummary | None = None
+    backtest_warning: str | None = None
+    pending_snapshot_path: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -287,6 +501,9 @@ class ExecutionItemResult:
             "detail": self.detail,
             "plan": self.plan.to_summary_dict() if self.plan is not None else None,
             "submitted_order": self.submitted_order.to_dict() if self.submitted_order is not None else None,
+            "backtest_snapshot": self.backtest_snapshot.to_dict() if self.backtest_snapshot is not None else None,
+            "backtest_warning": self.backtest_warning,
+            "pending_snapshot_path": self.pending_snapshot_path,
         }
 
 

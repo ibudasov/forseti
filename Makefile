@@ -5,7 +5,7 @@ DOCKER_COMPOSE ?= $(shell if docker compose version >/dev/null 2>&1; then echo "
 POSTGRES_TEST_DB ?= forseti_test
 TEST_DATABASE_URL ?= postgresql+psycopg2://$${POSTGRES_USER:-user}:$${POSTGRES_PASSWORD:-password}@postgresql:5432/$(POSTGRES_TEST_DB)
 
-.PHONY: lock check-compose reports-dir preflight-dir help migrate housekeeping migration db-shell test-runtime test test-live-preflight replay ingest ingest-earnings ingest-rag rag-coverage analyze cloud-proxy cloud-analyze paper-trade paper-screen-trade paper-status fundamental-context technical-context critique-context assess-fundamentals assess-technicals review-draft synthesize-draft eval-synthesizer eval-synthesizer-live eval-fundamental-agent eval-fundamental-agent-live fundamental-shadow-report eval-critic eval-critic-live critic-shadow-report critic-shadow-batch eval-technical-agent eval-technical-agent-live technical-shadow-report technical-backtest technical-shadow-batch trust-e2e trust-consistency live-preflight gcloud-login cloud-logout up down adk-web eval-conversational-agent lint typecheck check scorecard scorecard-baseline live-scorecard cloudsql-proxy cloud-db-shell
+.PHONY: lock check-compose reports-dir preflight-dir help migrate housekeeping migration db-shell test-runtime test test-live-preflight replay ingest ingest-earnings ingest-rag rag-coverage analyze cloud-proxy cloud-analyze paper-trade paper-screen-trade paper-replay-snapshots paper-status fundamental-context technical-context critique-context assess-fundamentals assess-technicals review-draft synthesize-draft eval-synthesizer eval-synthesizer-live eval-fundamental-agent eval-fundamental-agent-live fundamental-shadow-report eval-critic eval-critic-live critic-shadow-report critic-shadow-batch eval-technical-agent eval-technical-agent-live technical-shadow-report technical-backtest technical-shadow-batch trust-e2e trust-consistency live-preflight gcloud-login cloud-logout up down adk-web eval-conversational-agent lint typecheck check scorecard scorecard-baseline live-scorecard cloudsql-proxy cloud-db-shell
 
 check-compose:
 	@if [ -z "$(DOCKER_COMPOSE)" ]; then \
@@ -30,6 +30,7 @@ help:
 	@echo "  make cloud-analyze    # Analyze one ticker through the Cloud Run proxy (use ticker=NVDA)"
 	@echo "  make paper-trade      # Plan/place Alpaca Paper bracket orders from Forseti (ticker=NVDA | screening=1 | file=path.json [execute=1])"
 	@echo "  make paper-screen-trade # Run two-stage screening -> /analyze -> Critic-gated Alpaca Paper loop ([url=...] [execute=1] [allow_critic_penalty=1])"
+	@echo "  make paper-replay-snapshots # Replay pending trade-time backtest snapshots ([file=...] [url=...] [json=1])"
 	@echo "  make paper-status     # Show Alpaca Paper account balance, open positions, and open orders"
 	@echo "  make fundamental-context # Build one immutable fundamental-agent context (use ticker=NVDA [as_of=2026-09-08])"
 	@echo "  make technical-context # Build one immutable technical-agent context (use ticker=NVDA [as_of=2026-09-08])"
@@ -196,13 +197,20 @@ paper-trade: check-compose
 		echo "Usage: make paper-trade ticker=NVDA [execute=1] [url=http://app:8000] [tif=gtc|day] [pipeline=linear|agentic] [allow_duplicate=1] [skip_broker_check=1] [json=1]"; \
 		exit 1; \
 	fi
+	@mkdir -p "$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots}"
 	$(if $(file),\
 		$(DOCKER_COMPOSE) run --rm --no-deps -T --env-from-file .env \
 			$(if $(ALPACA_PAPER_API_KEY),-e ALPACA_PAPER_API_KEY,) \
 			$(if $(ALPACA_PAPER_API_SECRET),-e ALPACA_PAPER_API_SECRET,) \
 			$(if $(ALPACA_PAPER_BASE_URL),-e ALPACA_PAPER_BASE_URL,) \
+			$(if $(FORSETI_API_BASE_URL),-e FORSETI_API_BASE_URL,) \
+			$(if $(FORSETI_API_BEARER_TOKEN),-e FORSETI_API_BEARER_TOKEN,) \
+			$(if $(FORSETI_API_ID_TOKEN),-e FORSETI_API_ID_TOKEN,) \
+			-e FORSETI_PENDING_SNAPSHOT_DIR=$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots} \
 			-v "$$PWD/scripts:/app/scripts:ro" \
+			-v "$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots}:$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots}" \
 			app python -m scripts.paper_trading --input-file - \
+			$(if $(url),--forseti-url "$(url)",) \
 			$(if $(execute),--execute,) \
 			$(if $(tif),--time-in-force "$(tif)",) \
 			$(if $(allow_duplicate),--allow-duplicate,) \
@@ -212,7 +220,12 @@ paper-trade: check-compose
 			$(if $(ALPACA_PAPER_API_KEY),-e ALPACA_PAPER_API_KEY,) \
 			$(if $(ALPACA_PAPER_API_SECRET),-e ALPACA_PAPER_API_SECRET,) \
 			$(if $(ALPACA_PAPER_BASE_URL),-e ALPACA_PAPER_BASE_URL,) \
+			$(if $(FORSETI_API_BASE_URL),-e FORSETI_API_BASE_URL,) \
+			$(if $(FORSETI_API_BEARER_TOKEN),-e FORSETI_API_BEARER_TOKEN,) \
+			$(if $(FORSETI_API_ID_TOKEN),-e FORSETI_API_ID_TOKEN,) \
+			-e FORSETI_PENDING_SNAPSHOT_DIR=$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots} \
 			-v "$$PWD/scripts:/app/scripts:ro" \
+			-v "$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots}:$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots}" \
 			app python -m scripts.paper_trading \
 			$(if $(ticker),--ticker "$(ticker)",--screening) \
 			$(if $(url),--forseti-url "$(url)",) \
@@ -224,13 +237,17 @@ paper-trade: check-compose
 			$(if $(json),--json,))
 
 paper-screen-trade: check-compose
+	@mkdir -p "$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots}"
 	$(DOCKER_COMPOSE) run --rm --no-deps --env-from-file .env \
 		$(if $(ALPACA_PAPER_API_KEY),-e ALPACA_PAPER_API_KEY,) \
 		$(if $(ALPACA_PAPER_API_SECRET),-e ALPACA_PAPER_API_SECRET,) \
 		$(if $(ALPACA_PAPER_BASE_URL),-e ALPACA_PAPER_BASE_URL,) \
+		$(if $(FORSETI_API_BASE_URL),-e FORSETI_API_BASE_URL,) \
 		$(if $(FORSETI_API_BEARER_TOKEN),-e FORSETI_API_BEARER_TOKEN,) \
 		$(if $(FORSETI_API_ID_TOKEN),-e FORSETI_API_ID_TOKEN,) \
+		-e FORSETI_PENDING_SNAPSHOT_DIR=$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots} \
 		-v "$$PWD/scripts:/app/scripts:ro" \
+		-v "$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots}:$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots}" \
 		app python -m scripts.paper_trading --screen-and-analyze --markdown \
 		$(if $(url),--forseti-url "$(url)",) \
 		$(if $(pipeline),--pipeline "$(pipeline)",) \
@@ -240,6 +257,20 @@ paper-screen-trade: check-compose
 		$(if $(allow_critic_penalty),--allow-critic-penalty,) \
 		$(if $(trading_days_only),--trading-days-only,) \
 		$(if $(skip_broker_check),--skip-broker-check,) \
+		$(if $(json),--json,)
+
+paper-replay-snapshots: check-compose
+	@mkdir -p "$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots}"
+	$(DOCKER_COMPOSE) run --rm --no-deps --env-from-file .env \
+		$(if $(FORSETI_API_BASE_URL),-e FORSETI_API_BASE_URL,) \
+		$(if $(FORSETI_API_BEARER_TOKEN),-e FORSETI_API_BEARER_TOKEN,) \
+		$(if $(FORSETI_API_ID_TOKEN),-e FORSETI_API_ID_TOKEN,) \
+		-e FORSETI_PENDING_SNAPSHOT_DIR=$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots} \
+		-v "$$PWD/scripts:/app/scripts:ro" \
+		-v "$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots}:$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots}" \
+		app python -m scripts.paper_trading \
+		--replay-pending-snapshot $(if $(file),"$(file)","$${FORSETI_PENDING_SNAPSHOT_DIR:-/tmp/forseti-pending-snapshots}") \
+		$(if $(url),--forseti-url "$(url)",) \
 		$(if $(json),--json,)
 
 paper-status: check-compose

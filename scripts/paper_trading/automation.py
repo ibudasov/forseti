@@ -1,38 +1,35 @@
 """Automated two-stage cloud screening -> enforced analysis -> Alpaca Paper Trading workflow."""
 from __future__ import annotations
 
-import re
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Callable, Literal, Protocol, Sequence
 from zoneinfo import ZoneInfo
 
 from scripts.paper_trading.alpaca_client import AlpacaApiError
 from scripts.paper_trading.forseti_client import ForsetiApiError
 from scripts.paper_trading.models import (
+    AccountMode,
     AccountSnapshot,
     AutoRunReport,
     ExecutionItemResult,
     ScreeningSummary,
     TimeInForce,
     TradeSignal,
+    format_backtest_metrics_brief,
     format_decimal,
+    redact_public_text,
 )
 from scripts.paper_trading.planner import (
     SignalParseError,
     extract_screening_summary,
     parse_forseti_payload,
 )
-from scripts.paper_trading.runner import PaperBroker, execute_signals
+from scripts.paper_trading.runner import ForsetiBacktestClient, PaperBroker, execute_signals
 
 ET_ZONE = ZoneInfo("America/New_York")
-
-_URL_RE = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://\S+")
-_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?")
-_PROJECT_NUMBER_RE = re.compile(r"(projects/)\d+")
-_LONG_NUMBER_RE = re.compile(r"(?<!\.)\b\d{9,}\b")
 
 
 class ForsetiReader(Protocol):
@@ -64,15 +61,6 @@ def is_xnys_trading_day(target_date: date) -> bool:
     return bool(calendar.is_session(pd.Timestamp(target_date)))
 
 
-def redact_public_text(text: str) -> str:
-    """Scrub URLs, emails, JWT tokens, and project numbers before publishing to public CI summaries."""
-    scrubbed = _URL_RE.sub("[url]", text)
-    scrubbed = _EMAIL_RE.sub("[email]", scrubbed)
-    scrubbed = _JWT_RE.sub("[token]", scrubbed)
-    scrubbed = _PROJECT_NUMBER_RE.sub(r"\1[project-number]", scrubbed)
-    return _LONG_NUMBER_RE.sub("[id]", scrubbed)
-
-
 def run_screen_and_trade(
     *,
     forseti: ForsetiReader,
@@ -85,6 +73,9 @@ def run_screen_and_trade(
     trading_days_only: bool = False,
     now_utc: datetime | None = None,
     trading_day_checker: Callable[[date], bool] = is_xnys_trading_day,
+    account_mode: AccountMode = "paper",
+    as_of_date: date | None = None,
+    pending_snapshot_dir: Path | None = None,
 ) -> AutoRunReport:
     """Execute the full two-stage screening -> agentic analysis -> Alpaca Paper loop."""
     timestamp = now_utc or datetime.now(timezone.utc)
@@ -120,6 +111,7 @@ def run_screen_and_trade(
         )
 
     analyzed = _analyze_candidates(forseti, screening.trade_candidates, pipeline=pipeline)
+    backtest_client = forseti if isinstance(forseti, ForsetiBacktestClient) else None
     execution_report = execute_signals(
         analyzed,
         broker=broker,
@@ -127,6 +119,10 @@ def run_screen_and_trade(
         time_in_force=time_in_force,
         allow_duplicate=allow_duplicate,
         require_clean_critic=require_clean_critic,
+        forseti=backtest_client,
+        account_mode=account_mode,
+        as_of_date=as_of_date,
+        pending_snapshot_dir=pending_snapshot_dir,
     )
     account_after = _capture_account_snapshot(broker, notes)
     return AutoRunReport(
@@ -162,10 +158,15 @@ def render_auto_markdown(report: AutoRunReport) -> str:
         lines.extend(_render_analysis_markdown(report.analyzed_signals))
     if report.execution_report is not None:
         lines.extend(_render_execution_markdown(report.execution_report.results))
+        lines.extend(_render_backtest_snapshots_markdown(report.execution_report.results))
     if report.account_after is not None:
         lines.extend(_render_account_markdown(report.account_after))
-    if report.notes:
-        lines.extend(["", "### Notes", *[f"- {note}" for note in report.notes]])
+    all_notes = [
+        *(report.execution_report.notes if report.execution_report is not None else ()),
+        *report.notes,
+    ]
+    if all_notes:
+        lines.extend(["", "### Notes", *[f"- {note}" for note in all_notes]])
 
     return redact_public_text("\n".join(lines) + "\n")
 
@@ -323,3 +324,42 @@ def _render_account_markdown(account: AccountSnapshot) -> list[str]:
             f"{price} tif={order.time_in_force} status={order.status}"
         )
     return lines
+
+
+def _render_backtest_snapshots_markdown(results: Sequence[ExecutionItemResult]) -> list[str]:
+    snapshot_items = [
+        item for item in results if item.backtest_snapshot is not None or item.backtest_warning is not None
+    ]
+    if not snapshot_items:
+        return []
+    lines = [
+        "",
+        "### Backtest Snapshots",
+        "",
+        "| Ticker | Mode | Client Order ID | Symbol Summary | Portfolio Summary | Status |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    seen_caveats: list[str] = []
+    for item in snapshot_items:
+        lines.append(_format_snapshot_markdown_row(item, seen_caveats))
+    for caveat in seen_caveats:
+        lines.append(f"- **Survivorship caveat:** {caveat}")
+    return lines
+
+
+def _format_snapshot_markdown_row(item: ExecutionItemResult, seen_caveats: list[str]) -> str:
+    snap = item.backtest_snapshot
+    if snap is not None:
+        if snap.survivorship_caveat and snap.survivorship_caveat not in seen_caveats:
+            seen_caveats.append(snap.survivorship_caveat)
+        symbol_text = format_backtest_metrics_brief(snap.symbol_summary)
+        portfolio_text = format_backtest_metrics_brief(snap.portfolio_summary)
+        status_text = item.backtest_warning or "persisted"
+        return (
+            f"| `{snap.ticker}` | `{snap.account_mode}` | `{snap.client_order_id}` | "
+            f"{symbol_text} | {portfolio_text} | `{status_text}` |"
+        )
+    client_id = item.plan.client_order_id if item.plan is not None else "n/a"
+    warning_text = item.backtest_warning or "pending"
+    pending_note = f"pending (`{item.pending_snapshot_path}`)" if item.pending_snapshot_path else "pending"
+    return f"| `{item.ticker}` | `paper` | `{client_id}` | — | — | `{warning_text}` ({pending_note}) |"

@@ -374,3 +374,154 @@ class AgentRunStep(SQLModel, table=True):
     retries: int = Field(default=0, nullable=False)
     output: Optional[Dict[str, Any]] = Field(default=None, sa_column=Column(JSONB, nullable=True))
     skip_reason: Optional[str] = Field(default=None, sa_column=Column(sa.String(length=255), nullable=True))
+
+
+class StrategyBacktestRun(SQLModel, table=True):
+    __tablename__ = "strategy_backtest_runs"
+    __table_args__ = (
+        sa.UniqueConstraint(
+            "scope_key",
+            "start_date",
+            "as_of_date",
+            "engine_version",
+            "strategy_config_hash",
+            name="uq_strategy_backtest_runs_cache",
+        ),
+    )
+
+    run_id: str = Field(sa_column=Column(sa.String(length=36), primary_key=True))
+    mode: str = Field(
+        sa_column=Column(
+            sa.String(length=16),
+            sa.CheckConstraint(
+                "mode IN ('single_ticker', 'portfolio')",
+                name="ck_strategy_backtest_runs_mode",
+            ),
+            nullable=False,
+        )
+    )
+    scope_key: str = Field(sa_column=Column(sa.String(length=64), nullable=False))
+    ticker: Optional[str] = Field(
+        default=None,
+        sa_column=Column(sa.String(length=16), nullable=True, index=True),
+    )
+    start_date: date = Field(sa_column=Column(sa.Date(), nullable=False))
+    as_of_date: date = Field(sa_column=Column(sa.Date(), nullable=False, index=True))
+    engine_version: str = Field(sa_column=Column(sa.String(length=64), nullable=False))
+    strategy_config_hash: str = Field(
+        sa_column=Column(sa.String(length=64), nullable=False, index=True)
+    )
+    strategy_config: Dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False),
+    )
+    cost_model: Dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False),
+    )
+    survivorship_caveat: str = Field(sa_column=Column(sa.Text(), nullable=False))
+    total_trades: int = Field(sa_column=Column(sa.Integer(), nullable=False))
+    win_rate: Optional[Decimal] = Field(
+        default=None,
+        sa_column=Column(sa.Numeric(8, 6), nullable=True),
+    )
+    gross_return_pct: Decimal = Field(sa_column=Column(sa.Numeric(12, 6), nullable=False))
+    net_return_after_costs_pct: Decimal = Field(
+        sa_column=Column(sa.Numeric(12, 6), nullable=False)
+    )
+    total_costs_eur: Decimal = Field(sa_column=Column(sa.Numeric(14, 4), nullable=False))
+    max_drawdown_eur: Decimal = Field(sa_column=Column(sa.Numeric(14, 4), nullable=False))
+    max_drawdown_pct: Decimal = Field(sa_column=Column(sa.Numeric(10, 6), nullable=False))
+    phase1_drawdown_cap_eur: Decimal = Field(
+        sa_column=Column(sa.Numeric(14, 4), nullable=False)
+    )
+    exceeded_drawdown_cap: bool = Field(sa_column=Column(sa.Boolean(), nullable=False))
+    ending_equity_eur: Decimal = Field(sa_column=Column(sa.Numeric(14, 4), nullable=False))
+    metrics_summary: Dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False),
+    )
+    created_at: datetime = Field(
+        default_factory=_utc_now,
+        sa_column=Column(sa.DateTime(timezone=True), nullable=False, default=_utc_now),
+    )
+
+
+class TradeBacktestSnapshot(SQLModel, table=True):
+    __tablename__ = "trade_backtest_snapshots"
+    __table_args__ = (
+        sa.UniqueConstraint(
+            "client_order_id",
+            name="uq_trade_backtest_snapshots_client_order_id",
+        ),
+    )
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    client_order_id: str = Field(sa_column=Column(sa.String(length=128), nullable=False))
+    account_mode: str = Field(
+        sa_column=Column(
+            sa.String(length=16),
+            sa.CheckConstraint(
+                "account_mode IN ('paper', 'live')",
+                name="ck_trade_backtest_snapshots_account_mode",
+            ),
+            nullable=False,
+        )
+    )
+    ticker: str = Field(sa_column=Column(sa.String(length=16), nullable=False, index=True))
+    broker_order_id: Optional[str] = Field(
+        default=None,
+        sa_column=Column(sa.String(length=128), nullable=True),
+    )
+    trace_id: Optional[str] = Field(
+        default=None,
+        sa_column=Column(sa.String(length=64), nullable=True, index=True),
+    )
+    agent_run_id: Optional[str] = Field(
+        default=None,
+        sa_column=Column(sa.String(length=36), nullable=True),
+    )
+    symbol_backtest_run_id: str = Field(
+        sa_column=Column(
+            sa.String(length=36),
+            sa.ForeignKey("strategy_backtest_runs.run_id"),
+            nullable=False,
+            index=True,
+        )
+    )
+    portfolio_backtest_run_id: str = Field(
+        sa_column=Column(
+            sa.String(length=36),
+            sa.ForeignKey("strategy_backtest_runs.run_id"),
+            nullable=False,
+            index=True,
+        )
+    )
+    as_of_date: date = Field(sa_column=Column(sa.Date(), nullable=False, index=True))
+    engine_version: str = Field(sa_column=Column(sa.String(length=64), nullable=False))
+    strategy_config_hash: str = Field(sa_column=Column(sa.String(length=64), nullable=False))
+    order_plan: Dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False),
+    )
+    symbol_summary: Dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False),
+    )
+    portfolio_summary: Dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False),
+    )
+    survivorship_caveat: str = Field(sa_column=Column(sa.Text(), nullable=False))
+    submitted_at: Optional[datetime] = Field(
+        default=None,
+        sa_column=Column(sa.DateTime(timezone=True), nullable=True),
+    )
+    created_at: datetime = Field(
+        default_factory=_utc_now,
+        sa_column=Column(sa.DateTime(timezone=True), nullable=False, default=_utc_now),
+    )
+    updated_at: datetime = Field(
+        default_factory=_utc_now,
+        sa_column=Column(sa.DateTime(timezone=True), nullable=False, default=_utc_now),
+    )

@@ -1,6 +1,7 @@
 """Offline unit and CLI tests for scripts.paper_trading (no live network calls)."""
 from __future__ import annotations
 
+import ast
 import io
 import json
 from datetime import date, datetime, timezone
@@ -27,6 +28,7 @@ from scripts.paper_trading import (
     SignalParseError,
     SkippedSignal,
     SubmittedOrder,
+    TradeBacktestSnapshotSummary,
     UnsafeBrokerUrlError,
     build_order_plan,
     extract_screening_summary,
@@ -34,6 +36,7 @@ from scripts.paper_trading import (
     redact_public_text,
     render_auto_markdown,
     run_screen_and_trade,
+    sanitize_snapshot_payload,
     validate_paper_base_url,
 )
 from scripts.paper_trading import __main__ as cli_main
@@ -1146,4 +1149,503 @@ def test_ops_workflow_schedules_and_gates_paper_trade_job():
 
     assert steps[-1]["name"] == "Remove runner-local captures"
     assert steps[-1]["if"] == "always()"
+    assert steps[-1]["run"].strip() == "rm -f paper-trade-report.md"
+
+
+# ---------------------------------------------------------------------------
+# Trade-time backtest snapshot capture, fallback artifacts, replay & redaction
+# ---------------------------------------------------------------------------
+
+
+def _sample_snapshot_response(
+    *,
+    ticker: str = "NVDA",
+    client_order_id: str = "forseti-nvda-trace-nvda-001",
+    account_mode: str = "paper",
+    exceeded_cap: bool = False,
+) -> dict[str, Any]:
+    return {
+        "id": 42,
+        "client_order_id": client_order_id,
+        "account_mode": account_mode,
+        "ticker": ticker,
+        "broker_order_id": "ord-1",
+        "trace_id": "trace-nvda-001",
+        "agent_run_id": None,
+        "symbol_backtest_run_id": "run-symbol-1234567890",
+        "portfolio_backtest_run_id": "run-portfolio-1234567890",
+        "as_of_date": "2026-12-09",
+        "engine_version": "v1.rules.0",
+        "strategy_config_hash": "a" * 64,
+        "order_plan": {"symbol": ticker, "qty": 7},
+        "symbol_summary": {
+            "total_trades": 12,
+            "win_rate": "0.6667",
+            "net_return_after_costs_pct": "14.25",
+            "max_drawdown_eur": "240.00",
+            "phase1_drawdown_cap_eur": "1000.00",
+            "exceeded_drawdown_cap": exceeded_cap,
+        },
+        "portfolio_summary": {
+            "total_trades": 38,
+            "win_rate": "0.5833",
+            "net_return_after_costs_pct": "22.10",
+            "max_drawdown_eur": "1150.00" if exceeded_cap else "410.00",
+            "phase1_drawdown_cap_eur": "1000.00",
+            "exceeded_drawdown_cap": exceeded_cap,
+        },
+        "survivorship_caveat": "Active UNIVERSE excludes delisted equities (survivorship bias).",
+        "submitted_at": "2026-12-09T14:30:00Z",
+        "created_at": "2026-12-09T14:30:01Z",
+        "updated_at": "2026-12-09T14:30:01Z",
+    }
+
+
+def test_scripts_paper_trading_has_zero_app_imports():
+    package_dir = Path(__file__).resolve().parents[1] / "scripts/paper_trading"
+    for py_file in sorted(package_dir.glob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert not alias.name.startswith("app"), f"{py_file.name} imports {alias.name}"
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                assert not node.module.startswith("app"), f"{py_file.name} imports {node.module}"
+
+
+def test_forseti_client_snapshot_endpoints_and_base_url_redaction():
+    captured_requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_requests.append(request)
+        if request.method == "POST" and request.url.path == "/backtests/trade-snapshots":
+            body = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json=_sample_snapshot_response(
+                    ticker=body["ticker"],
+                    client_order_id=body["client_order_id"],
+                    account_mode=body["account_mode"],
+                ),
+            )
+        if request.method == "GET" and request.url.path == "/backtests/trade-snapshots":
+            return httpx.Response(200, json={"items": [_sample_snapshot_response()], "total": 1})
+        return httpx.Response(404, json={"detail": "not_found"})
+
+    with ForsetiApiClient(
+        "https://forseti-api-private.a.run.app",
+        bearer_token="id-token-value",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        created = client.persist_trade_snapshot(
+            {"client_order_id": "forseti-nvda-1", "account_mode": "paper", "ticker": "NVDA"}
+        )
+        listed = client.list_trade_snapshots(ticker="NVDA", account_mode="paper", limit=10)
+
+    assert created["id"] == 42
+    assert listed["total"] == 1
+    assert captured_requests[0].headers["Authorization"] == "Bearer id-token-value"
+    assert captured_requests[1].url.params["ticker"] == "NVDA"
+    assert captured_requests[1].url.params["account_mode"] == "paper"
+    assert captured_requests[1].url.params["limit"] == "10"
+
+    def fail_transport(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("timed out")
+
+    with ForsetiApiClient(
+        "https://forseti-api-secret-xyz.a.run.app",
+        transport=httpx.MockTransport(fail_transport),
+    ) as client:
+        with pytest.raises(ForsetiApiError) as exc_info:
+            client.persist_trade_snapshot({"client_order_id": "x", "account_mode": "paper", "ticker": "NVDA"})
+    assert "forseti-api-secret-xyz.a.run.app" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("account_mode", ["paper", "live"], ids=["mode_paper", "mode_live"])
+def test_execute_signals_persists_trade_snapshot_and_renders_summary(account_mode: str):
+    captured_payloads: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/backtests/trade-snapshots"
+        body = json.loads(request.content.decode("utf-8"))
+        captured_payloads.append(body)
+        return httpx.Response(
+            200,
+            json=_sample_snapshot_response(
+                ticker=body["ticker"],
+                client_order_id=body["client_order_id"],
+                account_mode=body["account_mode"],
+            ),
+        )
+
+    broker = FakeBroker()
+    raw = _sample_trade_response(ticker="NVDA")
+    raw["warnings"] = [
+        "checked https://forseti-internal.a.run.app by user@example.com with PKABCDEFGHIJKLMNOP12"
+    ]
+    signals = parse_forseti_payload(raw)
+
+    with ForsetiApiClient("https://forseti.local", transport=httpx.MockTransport(handler)) as forseti:
+        report = execute_signals(
+            signals,
+            broker=broker,
+            execute=True,
+            forseti=forseti,
+            account_mode="live" if account_mode == "live" else "paper",
+            as_of_date=date(2026, 12, 9),
+        )
+
+    assert len(captured_payloads) == 1
+    sent = captured_payloads[0]
+    assert sent["account_mode"] == account_mode
+    assert sent["ticker"] == "NVDA"
+    assert sent["client_order_id"] == "forseti-nvda-trace-nvda-001"
+    assert sent["as_of_date"] == "2026-12-09"
+    assert "account_number" not in json.dumps(sent)
+    assert "forseti-internal.a.run.app" not in json.dumps(sent)
+    assert "PKABCDEFGHIJKLMNOP12" not in json.dumps(sent)
+
+    item = report.results[0]
+    assert item.outcome == "submitted"
+    assert isinstance(item.backtest_snapshot, TradeBacktestSnapshotSummary)
+    assert item.backtest_snapshot.account_mode == account_mode
+    assert item.backtest_snapshot.symbol_summary["total_trades"] == 12
+    assert item.backtest_snapshot.portfolio_summary["total_trades"] == 38
+    assert item.backtest_warning is None
+
+    rendered = render_execution_report(report)
+    assert "Backtest Snapshots:" in rendered
+    assert "forseti-nvda-trace-nvda-001" in rendered
+    assert "12 trades, win_rate=66.7%, net_return=14.25%, max_dd=€240.00 vs €1,000 cap (ok)" in rendered
+    assert "38 trades, win_rate=58.3%, net_return=22.10%, max_dd=€410.00 vs €1,000 cap (ok)" in rendered
+    assert "Active UNIVERSE excludes delisted equities" in rendered
+    assert "forseti-internal.a.run.app" not in rendered
+    assert "PKABCDEFGHIJKLMNOP12" not in rendered
+
+
+def test_execute_signals_writes_redacted_fallback_artifact_on_snapshot_failure(tmp_path: Path):
+    def fail_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"detail": "upstream unavailable at https://forseti-secret.a.run.app"})
+
+    broker = FakeBroker()
+    raw = _sample_trade_response(ticker="NVDA", trace_id="trace-nvda-999")
+    raw["warnings"] = ["Bearer my-secret-bearer-token PKABCDEFGHIJKLMNOP12 user@example.com"]
+    signals = parse_forseti_payload(raw)
+
+    with ForsetiApiClient(
+        "https://forseti-secret.a.run.app",
+        bearer_token="Bearer top-secret-token",
+        transport=httpx.MockTransport(fail_handler),
+    ) as forseti:
+        report = execute_signals(
+            signals,
+            broker=broker,
+            execute=True,
+            forseti=forseti,
+            pending_snapshot_dir=tmp_path,
+        )
+
+    assert len(broker.submitted_plans) == 1
+    assert report.has_failures is False
+    item = report.results[0]
+    assert item.outcome == "submitted"
+    assert item.backtest_snapshot is None
+    assert item.backtest_warning == "backtest_persist_failed"
+    assert item.pending_snapshot_path is not None
+
+    artifact_path = Path(item.pending_snapshot_path)
+    assert artifact_path.exists()
+    assert artifact_path.parent == tmp_path
+    assert artifact_path.name == "pending-forseti-nvda-trace-nvda-999.json"
+
+    artifact_text = artifact_path.read_text(encoding="utf-8")
+    artifact_json = json.loads(artifact_text)
+    assert artifact_json["client_order_id"] == "forseti-nvda-trace-nvda-999"
+    assert artifact_json["account_mode"] == "paper"
+    assert artifact_json["ticker"] == "NVDA"
+    for forbidden in (
+        "PA3PAPER001",
+        "account_number",
+        "forseti-secret.a.run.app",
+        "my-secret-bearer-token",
+        "top-secret-token",
+        "PKABCDEFGHIJKLMNOP12",
+        "user@example.com",
+    ):
+        assert forbidden not in artifact_text
+
+    expected_hint = (
+        f"python -m scripts.paper_trading --replay-pending-snapshot {artifact_path} "
+        '--forseti-url "$FORSETI_API_BASE_URL"'
+    )
+    assert any("backtest_persist_failed" in note and expected_hint in note for note in report.notes)
+    rendered = render_execution_report(report)
+    assert "backtest_persist_failed" in rendered
+    assert expected_hint in rendered
+    assert "forseti-secret.a.run.app" not in rendered
+
+
+def test_run_screen_and_trade_persists_snapshot_and_renders_redacted_markdown(tmp_path: Path):
+    clean_resp = _sample_trade_response(
+        ticker="CLEAN",
+        entry_range=[100.0, 102.0],
+        stop_loss=92.0,
+        take_profit=[128.0, 120.0],
+        position_size_eur=510.0,
+        trace_id="trace-clean-001",
+    )
+    clean_resp["warnings"] = ["Bearer leak-bearer-123 AKABCDEFGHIJKLMNOP99"]
+    snapshot_calls: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/screening":
+            return httpx.Response(200, json={
+                "generated_at": "2026-12-09T00:15:00Z",
+                "engine_version": "v1.rules.0",
+                "items": [{
+                    "ticker": "CLEAN",
+                    "status": "ok",
+                    "decision": "trade",
+                    "checklist_score": 10,
+                    "entry_range": [100.0, 102.0],
+                    "stop_loss": 92.0,
+                    "take_profit": [128.0, 120.0],
+                    "position_size_eur": 510.0,
+                    "confidence": 0.9,
+                    "warnings": [],
+                }],
+            })
+        if request.method == "POST" and request.url.path == "/analyze":
+            return httpx.Response(200, json=clean_resp)
+        if request.method == "POST" and request.url.path == "/backtests/trade-snapshots":
+            body = json.loads(request.content.decode("utf-8"))
+            snapshot_calls.append(body)
+            return httpx.Response(
+                200,
+                json=_sample_snapshot_response(
+                    ticker=body["ticker"],
+                    client_order_id=body["client_order_id"],
+                    exceeded_cap=True,
+                ),
+            )
+        return httpx.Response(404)
+
+    broker = FakeBroker()
+    with ForsetiApiClient("https://forseti-api.a.run.app", transport=httpx.MockTransport(handler)) as forseti:
+        report = run_screen_and_trade(
+            forseti=forseti,
+            broker=broker,
+            execute=True,
+            pending_snapshot_dir=tmp_path,
+        )
+
+    assert len(snapshot_calls) == 1
+    assert report.execution_report is not None
+    assert report.execution_report.results[0].backtest_snapshot is not None
+
+    md = render_auto_markdown(report)
+    assert "### Backtest Snapshots" in md
+    assert "`CLEAN`" in md
+    assert "`paper`" in md
+    assert "forseti-clean-trace-clean-001" in md
+    assert "EXCEEDED" in md
+    assert "€1,000 cap" in md
+    assert "Active UNIVERSE excludes delisted equities" in md
+    for leaked in ("leak-bearer-123", "AKABCDEFGHIJKLMNOP99", "forseti-api.a.run.app", "PA3PAPER001"):
+        assert leaked not in md
+
+
+def test_redact_public_text_and_sanitize_snapshot_payload():
+    raw = (
+        "Bearer opaque-token_123.abc PK1234567890ABCDEF AK9876543210ZYXWVU "
+        "https://forseti-api.a.run.app user@example.com "
+        "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig projects/123456789012 id=987654321012"
+    )
+    scrubbed = redact_public_text(raw)
+    for secret in (
+        "opaque-token_123.abc",
+        "PK1234567890ABCDEF",
+        "AK9876543210ZYXWVU",
+        "a.run.app",
+        "user@example.com",
+        "eyJhbGciOi",
+        "123456789012",
+        "987654321012",
+    ):
+        assert secret not in scrubbed
+
+    sanitized = sanitize_snapshot_payload(
+        {
+            "client_order_id": "forseti-nvda-123456789012",
+            "broker_order_id": "987654321012",
+            "order_id": "987654321012",
+            "account_number": "PA3SECRET",
+            "api_key": "PK1234567890ABCDEF",
+            "nested": {
+                "APCA-API-SECRET-KEY": "secret",
+                "note": "Bearer raw-bearer-token https://private.a.run.app",
+            },
+        }
+    )
+    assert sanitized["client_order_id"] == "forseti-nvda-123456789012"
+    assert sanitized["broker_order_id"] == "987654321012"
+    assert sanitized["order_id"] == "987654321012"
+    assert "account_number" not in sanitized
+    assert "api_key" not in sanitized
+    assert "APCA-API-SECRET-KEY" not in sanitized["nested"]
+    assert "raw-bearer-token" not in sanitized["nested"]["note"]
+    assert "private.a.run.app" not in sanitized["nested"]["note"]
+
+
+def test_cli_execute_persists_snapshots_and_redacts_json_and_replay_never_calls_alpaca(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    monkeypatch.setenv("FORSETI_API_BASE_URL", "https://forseti-private.a.run.app")
+    monkeypatch.setenv("FORSETI_API_ID_TOKEN", "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJ0ZXN0In0.sig")
+    monkeypatch.setenv("ALPACA_PAPER_API_KEY", "PK1234567890ABCDEF")
+    monkeypatch.setenv("ALPACA_PAPER_API_SECRET", "SECRET-VAL")
+    monkeypatch.setenv("FORSETI_PENDING_SNAPSHOT_DIR", str(tmp_path))
+
+    fail_snapshots = True
+    snapshot_requests: list[dict[str, Any]] = []
+    alpaca_post_orders: list[dict[str, Any]] = []
+
+    def forseti_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/analyze":
+            resp = _sample_trade_response(ticker="NVDA")
+            resp["warnings"] = ["Bearer cli-secret-token https://forseti-private.a.run.app"]
+            return httpx.Response(200, json=resp)
+        if request.url.path == "/backtests/trade-snapshots":
+            body = json.loads(request.content.decode("utf-8"))
+            snapshot_requests.append(body)
+            if fail_snapshots:
+                return httpx.Response(503, json={"detail": "down"})
+            return httpx.Response(
+                200,
+                json=_sample_snapshot_response(
+                    ticker=body["ticker"],
+                    client_order_id=body["client_order_id"],
+                ),
+            )
+        return httpx.Response(404)
+
+    def alpaca_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v2/account":
+            return httpx.Response(200, json={
+                "account_number": "PA3CLI",
+                "status": "ACTIVE",
+                "currency": "USD",
+                "buying_power": "50000.00",
+                "cash": "50000.00",
+                "equity": "50000.00",
+                "portfolio_value": "50000.00",
+                "trading_blocked": False,
+                "account_blocked": False,
+            })
+        if request.url.path in ("/v2/positions", "/v2/orders") and request.method == "GET":
+            return httpx.Response(200, json=[])
+        if request.method == "POST" and request.url.path == "/v2/orders":
+            body = json.loads(request.content.decode("utf-8"))
+            alpaca_post_orders.append(body)
+            return httpx.Response(200, json={
+                "id": "ord-cli-1",
+                "client_order_id": body["client_order_id"],
+                "symbol": body["symbol"],
+                "status": "accepted",
+                "qty": body["qty"],
+                "limit_price": body["limit_price"],
+                "legs": [{}, {}],
+            })
+        return httpx.Response(404)
+
+    original_forseti = cli_main.ForsetiApiClient
+    original_alpaca = cli_main.AlpacaPaperClient
+    monkeypatch.setattr(
+        cli_main,
+        "ForsetiApiClient",
+        lambda base_url, **kwargs: original_forseti(base_url, transport=httpx.MockTransport(forseti_handler), **kwargs),
+    )
+    monkeypatch.setattr(
+        cli_main,
+        "AlpacaPaperClient",
+        lambda creds, **kwargs: original_alpaca(creds, transport=httpx.MockTransport(alpaca_handler), **kwargs),
+    )
+
+    input_file = tmp_path / "signal.json"
+    signal_payload = _sample_trade_response(ticker="NVDA")
+    signal_payload["warnings"] = ["Bearer cli-secret-token https://forseti-private.a.run.app"]
+    input_file.write_text(json.dumps(signal_payload), encoding="utf-8")
+
+    # 1. Execute from --input-file when snapshot API is down -> writes pending artifact and scrubs --json output
+    exit_code = cli_main.main([
+        "--input-file", str(input_file),
+        "--execute",
+        "--pending-snapshot-dir", str(tmp_path),
+        "--json",
+    ])
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert len(alpaca_post_orders) == 1
+    assert "cli-secret-token" not in captured.out
+    assert "forseti-private.a.run.app" not in captured.out
+    parsed_json = json.loads(captured.out)
+    assert parsed_json["results"][0]["outcome"] == "submitted"
+    assert parsed_json["results"][0]["backtest_warning"] == "backtest_persist_failed"
+    pending_file = Path(parsed_json["results"][0]["pending_snapshot_path"])
+    assert pending_file.exists()
+
+    # 2. Replay pending snapshot: must NEVER instantiate AlpacaPaperClient or call POST /v2/orders
+    def forbidden_alpaca(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("AlpacaPaperClient must never be instantiated during --replay-pending-snapshot")
+
+    monkeypatch.setattr(cli_main, "AlpacaPaperClient", forbidden_alpaca)
+    monkeypatch.delenv("ALPACA_PAPER_API_KEY", raising=False)
+    monkeypatch.delenv("ALPACA_PAPER_API_SECRET", raising=False)
+
+    # First replay fails (503) -> pending file stays on disk and CLI exits 1
+    fail_replay_code = cli_main.main(["--replay-pending-snapshot", str(pending_file)])
+    assert fail_replay_code == 1
+    assert pending_file.exists()
+    capsys.readouterr()
+
+    # Second replay succeeds (200) -> pending file is deleted and CLI exits 0
+    fail_snapshots = False
+    ok_replay_code = cli_main.main(["--replay-pending-snapshot", str(pending_file), "--json"])
+    replay_out = capsys.readouterr().out
+    assert ok_replay_code == 0
+    assert not pending_file.exists()
+    replay_json = json.loads(replay_out)
+    assert len(replay_json["replayed"]) == 1
+    assert replay_json["replayed"][0]["client_order_id"] == "forseti-nvda-trace-nvda-001"
+    assert len(alpaca_post_orders) == 1
+    assert len(snapshot_requests) == 3
+
+
+def test_makefile_and_ops_workflow_support_backtest_snapshots_and_replay():
+    makefile_text = (Path(__file__).resolve().parents[1] / "Makefile").read_text(encoding="utf-8")
+    assert "paper-replay-snapshots" in makefile_text.splitlines()[7]
+    assert "paper-replay-snapshots: check-compose" in makefile_text
+    assert makefile_text.count("FORSETI_PENDING_SNAPSHOT_DIR") >= 8
+    assert makefile_text.count("--forseti-url") >= 4
+    assert makefile_text.count("FORSETI_API_ID_TOKEN") >= 4
+
+    ops_path = Path(__file__).resolve().parents[1] / ".github/workflows/ops.yml"
+    workflow = yaml.safe_load(ops_path.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["paper_trade"]["steps"]
+    run_step = next(step for step in steps if step.get("name") == "Run cloud screening and paper trading")
+    assert run_step["env"]["FORSETI_PENDING_SNAPSHOT_DIR"] == "pending-backtest-snapshots"
+
+    upload_step = next(step for step in steps if step.get("name") == "Upload pending backtest snapshots")
+    assert upload_step["if"] == "always()"
+    assert upload_step["uses"] == "actions/upload-artifact@v7"
+    assert upload_step["with"]["path"] == "pending-backtest-snapshots/*.json"
+    assert upload_step["with"]["if-no-files-found"] == "ignore"
+
+    cleanup_pending = next(step for step in steps if step.get("name") == "Remove pending backtest snapshots")
+    assert cleanup_pending["if"] == "always()"
+    assert cleanup_pending["run"].strip() == "rm -rf pending-backtest-snapshots"
+
+    assert steps[-1]["name"] == "Remove runner-local captures"
     assert steps[-1]["run"].strip() == "rm -f paper-trade-report.md"

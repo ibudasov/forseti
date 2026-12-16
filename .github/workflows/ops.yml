@@ -312,6 +312,7 @@ jobs:
           ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
           ALPACA_PAPER_API_SECRET: ${{ secrets.ALPACA_PAPER_API_SECRET }}
           ALPACA_PAPER_BASE_URL: https://paper-api.alpaca.markets
+          FORSETI_PENDING_SNAPSHOT_DIR: pending-backtest-snapshots
         run: |
           set -euo pipefail
           args=(--screen-and-analyze --markdown --output paper-trade-report.md)
@@ -330,6 +331,16 @@ jobs:
           if [ -f paper-trade-report.md ]; then
             cat paper-trade-report.md >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Upload pending backtest snapshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pending-backtest-snapshots
+          path: pending-backtest-snapshots/*.json
+          if-no-files-found: ignore
+      - name: Remove pending backtest snapshots
+        if: always()
+        run: rm -rf pending-backtest-snapshots
       - name: Remove runner-local captures
         if: always()
         run: rm -f paper-trade-report.md

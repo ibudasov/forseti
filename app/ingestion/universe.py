@@ -10,6 +10,12 @@ from app.db.session import get_engine, get_session
 
 logger = logging.getLogger(__name__)
 
+SURVIVORSHIP_CAVEAT: str = (
+    "Survivorship bias caveat: Forseti's active UNIVERSE reflects currently listed securities "
+    "and excludes historically delisted, acquired, or bankrupt equities; historical backtest "
+    "results may therefore overstate realized returns."
+)
+
 
 @dataclass(frozen=True)
 class UniverseSecurity:

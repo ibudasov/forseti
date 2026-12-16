@@ -18,7 +18,7 @@ class ForsetiApiError(RuntimeError):
 
 
 class ForsetiApiClient:
-    """Thin client over Forseti POST /analyze and GET /screening endpoints."""
+    """Thin client over Forseti screening, analysis, and trade-snapshot backtest endpoints."""
 
     def __init__(
         self,
@@ -76,6 +76,36 @@ class ForsetiApiClient:
         if not isinstance(payload, dict):
             raise ForsetiApiError("GET /screening returned a non-object JSON payload.")
         return payload
+
+    def persist_trade_snapshot(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Call POST /backtests/trade-snapshots to persist a trade-time backtest snapshot."""
+        response_payload = self._request_json("POST", "/backtests/trade-snapshots", json_body=payload)
+        if not isinstance(response_payload, dict):
+            raise ForsetiApiError("POST /backtests/trade-snapshots returned a non-object JSON payload.")
+        return response_payload
+
+    def list_trade_snapshots(
+        self,
+        *,
+        ticker: str | None = None,
+        account_mode: str | None = None,
+        client_order_id: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Call GET /backtests/trade-snapshots and return the parsed JSON list response."""
+        params: dict[str, str] = {}
+        if ticker is not None:
+            params["ticker"] = ticker
+        if account_mode is not None:
+            params["account_mode"] = account_mode
+        if client_order_id is not None:
+            params["client_order_id"] = client_order_id
+        if limit is not None:
+            params["limit"] = str(limit)
+        response_payload = self._request_json("GET", "/backtests/trade-snapshots", params=params or None)
+        if not isinstance(response_payload, dict):
+            raise ForsetiApiError("GET /backtests/trade-snapshots returned a non-object JSON payload.")
+        return response_payload
 
     def _request_json(
         self,

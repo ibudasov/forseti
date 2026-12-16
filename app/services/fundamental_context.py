@@ -9,9 +9,9 @@ from typing import Callable, Optional, Sequence
 
 from app.db.models import DocumentChunk, FundamentalObservation, SourceType
 from app.db.repository import (
+    get_latest_fundamental,
     get_security,
     list_fundamental_observations,
-    list_fundamentals,
     summarize_document_coverage,
 )
 from app.domain.fundamentals import (
@@ -203,14 +203,7 @@ def _build_deterministic_result(
     currency: str,
     engine,
 ) -> DeterministicFundamentalAnalysis:
-    latest_fundamental = next(
-        (
-            row
-            for row in list_fundamentals(engine=engine, ticker=ticker)
-            if row.as_of_date <= as_of_date
-        ),
-        None,
-    )
+    latest_fundamental = get_latest_fundamental(ticker, engine=engine, as_of_date=as_of_date)
     snapshot = FundamentalSnapshotData(
         has_snapshot=latest_fundamental is not None,
         as_of_date=latest_fundamental.as_of_date if latest_fundamental is not None else None,
@@ -230,17 +223,12 @@ def _observations_as_of(
     as_of_date: date,
     engine,
 ) -> list[FundamentalObservation]:
-    observations = list_fundamental_observations(
+    return list_fundamental_observations(
         ticker,
         authoritative_only=True,
+        as_of_date=as_of_date,
         engine=engine,
     )
-    return [
-        observation
-        for observation in observations
-        if observation.period_end <= as_of_date
-        and (observation.filed_at is None or observation.filed_at <= as_of_date)
-    ]
 
 
 def _build_metric_series(
