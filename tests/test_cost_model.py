@@ -181,3 +181,46 @@ def test_model_token_pricing_wrapper_reads_catalog_rates():
     assert (pricing.input_usd_per_million_tokens, pricing.output_usd_per_million_tokens) == (0.10, 0.40)
     assert get_model_token_pricing("text-embedding-004", settings=settings()) is None
     assert get_model_token_pricing("mystery-model", settings=settings()) is None
+
+
+def test_default_critic_and_judge_models_are_priced_and_attributed_per_step():
+    from app.schemas.analyze import TraceStep
+    from app.services.trace_cost import model_for_agent, price_trace
+
+    default_settings = settings()
+    assert default_settings.GEMINI_MODEL == "gemini-2.5-flash-lite"
+    assert default_settings.CRITIC_MODEL == "gemini-2.5-flash"
+    assert default_settings.JUDGE_MODEL == "gemini-2.5-pro"
+    assert check_pricing_coverage(default_settings) == []
+    assert check_pricing_coverage(settings(CRITIC_MODEL="unknown-critic")) == ["unknown-critic"]
+    assert check_pricing_coverage(settings(JUDGE_MODEL="unknown-judge")) == ["unknown-judge"]
+
+    assert model_for_agent("fundamental_analyst", default_settings) == "gemini-2.5-flash-lite"
+    assert model_for_agent("critic_guardrail", default_settings) == "gemini-2.5-flash"
+
+    steps = [
+        TraceStep(
+            sequence=1,
+            agent_name="fundamental_analyst",
+            status="completed",
+            token_usage={"prompt_token_count": 1_000_000},
+        ),
+        TraceStep(
+            sequence=2,
+            agent_name="critic_guardrail",
+            status="completed",
+            token_usage={"prompt_token_count": 1_000_000},
+        ),
+    ]
+    estimate, breakdown = price_trace(
+        steps,
+        {"prompt_token_count": 2_000_000},
+        settings=default_settings,
+    )
+    assert estimate.status == "priced"
+    assert estimate.usd == pytest.approx(0.10 + 0.30)
+    models_by_step = {line["step"]: line["model"] for line in breakdown["lines"]}
+    assert models_by_step == {
+        "1:fundamental_analyst": "gemini-2.5-flash-lite",
+        "2:critic_guardrail": "gemini-2.5-flash",
+    }

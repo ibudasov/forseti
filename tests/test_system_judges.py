@@ -1076,3 +1076,41 @@ def test_judge_d_position_swapping_tie_asymmetries(forward_pref: str, swapped_pr
     assert result.position_consistent is False
     assert result.winner == "inconsistent"
     assert judge_d_passed(result) is False
+
+
+def test_system_judge_panel_defaults_to_judge_model_and_preserves_order_concurrently(monkeypatch):
+    from app.settings import Settings
+    import app.services.system_judges as system_judges_module
+
+    monkeypatch.setattr(system_judges_module, "get_settings", lambda: Settings(_env_file=None))
+    live_default = SystemJudgePanel()
+    assert live_default.model_port.model_name == "gemini-2.5-pro"
+    assert live_default.max_workers == 3
+
+    override_panel = SystemJudgePanel(model_name="gemini-2.5-flash", max_workers=2)
+    assert override_panel.model_port.model_name == "gemini-2.5-flash"
+    assert override_panel.max_workers == 2
+
+    with pytest.raises(ValueError, match="max_workers"):
+        SystemJudgePanel(model_port=_ScriptedJudgeModel([]), max_workers=0)
+
+    class _StatelessPort:
+        model_name = "gemini-2.5-pro"
+
+        def generate(self, prompt: str, *, response_schema=None) -> ModelOutput:
+            del response_schema
+            payload = _pass_a() if "System Judge A" in prompt else _pass_c()
+            return ModelOutput(text=json.dumps(payload), token_usage={"prompt_token_count": 100, "candidates_token_count": 20})
+
+    traces = [
+        _sample_trace(with_tension=False, with_revision=False).model_copy(update={"run_id": f"run-{idx}"})
+        for idx in range(5)
+    ]
+    projections = [build_projection_from_trace(trace) for trace in traces]
+    concurrent_panel = SystemJudgePanel(model_port=_StatelessPort(), max_retries=0, max_workers=3)
+    report = concurrent_panel.evaluate_runs(projections)
+    assert report.versions.judge_model_name == "gemini-2.5-pro"
+    assert [run.run_id for run in report.runs] == [f"run-{idx}" for idx in range(5)]
+    assert report.metrics.overall_system_pass_rate == 1.0
+    assert report.metrics.token_usage["estimated_cost_usd"] is not None
+    assert report.metrics.token_usage["estimated_cost_usd"] > 0.0

@@ -17,7 +17,9 @@ EMBEDDING_STEP = "query_embeddings"
 
 
 def model_for_agent(agent_name: str, settings: Settings) -> str:
-    """Return the Gemini model an agent runs on (all agents share GEMINI_MODEL today)."""
+    """Return the Gemini model an agent runs on."""
+    if agent_name == "critic_guardrail":
+        return settings.CRITIC_MODEL
     return settings.GEMINI_MODEL
 
 

@@ -629,3 +629,43 @@ def test_build_component_judge_input_excludes_prefix_overlaps_dedups_and_handles
     assert empty_report.metrics.evaluated_case_count == 0
     assert empty_report.metrics.claim_count == 0
     assert empty_report.metrics.semantic_faithfulness_rate == 1.0
+
+
+def test_component_judge_defaults_to_judge_model_setting_and_cli_override(monkeypatch):
+    from app.settings import Settings
+    import app.services.component_judge as component_judge_module
+
+    monkeypatch.setattr(component_judge_module, "get_settings", lambda: Settings(_env_file=None))
+    default_judge = ComponentJudge()
+    assert default_judge.model_port.model_name == "gemini-2.5-pro"
+
+    explicit_judge = ComponentJudge(model_name="gemini-2.5-flash")
+    assert explicit_judge.model_port.model_name == "gemini-2.5-flash"
+
+    monkeypatch.setattr(eval_script, "get_settings", lambda: Settings(_env_file=None, VERTEX_AI_PROJECT="proj-test"))
+    captured: dict[str, object] = {}
+
+    class _FakeGeminiJudge:
+        def __init__(
+            self,
+            *,
+            model_name: str,
+            vertex_project: str | None,
+            vertex_location: str,
+            temperature: float = 0.0,
+        ):
+            captured["model_name"] = model_name
+            self.model_name = model_name
+            usage = {"prompt_token_count": 5, "candidates_token_count": 5}
+            self._port = _StubModelPort(
+                [ModelOutput(text=_verdict_json(), token_usage=usage) for _ in range(11)],
+                model_name=model_name,
+            )
+
+        def generate(self, prompt: str) -> ModelOutput:
+            return self._port.generate(prompt)
+
+    monkeypatch.setattr(eval_script, "GeminiComponentJudgeModel", _FakeGeminiJudge)
+    exit_code = eval_script.main(["--component-judge", "--confirm-cost", "yes", "--json"])
+    assert exit_code == 0
+    assert captured["model_name"] == "gemini-2.5-pro"

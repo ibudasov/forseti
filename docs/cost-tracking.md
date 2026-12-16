@@ -17,8 +17,10 @@ reported as `unpriced`.
 | Query embeddings at analysis time | `VertexAIEmbeddingClient.usage` (`EmbeddingUsage.characters`), delta per run | Yes (`query_embeddings` line) |
 | Ingestion embeddings | Same counter; `ingest_ticker_with_cost()` returns `IngestionSummary.embedding_cost` | Yes, per ingestion |
 
-`MockEmbeddingClient` is never billed. Per-agent model overrides do not exist
-yet: every agent uses `GEMINI_MODEL` (`trace_cost.model_for_agent`).
+`MockEmbeddingClient` is never billed. Specialists and the Decision Synthesizer
+use `GEMINI_MODEL`, the Critic (`critic_guardrail`) uses `CRITIC_MODEL`
+(`trace_cost.model_for_agent`), and post-hoc Component/System/Calibration LLM
+judges use `JUDGE_MODEL`.
 
 ## How pricing works
 
@@ -35,7 +37,8 @@ yet: every agent uses `GEMINI_MODEL` (`trace_cost.model_for_agent`).
   `priced`, `partially_priced` or `unpriced`. An unknown model logs one
   `pricing_missing:<model>` warning per process.
 * `check_pricing_coverage(settings)` runs at API startup and logs an ERROR (not
-  fatal) when `GEMINI_MODEL` or `EMBEDDING_MODEL` has no catalog entry.
+  fatal) when `GEMINI_MODEL`, `CRITIC_MODEL`, `JUDGE_MODEL`, or `EMBEDDING_MODEL`
+  has no catalog entry.
 * `app/services/token_pricing.py` keeps its public functions as wrappers.
 * `MODEL_PRICING_USD_PER_MILLION` is an optional env override for experiments
   (`{"model": {"input": 0.1, "output": 0.4}}`). It marks the version with

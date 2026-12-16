@@ -130,7 +130,7 @@ class Critic:
     ) -> None:
         settings = get_settings()
         self.model_port = model_port or GeminiCriticModel(
-            model_name=settings.GEMINI_MODEL,
+            model_name=settings.CRITIC_MODEL,
             vertex_project=settings.VERTEX_AI_PROJECT,
             vertex_location=settings.VERTEX_AI_LOCATION,
             temperature=settings.AGENT_MODEL_TEMPERATURE,

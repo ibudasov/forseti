@@ -93,6 +93,12 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = Field(
         default="gemini-2.5-flash-lite", validation_alias="GEMINI_MODEL"
     )
+    CRITIC_MODEL: str = Field(
+        default="gemini-2.5-flash", validation_alias="CRITIC_MODEL"
+    )
+    JUDGE_MODEL: str = Field(
+        default="gemini-2.5-pro", validation_alias="JUDGE_MODEL"
+    )
     MODEL_PRICING_USD_PER_MILLION: dict[str, dict[str, float]] = Field(
         default_factory=dict,
         validation_alias="MODEL_PRICING_USD_PER_MILLION",
