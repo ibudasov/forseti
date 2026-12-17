@@ -19,6 +19,7 @@ class SectorTag(str, enum.Enum):
     quantum = "quantum"
     robotics = "robotics"
     space = "space"
+    neocloud = "neocloud"
 
 
 class Decision(str, enum.Enum):
@@ -44,7 +45,8 @@ class Security(SQLModel, table=True):
         sa_column=Column(
             sa.String(length=32),
             sa.CheckConstraint(
-                "sector_tag IN ('ai','defence','nuclear','green_energy','quantum','robotics','space')",
+                "sector_tag IN ('ai','defence','nuclear','green_energy','quantum','robotics','space','neocloud')",
+                name="ck_security_sector_tag",
             ),
             nullable=False,
         )

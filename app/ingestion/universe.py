@@ -66,6 +66,14 @@ UNIVERSE: tuple[UniverseSecurity, ...] = (
     UniverseSecurity("ASTS", "AST SpaceMobile, Inc.", "NASDAQ", SectorTag.space),
     UniverseSecurity("SPCE", "Virgin Galactic Holdings, Inc.", "NYSE", SectorTag.space),
     UniverseSecurity("PL", "Planet Labs PBC", "NYSE", SectorTag.space),
+    UniverseSecurity("CRWV", "CoreWeave, Inc.", "NASDAQ", SectorTag.neocloud),
+    UniverseSecurity("NBIS", "Nebius Group N.V.", "NASDAQ", SectorTag.neocloud),
+    UniverseSecurity("WYFI", "WhiteFiber, Inc.", "NASDAQ", SectorTag.neocloud),
+    UniverseSecurity("IREN", "IREN Limited", "NASDAQ", SectorTag.neocloud),
+    UniverseSecurity("APLD", "Applied Digital Corporation", "NASDAQ", SectorTag.neocloud),
+    UniverseSecurity("CORZ", "Core Scientific, Inc.", "NASDAQ", SectorTag.neocloud),
+    UniverseSecurity("WULF", "TeraWulf Inc.", "NASDAQ", SectorTag.neocloud),
+    UniverseSecurity("CIFR", "Cipher Digital Inc.", "NASDAQ", SectorTag.neocloud),
 )
 
 

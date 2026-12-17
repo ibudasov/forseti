@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 
 from app.db.models import SourceType
@@ -72,3 +73,44 @@ def test_robotics_sector_proxy_uses_healthy_ticker_and_handles_none_fields(monke
     assert len(sector_result.documents) == 1
     assert sector_result.documents[0].ticker == "SYM"
     assert sector_result.coverage[0].detail == "sector_proxy:ISRG"
+
+
+def test_neocloud_sector_proxy_uses_crwv_for_nbis_and_handles_none_fields(monkeypatch):
+    assert SectorNewsIngestor.SECTOR_PROXY_TICKERS["neocloud"] == "CRWV"
+
+    captured_proxy: list[str] = []
+
+    class _FakeYFinance:
+        @staticmethod
+        def Ticker(symbol: str):
+            captured_proxy.append(symbol)
+            return SimpleNamespace(
+                news=[
+                    None,
+                    {
+                        "content": {
+                            "title": "GPU cloud capacity expands",
+                            "summary": "CoreWeave signs dedicated AI cluster lease.",
+                            "canonicalUrl": None,
+                            "clickThroughUrl": None,
+                            "provider": None,
+                            "pubDate": None,
+                        },
+                        "link": "https://finance.yahoo.com/news/crwv-capacity-1",
+                    },
+                ]
+            )
+
+    monkeypatch.setitem(sys.modules, "yfinance", _FakeYFinance)
+
+    result = SectorNewsIngestor("neocloud").fetch("NBIS")
+
+    assert captured_proxy == ["CRWV"]
+    assert len(result.documents) == 1
+    assert result.documents[0].ticker == "NBIS"
+    assert result.documents[0].source_type == SourceType.sector_news
+    assert result.documents[0].publisher == "Yahoo Finance"
+    assert result.documents[0].source_url == "https://finance.yahoo.com/news/crwv-capacity-1"
+    assert result.coverage[0].ticker == "NBIS"
+    assert result.coverage[0].status == "available"
+    assert result.coverage[0].detail == "sector_proxy:CRWV"

@@ -68,12 +68,31 @@ _SECTION_PATTERNS: dict[SourceType, dict[str, tuple[re.Pattern[str], ...]]] = {
                 re.IGNORECASE | re.DOTALL,
             ),
         ),
+        "20-F": (
+            re.compile(
+                r"(?:^|\n)\s*item\s+4\b[^a-z0-9]{0,200}information\s+(?:on|about)\s+the\s+company\b(.*?)"
+                r"(?=\n\s*(?:item\s+4a\b|item\s+5\b|item\s+6\b|signatures?\b)|\Z)",
+                re.IGNORECASE | re.DOTALL,
+            ),
+        ),
     },
     SourceType.filing_risk: {
         "10-K": (
             re.compile(
                 r"item\s+1a\b[^a-z0-9]{0,200}risk\s+factors\b(.*?)"
                 r"(?=\n\s*(?:item\s+1b\b|item\s+1c\b|item\s+2\b|item\s+7\b)|\Z)",
+                re.IGNORECASE | re.DOTALL,
+            ),
+        ),
+        "20-F": (
+            re.compile(
+                r"(?:^|\n)\s*item\s+3\.?\s*d\b[^a-z0-9]{0,200}risk\s+factors\b(.*?)"
+                r"(?=\n\s*(?:item\s+4\b|item\s+4a\b|item\s+5\b|part\s+ii\b)|\Z)",
+                re.IGNORECASE | re.DOTALL,
+            ),
+            re.compile(
+                r"(?:^|\n)\s*(?:3\.?\s*)?d\b[^a-z0-9\n]{1,20}risk\s+factors\b(.*?)"
+                r"(?=\n\s*(?:item\s+4\b|item\s+4a\b|item\s+5\b|part\s+ii\b)|\Z)",
                 re.IGNORECASE | re.DOTALL,
             ),
         ),
@@ -97,6 +116,20 @@ _SECTION_PATTERNS: dict[SourceType, dict[str, tuple[re.Pattern[str], ...]]] = {
                 r"item\s+7\b[^a-z0-9]{0,200}management.?s\s+discussion\s*(?:and|&)\s*analysis"
                 r"(?:\s+of\s+financial\s+condition\s*(?:and|&)\s*results\s+of\s+operations)?"
                 r"(.*?)(?=\n\s*(?:item\s+7a\b|item\s+8\b))",
+                re.IGNORECASE | re.DOTALL,
+            ),
+        ),
+        "20-F": (
+            re.compile(
+                r"(?:^|\n)\s*item\s+5\b[^a-z0-9]{0,200}operating\s*(?:and|&)\s*financial\s+review"
+                r"(?:\s*(?:and|&)\s*prospects)?(.*?)"
+                r"(?=\n\s*(?:item\s+6\b|item\s+7\b|item\s+8\b|part\s+ii\b|signatures?\b)|\Z)",
+                re.IGNORECASE | re.DOTALL,
+            ),
+            re.compile(
+                r"(?:^|\n)\s*item\s+5\b[^a-z0-9]{0,200}management.?s\s+discussion\s*(?:and|&)\s*analysis"
+                r"(?:\s+of\s+financial\s+condition\s*(?:and|&)\s*results\s+of\s+operations)?(.*?)"
+                r"(?=\n\s*(?:item\s+6\b|item\s+7\b|item\s+8\b|part\s+ii\b|signatures?\b)|\Z)",
                 re.IGNORECASE | re.DOTALL,
             ),
         ),
@@ -137,12 +170,31 @@ _SINGLE_LINE_PATTERNS: dict[SourceType, dict[str, tuple[re.Pattern[str], ...]]] 
                 re.IGNORECASE | re.DOTALL,
             ),
         ),
+        "20-F": (
+            re.compile(
+                r"item\s+4\b[^a-z0-9]{0,200}information\s+(?:on|about)\s+the\s+company\b(.*?)"
+                r"(?=item\s+4a\b|item\s+5\b|item\s+6\b|signatures?\b|\Z)",
+                re.IGNORECASE | re.DOTALL,
+            ),
+        ),
     },
     SourceType.filing_risk: {
         "10-K": (
             re.compile(
                 r"item\s+1a\b[^a-z0-9]{0,200}risk\s+factors\b(.*?)"
                 r"(?=item\s+1b\b|item\s+1c\b|item\s+2\b|item\s+7\b|\Z)",
+                re.IGNORECASE | re.DOTALL,
+            ),
+        ),
+        "20-F": (
+            re.compile(
+                r"item\s+3\.?\s*d\b[^a-z0-9]{0,200}risk\s+factors\b(.*?)"
+                r"(?=item\s+4\b|item\s+4a\b|item\s+5\b|part\s+ii\b|\Z)",
+                re.IGNORECASE | re.DOTALL,
+            ),
+            re.compile(
+                r"(?:^|\b)(?:3\.?\s*)?d\b[^a-z0-9]{1,20}risk\s+factors\b(.*?)"
+                r"(?=item\s+4\b|item\s+4a\b|item\s+5\b|part\s+ii\b|\Z)",
                 re.IGNORECASE | re.DOTALL,
             ),
         ),
@@ -166,6 +218,20 @@ _SINGLE_LINE_PATTERNS: dict[SourceType, dict[str, tuple[re.Pattern[str], ...]]] 
                 r"item\s+7\b[^a-z0-9]{0,200}management.?s\s+discussion\s*(?:and|&)\s*analysis"
                 r"(?:\s+of\s+financial\s+condition\s*(?:and|&)\s*results\s+of\s+operations)?"
                 r"(.*?)(?=item\s+7a\b|item\s+8\b)",
+                re.IGNORECASE | re.DOTALL,
+            ),
+        ),
+        "20-F": (
+            re.compile(
+                r"item\s+5\b[^a-z0-9]{0,200}operating\s*(?:and|&)\s*financial\s+review"
+                r"(?:\s*(?:and|&)\s*prospects)?(.*?)"
+                r"(?=item\s+6\b|item\s+7\b|item\s+8\b|part\s+ii\b|signatures?\b|\Z)",
+                re.IGNORECASE | re.DOTALL,
+            ),
+            re.compile(
+                r"item\s+5\b[^a-z0-9]{0,200}management.?s\s+discussion\s*(?:and|&)\s*analysis"
+                r"(?:\s+of\s+financial\s+condition\s*(?:and|&)\s*results\s+of\s+operations)?(.*?)"
+                r"(?=item\s+6\b|item\s+7\b|item\s+8\b|part\s+ii\b|signatures?\b|\Z)",
                 re.IGNORECASE | re.DOTALL,
             ),
         ),
@@ -286,6 +352,7 @@ def _patterns_for_section(
 def _match_section_candidates(
     patterns: tuple[re.Pattern[str], ...],
     normalized_text: str,
+    stop_on_first_match: bool = True,
 ) -> list[str]:
     candidates: list[str] = []
     for pattern in patterns:
@@ -293,7 +360,7 @@ def _match_section_candidates(
             body = re.sub(r"\s{2,}", " ", match.group(1)).strip()
             if _is_substantive_section_body(body):
                 candidates.append(body)
-        if candidates:
+        if candidates and stop_on_first_match:
             break
     return candidates
 
@@ -517,7 +584,7 @@ class SECEdgarIngestor:
                 company_name=company.name,
                 cik=company.cik,
                 filings=filings,
-                forms=("10-K", "10-K/A"),
+                forms=("10-K", "10-K/A", "20-F", "20-F/A"),
                 section_types=(SourceType.filing_business, SourceType.filing_risk, SourceType.filing_mda),
             ),
             self._extract_group_sections(
@@ -906,7 +973,11 @@ class SECEdgarIngestor:
         raw_extension: str | None = None,
     ) -> SectionExtraction:
         patterns = _patterns_for_section(source_type, filing.canonical_form, normalized_text)
-        candidates = _match_section_candidates(patterns, normalized_text)
+        candidates = _match_section_candidates(
+            patterns,
+            normalized_text,
+            stop_on_first_match=(filing.canonical_form != "20-F"),
+        )
         if candidates:
             source_url = self._filing_url(cik, filing) or f"sec:{filing.accession_number}"
             document = self._build_raw_document(

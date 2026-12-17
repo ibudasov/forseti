@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import requests
 
-from app.db.models import SourceType
+from app.db.models import SourceQualityTier, SourceType
 from app.rag.ingestion.edgar import CompanyInfo, SECEdgarIngestor, _normalize_html, _select_exhibit_candidates
 
 _FIXTURE_DIR = Path("/app/tests/fixtures/rag")
@@ -1251,3 +1251,178 @@ def test_select_exhibit_candidates_rejects_non_99_1_named_press_releases_and_zer
         filing_html=cover_html,
     )
     assert candidates == []
+
+
+def test_fetch_extracts_20f_sections_from_fixture_and_complementary_6k(monkeypatch):
+    filings = {
+        "form": ["20-F", "6-K"],
+        "accessionNumber": ["0001-nbis-20f", "0002-nbis-6k"],
+        "primaryDocument": ["nbis-20f.htm", "nbis-6k.htm"],
+        "filingDate": ["2026-03-30", "2026-08-12"],
+        "reportDate": ["2025-12-31", "2026-06-30"],
+    }
+    html_by_acc = {
+        "0001-nbis-20f": _load_fixture("edgar_20f_simple.html"),
+        "0002-nbis-6k": (
+            "<html><body><h1>Earnings Release</h1>"
+            "<p>Nebius reported second quarter revenue growth driven by dedicated GPU cluster capacity.</p>"
+            "<p>Signatures</p></body></html>"
+        ),
+    }
+    ingestor = _stub_ingestor(monkeypatch, filings, html_by_acc)
+
+    result = ingestor.fetch("NBIS")
+
+    docs_by_type = {doc.source_type: doc for doc in result.documents}
+    assert set(docs_by_type) == {
+        SourceType.filing_business,
+        SourceType.filing_risk,
+        SourceType.filing_mda,
+        SourceType.earnings_release,
+    }
+    assert docs_by_type[SourceType.filing_business].title == "NBIS 20-F Business"
+    assert "full-stack AI cloud infrastructure" in docs_by_type[SourceType.filing_business].text
+    assert docs_by_type[SourceType.filing_risk].title == "NBIS 20-F Risk Factors"
+    assert "power interconnect delays" in docs_by_type[SourceType.filing_risk].text
+    assert docs_by_type[SourceType.filing_mda].title == "NBIS 20-F MD&A"
+    assert "contracted GPU capacity scaled" in docs_by_type[SourceType.filing_mda].text
+    assert docs_by_type[SourceType.earnings_release].accession_number == "0002-nbis-6k"
+    assert all(
+        doc.source_quality_tier == SourceQualityTier.primary_regulatory
+        and doc.document_id.startswith("sec:")
+        for doc in result.documents
+    )
+
+
+@pytest.mark.parametrize(
+    ("variant_name", "html"),
+    [
+        (
+            "nested_d_risk_factors_and_ampersand_item5",
+            """
+            <html><body>
+              <h2>Item 3. Key Information</h2>
+              <p>Summary note: see Item 3D. Risk Factors for a detailed overview of risks facing our cloud clusters.</p>
+              <h3>D. Risk Factors</h3>
+              <p>Power grid constraints, GPU supply bottlenecks, and customer concentration could reduce utilization.
+              For our corporate history and footprint, see Item 4. Information on the Company below.
+              Also refer to Item 4.<br/>Information on the Company regarding subsidiary structure.</p>
+              <h2>Item 4. Information about the Company</h2>
+              <p>We operate purpose-built AI data centers with liquid-cooled compute clusters for training workloads.</p>
+              <h2>Item 5. Operating &amp; Financial Review</h2>
+              <p>Operating revenue grew rapidly as contracted megawatts came online across European and US sites.</p>
+              <h2>Item 6. Directors, Senior Management and Employees</h2>
+            </body></html>
+            """,
+        ),
+        (
+            "item_3_dot_d_and_mda_fallback_single_line",
+            (
+                "<html><body>"
+                "Item 3.D. Risk Factors Sovereign AI demand concentration and export restrictions pose material risks. "
+                "Item 4. Information on the Company Dedicated neocloud provider operating multi-region GPU infrastructure. "
+                "Item 5. Management's Discussion &amp; Analysis of Financial Condition and Results of Operations "
+                "Revenue doubled year over year as annualized run-rate capacity increased substantially. "
+                "Signatures"
+                "</body></html>"
+            ),
+        ),
+    ],
+)
+def test_fetch_handles_20f_heading_variants_peer_selection_and_inline_cross_refs(
+    monkeypatch,
+    variant_name,
+    html,
+):
+    del variant_name
+    filings = {
+        "form": ["20-F"],
+        "accessionNumber": ["0001-20f-var"],
+        "primaryDocument": ["20f.htm"],
+        "filingDate": ["2026-04-01"],
+        "reportDate": ["2025-12-31"],
+    }
+    ingestor = _stub_ingestor(monkeypatch, filings, {"0001-20f-var": html})
+
+    result = ingestor.fetch("NBIS")
+    docs_by_type = {doc.source_type: doc.text for doc in result.documents}
+
+    assert len(docs_by_type) == 3
+    assert "Item 4. Information on the Company below" not in docs_by_type[SourceType.filing_business]
+    assert "regarding subsidiary structure" not in docs_by_type[SourceType.filing_business]
+    assert (
+        "Power grid constraints" in docs_by_type[SourceType.filing_risk]
+        or "Sovereign AI demand concentration" in docs_by_type[SourceType.filing_risk]
+    )
+    assert (
+        "purpose-built AI data centers" in docs_by_type[SourceType.filing_business]
+        or "Dedicated neocloud provider" in docs_by_type[SourceType.filing_business]
+    )
+    assert (
+        "contracted megawatts came online" in docs_by_type[SourceType.filing_mda]
+        or "annualized run-rate capacity increased" in docs_by_type[SourceType.filing_mda]
+    )
+
+
+@pytest.mark.parametrize("ending_marker", ["<h2>Signatures</h2>", ""])
+def test_fetch_20fa_partial_amendment_and_per_section_fallback_to_20f(monkeypatch, ending_marker):
+    filings = {
+        "form": ["20-F/A", "20-F"],
+        "accessionNumber": ["0002-20fa", "0001-20f"],
+        "primaryDocument": ["20fa.htm", "20f.htm"],
+        "filingDate": ["2026-05-01", "2026-03-30"],
+        "reportDate": ["2025-12-31", "2025-12-31"],
+    }
+    html_by_acc = {
+        "0002-20fa": (
+            "<html><body>"
+            "<p>Explanatory Note: Amending Item 5 only.</p>"
+            "<h2>Item 5. Operating and Financial Review and Prospects</h2>"
+            "<p>Restated operating and financial review reflects higher GPU cluster lease revenue and revised capex.</p>"
+            f"{ending_marker}"
+            "</body></html>"
+        ),
+        "0001-20f": _load_fixture("edgar_20f_simple.html"),
+    }
+    ingestor = _stub_ingestor(monkeypatch, filings, html_by_acc)
+
+    result = ingestor.fetch("NBIS")
+    by_type = {doc.source_type: doc for doc in result.documents}
+
+    assert by_type[SourceType.filing_mda].accession_number == "0002-20fa"
+    assert "Restated operating and financial review" in by_type[SourceType.filing_mda].text
+    assert by_type[SourceType.filing_business].accession_number == "0001-20f"
+    assert by_type[SourceType.filing_risk].accession_number == "0001-20f"
+
+
+def test_fetch_20f_rejects_toc_stubs_and_reports_missing_sections_as_extraction_failed(monkeypatch):
+    filings = {
+        "form": ["20-F"],
+        "accessionNumber": ["0001-20f-empty"],
+        "primaryDocument": ["20f-empty.htm"],
+        "filingDate": ["2026-03-30"],
+        "reportDate": ["2025-12-31"],
+    }
+    toc_only_html = """
+    <html><body>
+      <table>
+        <tr><td>Item 3D. Risk Factors</td><td>12</td></tr>
+        <tr><td>Item 4. Information on the Company</td><td>45</td></tr>
+        <tr><td>Item 5. Operating and Financial Review and Prospects</td><td>68</td></tr>
+      </table>
+      <h2>Item 3D. Risk Factors</h2>
+      <p>See page 12.</p>
+      <h2>Item 6. Directors</h2>
+    </body></html>
+    """
+    ingestor = _stub_ingestor(monkeypatch, filings, {"0001-20f-empty": toc_only_html})
+
+    result = ingestor.fetch("NBIS")
+
+    assert result.documents == []
+    cov_by_type = {cov.source_type: cov for cov in result.coverage}
+    assert cov_by_type[SourceType.filing_business].status == "extraction_failed"
+    assert cov_by_type[SourceType.filing_business].detail == "section_not_found:20-F"
+    for section in (SourceType.filing_risk, SourceType.filing_mda):
+        assert cov_by_type[section].status == "extraction_failed"
+        assert cov_by_type[section].detail.startswith("section_not_found:20-F")

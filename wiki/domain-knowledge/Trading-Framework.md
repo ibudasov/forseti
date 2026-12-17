@@ -9,6 +9,7 @@ Make money from a slow-paced trade (weeks or months) in high-risk and high-profi
 5. military/defence
 6. robotics
 7. space exploration
+8. neocloud
 
 # Tools
 
@@ -201,6 +202,7 @@ Major sector conferences
 | Quantum | Government funding, enterprise adoption, real technical milestones |
 | Robotics | Factory automation demand, labour shortages, industrial capex |
 | Space | Launch contracts, satellite demand, defence/telecom partnerships |
+| Neocloud | GPU cloud capacity, hyperscaler/AI capex, power/interconnect supply, colocation contracts |
 
 # Tutorials
 

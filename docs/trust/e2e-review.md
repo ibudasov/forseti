@@ -16,6 +16,9 @@
 | `IONQ` | quantum | incomplete data | Quantum name selected to probe sparse-coverage handling. |
 | `SERV` | robotics | hard veto | Momentum-heavy robotics name chosen as a second veto candidate. |
 | `RKLB` | space | clear trade | Space benchmark intended to provide a second positive trace. |
+| `CRWV` | neocloud | watchlist | Flagship pure-play US GPU neocloud benchmark (8th sector coverage; added alongside the 35 -> 43 universe expansion). |
+
+> **Universe update note:** The historical 2026-10-11 review record below reflects the original 7-sector / 35-ticker universe at the time of Issue #94. The supported universe has since expanded from `35 -> 43` tickers across `7 -> 8` sectors (`neocloud` added via #318), and `scripts/trust_tickers.json` now includes `CRWV` (`neocloud`, `watchlist`) as the 8th cross-sector benchmark.
 
 ## Local environment reality check
 

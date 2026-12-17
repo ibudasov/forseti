@@ -2,6 +2,7 @@
 
 **Roadmap & Domain Knowledge**
 - [Roadmap](Roadmap)
+- [Universe & Sectors](universe)
 - [Trading Framework](Trading-Framework)
 - [VIX & Panic Regime](VIX-and-Panic-Regime)
 - [Project Overview](overview)

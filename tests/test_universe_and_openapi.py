@@ -13,6 +13,7 @@ from sqlalchemy import func
 from sqlmodel import Session, select
 
 from app.db.models import Recommendation, SectorTag, Security
+from app.ingestion.universe import seed_universe
 from app.main import app, get_analysis_engine
 from app.schemas.analyze import AnalyzeResponse, DecisionDiagnosis
 from app.schemas.universe import UniverseResponse
@@ -177,6 +178,19 @@ class TestUniverseEndpointDatabase:
             rec_count = session.exec(select(func.count()).select_from(Recommendation)).one()
         assert rec_count == 0
 
+    def test_get_universe_returns_all_43_seeded_securities_including_8_neocloud(self, db_client, db_engine):
+        assert seed_universe(db_engine) == 43
+
+        response = db_client.get("/universe")
+        assert response.status_code == 200
+        body = response.json()
+        validated = UniverseResponse(**body)
+        assert validated.universe_size == 43
+        neocloud_tickers = {
+            item["ticker"] for item in body["items"] if item["sector_tag"] == SectorTag.neocloud.value
+        }
+        assert neocloud_tickers == {"CRWV", "NBIS", "WYFI", "IREN", "APLD", "CORZ", "WULF", "CIFR"}
+
 
 class TestConversationalOpenAPISnapshot:
     def test_live_app_openapi_exposes_operation_ids_descriptions_and_schemas(self):
@@ -219,6 +233,9 @@ class TestConversationalOpenAPISnapshot:
         assert universe_schema == {"$ref": "#/components/schemas/UniverseResponse"}
         assert "AnalysisTrace" in spec["components"]["schemas"]
         assert "UniverseResponse" in spec["components"]["schemas"]
+        sector_enum = spec["components"]["schemas"]["SectorTag"]["enum"]
+        assert "neocloud" in sector_enum
+        assert len(sector_enum) == 8
 
     def test_openapi_snapshot_has_no_dangling_refs_or_unreferenced_schemas(self):
         spec = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
