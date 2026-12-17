@@ -1,6 +1,6 @@
 services:
   postgresql:
-    image: pgvector/pgvector:pg15
+    image: ${PGVECTOR_IMAGE:-pgvector/pgvector:pg15}
     restart: unless-stopped
     env_file:
       - .env
@@ -21,6 +21,7 @@ services:
       args:
         INSTALL_DEV: "true"
         PIP_TRUSTED_HOSTS: ${PIP_TRUSTED_HOSTS:-}
+        PYTHON_BASE_IMAGE: ${PYTHON_BASE_IMAGE:-python:3.15-slim}
     restart: unless-stopped
     ports:
       - "${PORT:-8000}:${PORT:-8000}"
@@ -87,7 +88,7 @@ services:
       GOOGLE_APPLICATION_CREDENTIALS: /adc.json
 
   cloud-psql:
-    image: pgvector/pgvector:pg15
+    image: ${PGVECTOR_IMAGE:-pgvector/pgvector:pg15}
     profiles: ["tools"]
     network_mode: host
 

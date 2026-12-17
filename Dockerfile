@@ -1,4 +1,5 @@
-FROM python:3.15-slim AS builder
+ARG PYTHON_BASE_IMAGE=python:3.15-slim
+FROM ${PYTHON_BASE_IMAGE} AS builder
 ARG INSTALL_DEV=true
 ARG PIP_TRUSTED_HOSTS=""
 WORKDIR /build
@@ -16,7 +17,8 @@ RUN set -eu; \
     for host in $PIP_TRUSTED_HOSTS; do set -- "$@" --trusted-host "$host"; done; \
     pip wheel --no-cache-dir --require-hashes "$@" --wheel-dir=/wheels -r "$lock"
 
-FROM python:3.15-slim
+ARG PYTHON_BASE_IMAGE=python:3.15-slim
+FROM ${PYTHON_BASE_IMAGE}
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
