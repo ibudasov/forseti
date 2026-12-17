@@ -2219,3 +2219,12 @@ def test_completeness_coverage_accepts_concise_faithful_summary_of_verbose_findi
     assert res.validation.accepted is True
     assert res.used_fallback is False
     assert [item.claim for item in res.response.key_risks] == ["Ongoing cash burn pressures liquidity."]
+
+
+def test_prompt_forbids_ungrounded_sec_filing_boilerplate():
+    request = _request()
+    prompt = build_decision_synthesizer_prompt(request)
+
+    assert "State only facts explicitly present in the cited analyst_views" in prompt
+    assert "do not add ungrounded generic boilerplate" in prompt
+    assert "forward-looking uncertainties and risk factors noted in SEC filings" in prompt

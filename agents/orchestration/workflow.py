@@ -28,6 +28,7 @@ from agents.orchestration.blackboard import (
     apply_downgrade_only_transition,
     apply_technical_effect_to_response,
     read_state_model,
+    read_state_models,
     validate_risk_output,
     write_state_model,
 )
@@ -47,6 +48,7 @@ from agents.orchestration.constants import (
     FUNDAMENTAL_REQUEST_KEY,
     RUN_ID_KEY,
     SPECIALIST_POLICY_FOLD_NAME,
+    SUPPLEMENTAL_EVIDENCE_CHUNKS_KEY,
     TECHNICAL_ASSESSMENT_KEY,
     TECHNICAL_ASSESSMENT_LATENCY_MS_KEY,
     TECHNICAL_CONTEXT_LATENCY_MS_KEY,
@@ -77,6 +79,7 @@ from app.schemas.critique import (
     CritiqueRevisionTarget,
 )
 from app.schemas.fundamentals import (
+    EvidenceChunkInput,
     FundamentalAnalysisRequest,
     FundamentalAssessmentResult,
 )
@@ -1065,6 +1068,11 @@ class AgenticAnalysisWorkflow:
             return
         if CROSS_DOMAIN_TENSION_NAME not in observed_agents:
             observed_agents.append(CROSS_DOMAIN_TENSION_NAME)
+        supplemental_chunks = read_state_models(
+            state,
+            SUPPLEMENTAL_EVIDENCE_CHUNKS_KEY,
+            EvidenceChunkInput,
+        )
         trace_recorder.record_completed(
             CROSS_DOMAIN_TENSION_NAME,
             latency_ms=float(state.get(TENSION_LATENCY_MS_KEY, latency_ms)),
@@ -1077,6 +1085,18 @@ class AgenticAnalysisWorkflow:
                 "technical_momentum_state": tension.technical_momentum_state,
                 "technical_risk_flag_categories": list(tension.technical_risk_flag_categories),
                 "supplemental_chunk_ids": list(tension.supplemental_chunk_ids),
+                "supplemental_evidence_chunks": [
+                    {
+                        "chunk_id": chunk.chunk_id,
+                        "source_type": chunk.source_type,
+                        "quality_tier": chunk.quality_tier,
+                        "published_at": (
+                            chunk.published_at.isoformat() if chunk.published_at is not None else None
+                        ),
+                        "text": chunk.text,
+                    }
+                    for chunk in supplemental_chunks
+                ],
                 "date_window_days": tension.date_window_days,
                 "retrieval_query": tension.retrieval_query,
                 "summary": tension.summary,
