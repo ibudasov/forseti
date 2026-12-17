@@ -1,7 +1,8 @@
 {
   "macro_daily": {
     "obs_date": "2026-03-01",
-    "vix": 15.0
+    "vix": 15.0,
+    "eur_usd": 1.1
   },
   "securities": [
     {

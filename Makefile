@@ -278,8 +278,11 @@ paper-status: check-compose
 		$(if $(ALPACA_PAPER_API_KEY),-e ALPACA_PAPER_API_KEY,) \
 		$(if $(ALPACA_PAPER_API_SECRET),-e ALPACA_PAPER_API_SECRET,) \
 		$(if $(ALPACA_PAPER_BASE_URL),-e ALPACA_PAPER_BASE_URL,) \
+		$(if $(FORSETI_API_BASE_URL),-e FORSETI_API_BASE_URL,) \
+		$(if $(FORSETI_API_BEARER_TOKEN),-e FORSETI_API_BEARER_TOKEN,) \
+		$(if $(FORSETI_API_ID_TOKEN),-e FORSETI_API_ID_TOKEN,) \
 		-v "$$PWD/scripts:/app/scripts:ro" \
-		app python -m scripts.paper_trading --status $(if $(json),--json,)
+		app python -m scripts.paper_trading --status $(if $(url),--forseti-url "$(url)",) $(if $(json),--json,)
 
 fundamental-context: check-compose
 	@if [ -z "$(ticker)" ]; then \

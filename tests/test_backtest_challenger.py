@@ -444,7 +444,10 @@ def test_simulator_zero_single_bar_expensive_stock_and_differential_parity(db_en
     )
     upsert_price_bars(diff_bars, engine=db_engine)
     upsert_fundamental(_healthy_fundamental(sec.id, dates[0]), engine=db_engine)
-    upsert_macro_daily_rows([MacroDaily(obs_date=dates[0], vix=Decimal("16.50"))], engine=db_engine)
+    upsert_macro_daily_rows(
+        [MacroDaily(obs_date=dates[0], vix=Decimal("16.50"), eur_usd=Decimal("1.0"))],
+        engine=db_engine,
+    )
     upsert_earnings_events(
         [EarningsEvent(security_id=sec.id, report_date=dates[205] + timedelta(days=45), confirmed=True)],
         engine=db_engine,
@@ -467,6 +470,7 @@ def test_simulator_zero_single_bar_expensive_stock_and_differential_parity(db_en
     assert Decimal(str(ref.take_profit[0])) == trade.take_profit_1
     assert Decimal(str(ref.take_profit[1])) == trade.take_profit_2
     assert Decimal(str(ref.risk_reward)) == trade.risk_reward
+    assert ref.shares == trade.shares
     assert Decimal(str(ref.confidence)) == trade.confidence
     assert ref.time_stop_at == trade.time_stop_at
 
@@ -734,7 +738,10 @@ def test_concurrent_portfolio_cache_and_snapshot_replay_idempotency(db_engine: A
     )
     upsert_price_bars(bars, engine=db_engine)
     upsert_fundamental(_healthy_fundamental(sec.id, dates[0]), engine=db_engine)
-    upsert_macro_daily_rows([MacroDaily(obs_date=dates[0], vix=Decimal("16.50"))], engine=db_engine)
+    upsert_macro_daily_rows(
+        [MacroDaily(obs_date=dates[0], vix=Decimal("16.50"), eur_usd=Decimal("1.0"))],
+        engine=db_engine,
+    )
     upsert_earnings_events(
         [EarningsEvent(security_id=sec.id, report_date=dates[205] + timedelta(days=45), confirmed=True)],
         engine=db_engine,

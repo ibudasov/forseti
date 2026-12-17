@@ -1149,7 +1149,7 @@ def _seed_full_security(db_engine, *, ticker: str, as_of_date: date) -> Security
         engine=db_engine,
     )
     with Session(db_engine) as session:
-        session.add(MacroDaily(obs_date=as_of_date, vix=Decimal("18.500")))
+        session.add(MacroDaily(obs_date=as_of_date, vix=Decimal("18.500"), eur_usd=Decimal("1.10")))
         session.add(
             DocumentChunk(
                 ticker=ticker,

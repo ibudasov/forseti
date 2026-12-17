@@ -339,6 +339,18 @@ class TestScorecardFixtureUniverse:
         assert scorecard.blocked_by_counts.get("passed") == scorecard.trade_count
         assert sum(scorecard.blocked_by_counts.values()) == scorecard.universe_size
 
+    def test_fixture_seeds_eur_usd_for_scorecard_screening(self, db_engine):
+        fixture = json.loads(FIXTURE_PATH.read_text())
+
+        today = seed_fixture(db_engine, fixture)
+        response = run_screening(engine=db_engine, today=today)
+
+        assert response.fx_usd_per_eur == 1.1
+        trade_items = [item for item in response.items if item.decision == "trade"]
+        assert len(trade_items) >= 1
+        assert trade_items[0].shares is not None and trade_items[0].shares >= 1
+        assert trade_items[0].position_size_usd is not None
+
 
 class TestAgentEvalsInScorecard:
     def test_extractors_normalize_eval_reports(self):

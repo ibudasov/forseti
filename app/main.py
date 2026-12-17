@@ -6,11 +6,13 @@ from typing import Literal, Optional
 from fastapi import Depends, FastAPI, HTTPException, Path, Query
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
+from sqlmodel import select
 
 from agents.orchestration.workflow import GoogleWorkflowError
 from app.api.backtests import router as backtests_router
-from app.db.repository import list_active_securities
-from app.db.session import dispose_engines, get_engine
+from app.db.models import MacroDaily
+from app.db.repository import get_latest_eur_usd, get_latest_macro_daily, list_active_securities
+from app.db.session import dispose_engines, get_engine, get_session
 from app.schemas.analyze import AnalysisTrace, AnalyzeRequest, AnalyzeResponse, EvidenceBlock
 from app.schemas.screening import ScreeningResponse
 from app.schemas.diagnostics import UniverseDiagnosticsResponse
@@ -196,8 +198,46 @@ def analyze(
     operation_id="run_screening",
     description="Screen all active universe securities and return ranked trade, watchlist, and no_trade summaries.",
 )
-def read_screening(verbose: bool = Query(default=False), engine=Depends(get_analysis_engine)):
-    return run_screening(engine=engine, verbose=verbose)
+def read_screening(
+    verbose: bool = Query(default=False),
+    account_size_eur: Optional[float] = Query(default=None, gt=0),
+    risk_percentage: Optional[float] = Query(default=None, gt=0, le=1),
+    max_position_size_eur: Optional[float] = Query(default=None, gt=0),
+    engine=Depends(get_analysis_engine),
+):
+    return run_screening(
+        engine=engine,
+        verbose=verbose,
+        account_size_eur=account_size_eur,
+        risk_percentage=risk_percentage,
+        max_position_size_eur=max_position_size_eur,
+    )
+
+
+@app.get("/macro/latest")
+def read_latest_macro(engine=Depends(get_analysis_engine)):
+    macro_row = get_latest_macro_daily(engine=engine)
+    eur_usd = get_latest_eur_usd(engine=engine)
+    if macro_row is None and eur_usd is None:
+        raise HTTPException(status_code=404, detail="macro_daily_not_found")
+
+    obs_date = macro_row.obs_date if macro_row is not None else None
+    if obs_date is None and eur_usd is not None:
+        stmt = (
+            select(MacroDaily)
+            .where(MacroDaily.eur_usd.is_not(None))
+            .order_by(MacroDaily.obs_date.desc())
+            .limit(1)
+        )
+        with get_session(engine) as session:
+            fx_row = session.exec(stmt).first()
+            obs_date = fx_row.obs_date if fx_row is not None else None
+
+    return {
+        "obs_date": obs_date.isoformat() if obs_date is not None else None,
+        "vix": float(macro_row.vix) if macro_row is not None and macro_row.vix is not None else None,
+        "eur_usd": float(eur_usd) if eur_usd is not None else None,
+    }
 
 
 @app.get(

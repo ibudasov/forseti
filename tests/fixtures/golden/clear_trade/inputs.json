@@ -32,6 +32,7 @@
   },
   "macro_daily": {
     "obs_date": "2026-03-01",
-    "vix": 19.0
+    "vix": 19.0,
+    "eur_usd": 1.1
   }
 }

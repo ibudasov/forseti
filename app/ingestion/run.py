@@ -13,6 +13,7 @@ from app.ingestion.coverage import build_coverage_report
 from app.ingestion.earnings import ingest_earnings
 from app.ingestion.features import compute_technical_features
 from app.ingestion.fundamentals import backfill_fundamental_observations, ingest_fundamentals
+from app.ingestion.fx import ingest_fx
 from app.ingestion.prices import ingest_prices
 from app.ingestion.universe import SURVIVORSHIP_CAVEAT, seed_universe
 from app.ingestion.vix import ingest_vix
@@ -25,7 +26,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Forseti structured data ingestion")
     parser.add_argument(
         "--source",
-        choices=["all", "prices", "vix", "fundamentals", "fundamentals-backfill", "earnings", "features"],
+        choices=["all", "prices", "vix", "fx", "fundamentals", "fundamentals-backfill", "earnings", "features"],
         default="all",
         help="Select which source to ingest",
     )
@@ -38,7 +39,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--price-period",
         default=None,
-        help="Override INGEST_PRICE_PERIOD for prices and ^VIX (e.g. 2y, 5y, 10y, max)",
+        help="Override INGEST_PRICE_PERIOD for prices, ^VIX, and EURUSD=X (e.g. 2y, 5y, 10y, max)",
     )
     return parser
 
@@ -53,6 +54,12 @@ def _run_vix(_: str | None, *, price_period: str | None = None) -> tuple[int, li
     if price_period is None:
         return ingest_vix(), []
     return ingest_vix(period=price_period), []
+
+
+def _run_fx(_: str | None, *, price_period: str | None = None) -> tuple[int, list[str]]:
+    if price_period is None:
+        return ingest_fx(), []
+    return ingest_fx(period=price_period), []
 
 
 def _run_fundamentals(ticker: str | None) -> tuple[int, list[str]]:
@@ -76,6 +83,7 @@ def _source_handlers() -> dict[str, Callable[[str | None], tuple[int, list[str]]
     return {
         "prices": _run_prices,
         "vix": _run_vix,
+        "fx": _run_fx,
         "fundamentals": _run_fundamentals,
         "fundamentals-backfill": lambda ticker: _run_fundamentals_backfill(ticker, refetch=False),
         "earnings": _run_earnings,
@@ -111,7 +119,7 @@ def _attempted_count_for_source(
     ticker: str | None,
     active_tickers: Sequence[str] | None,
 ) -> int:
-    if source_name == "vix":
+    if source_name in {"vix", "fx"}:
         return 1
     if ticker is not None:
         return 1
@@ -138,6 +146,8 @@ def _apply_handler_overrides(
         handlers["prices"] = lambda t: _run_prices(t, price_period=price_period)
     if handlers.get("vix") is _run_vix:
         handlers["vix"] = lambda t: _run_vix(t, price_period=price_period)
+    if handlers.get("fx") is _run_fx:
+        handlers["fx"] = lambda t: _run_fx(t, price_period=price_period)
 
 
 def run_structured_ingestion(

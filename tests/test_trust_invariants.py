@@ -4,6 +4,7 @@ from datetime import date
 
 import pytest
 
+from agents.orchestration.blackboard import apply_technical_effect_to_response, validate_risk_output
 from app.schemas.analyze import AnalysisTrace, AnalyzeResponse, DecisionDiagnosis, TraceStep
 from app.schemas.critique import CriticEffect, CriticVersionStamp
 from app.schemas.technicals import TechnicalAgentEffect, TechnicalAgentVersionStamp, TechnicalAssessmentResponse
@@ -69,6 +70,9 @@ def _response(
     take_profit: tuple[float, float] | None = (12.0, 13.0),
     risk_reward: float | None = 2.0,
     position_size_eur: float | None = 100.0,
+    shares: int | None = 2,
+    position_size_usd: float | None = 110.0,
+    fx_usd_per_eur: float | None = 1.1,
 ) -> AnalyzeResponse:
     return AnalyzeResponse(
         ticker="NVDA",
@@ -81,6 +85,9 @@ def _response(
         take_profit=take_profit,
         risk_reward=risk_reward,
         position_size_eur=position_size_eur,
+        shares=shares,
+        position_size_usd=position_size_usd,
+        fx_usd_per_eur=fx_usd_per_eur,
         engine_version="v1.rules.0",
         trace_id="run-123",
         time_stop_at=date(2026, 10, 31) if decision == "trade" else None,
@@ -286,6 +293,46 @@ def test_risk_field_equality_fails_when_any_number_changes():
 
     assert [violation.code for violation in violations] == ["risk_field_mismatch"]
     assert violations[0].details["field_name"] == "stop_loss"
+
+
+@pytest.mark.parametrize(
+    "field_name,mutated_value",
+    [
+        ("shares", 99),
+        ("position_size_usd", 999.0),
+        ("fx_usd_per_eur", 1.25),
+    ],
+)
+def test_risk_field_equality_and_blackboard_reject_sizing_metadata_mutations(field_name, mutated_value):
+    deterministic = _response()
+    agentic = _response(**{field_name: mutated_value})
+
+    violations = check_risk_field_equality(deterministic, agentic)
+    assert [violation.code for violation in violations] == ["risk_field_mismatch"]
+    assert violations[0].details["field_name"] == field_name
+
+    with pytest.raises(ValueError, match=f"agent_output_changed_risk_value: {field_name}"):
+        validate_risk_output(agentic, deterministic)
+
+
+def test_apply_technical_effect_to_response_clears_sizing_metadata_on_downgrade():
+    response = _response(decision="trade")
+    effect = _technical_effect(
+        mode="enforced",
+        baseline_decision="trade",
+        final_decision="watchlist",
+        decision_changed=True,
+        baseline_confidence=0.7,
+        final_confidence=0.6,
+    )
+    apply_technical_effect_to_response(effect, response)
+
+    assert response.decision == "watchlist"
+    assert response.position_size_eur is None
+    assert response.shares is None
+    assert response.position_size_usd is None
+    assert response.fx_usd_per_eur is None
+    assert response.time_stop_at is None
 
 
 def test_downgrade_only_behavior_rejects_decision_and_confidence_upgrades():
@@ -624,3 +671,167 @@ def test_critic_step_zero_redundant_tokens_rejects_nonzero_tokens_when_skipped()
         "critic_skipped_step_nonzero_tokens",
         "critic_redundant_adk_tokens",
     }
+
+
+def test_workflow_analyze_clears_sizing_metadata_on_enforced_technical_downgrade(monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    import agents.orchestration.workflow as workflow_module
+    from agents.config import load_agent_config
+    from agents.orchestration.workflow import AgenticAnalysisWorkflow
+    from app.domain.technicals import DeterministicTechnicalAnalysis, TechnicalRuleResult
+    from app.schemas.analyze import AnalyzeRequest
+    from app.schemas.technicals import (
+        TechnicalAssessmentResponse,
+        TechnicalAssessmentResult,
+        TechnicalAssessmentValidation,
+        TechnicalContextCoverage,
+    )
+    from app.services.decision_synthesizer import DecisionSynthesizer, ModelOutput as SynthOutput
+    from app.settings import Settings
+
+    as_of = date(2026, 9, 8)
+    snapshot_at = datetime(2026, 9, 8, 23, 59, 59, tzinfo=timezone.utc)
+    baseline = _response(decision="trade", shares=10, position_size_usd=1100.0, fx_usd_per_eur=1.1)
+
+    settings = Settings(
+        _env_file=None,
+        PIPELINE_MODE="agentic",
+        FUNDAMENTAL_AGENT_MODE="off",
+        TECHNICAL_AGENT_MODE="enforced",
+        CRITIC_MODE="off",
+        VERTEX_AI_PROJECT=None,
+        DEBUG_LLM_IO=False,
+    )
+    monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        workflow_module,
+        "resolve_ticker",
+        lambda ref: SimpleNamespace(is_valid=True, ticker="NVDA", error=None),
+    )
+    monkeypatch.setattr(
+        workflow_module,
+        "analyze_request",
+        lambda req, engine=None: baseline.model_copy(deep=True),
+    )
+    monkeypatch.setattr(workflow_module.AgenticAnalysisWorkflow, "_persist_trace", lambda self, trace: None)
+
+    tech_req = build_request(
+        {
+            **_TECHNICAL_REQUEST_PAYLOAD,
+            "deterministic_result": DeterministicTechnicalAnalysis(
+                ticker="NVDA",
+                as_of_date=as_of,
+                score=1,
+                maximum_score=5,
+                rule_results=[
+                    TechnicalRuleResult(
+                        rule_id="volume_trend",
+                        status="passed",
+                        points_awarded=1,
+                        points_available=1,
+                        metric_ids=["volume_trend:2026-09-08"],
+                        explanation="volume_trend 1.20 >= 1.0 minimum",
+                    )
+                ],
+                warnings=[],
+                metrics=_TECHNICAL_REQUEST_PAYLOAD["deterministic_result"]["metrics"],
+            ).model_dump(mode="json"),
+            "snapshot_at": snapshot_at.isoformat(),
+            "coverage": TechnicalContextCoverage(
+                bar_count=200,
+                required_facts_missing=[],
+                latest_bar_date=as_of,
+                bars_stale=False,
+                series_truncated=False,
+            ).model_dump(mode="json"),
+        }
+    )
+    tech_assessment = TechnicalAssessmentResult(
+        response=TechnicalAssessmentResponse.model_validate(
+            {
+                "run_id": tech_req.run_id,
+                "context_hash": tech_req.context_hash,
+                "status": "completed",
+                "overall_signal": "negative",
+                "trend_state": "uptrend",
+                "momentum_state": "overextended",
+                "proposed_score_adjustment": -2,
+                "findings": [
+                    {
+                        "finding_id": "f1",
+                        "category": "overextension",
+                        "direction": "negative",
+                        "materiality": "high",
+                        "claim": "RSI at 68.00 indicates stretched momentum.",
+                        "metric_ids": ["rsi_14:2026-09-08"],
+                    }
+                ],
+                "contradictions": [],
+                "risk_flags": [],
+                "missing_information": [],
+                "summary": "Momentum is overextended.",
+            }
+        ),
+        validation=TechnicalAssessmentValidation(accepted=True, reason_codes=[]),
+        raw_output="{}",
+        model_name="fake-tech",
+        prompt_version="technical-analyst.v1",
+    )
+
+    monkeypatch.setattr(
+        workflow_module,
+        "build_technical_analysis_request",
+        lambda ticker, run_id, as_of=None, engine=None: tech_req.model_copy(update={"run_id": run_id}),
+    )
+    monkeypatch.setattr(
+        workflow_module,
+        "TechnicalAnalyst",
+        lambda: SimpleNamespace(
+            assess=lambda req: tech_assessment.model_copy(
+                update={
+                    "response": tech_assessment.response.model_copy(
+                        update={"run_id": req.run_id, "context_hash": req.context_hash}
+                    )
+                }
+            )
+        ),
+    )
+
+    class _FakeSynthModel:
+        model_name = "fake-synth"
+
+        def generate(self, prompt: str) -> SynthOutput:
+            import json
+
+            req = json.loads(prompt.split("DecisionSynthesisRequest:\n", maxsplit=1)[1])
+            payload = {
+                "schema_version": "1.0",
+                "run_id": req["run_id"],
+                "context_hash": req["context_hash"],
+                "proposed_decision": req["baseline_decision"],
+                "confidence": req["baseline_confidence"],
+                "thesis": "Downgraded to watchlist due to overextended momentum.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            }
+            return SynthOutput(text=json.dumps(payload), token_usage={})
+
+    workflow = AgenticAnalysisWorkflow(
+        load_agent_config(settings),
+        decision_synthesizer=DecisionSynthesizer(_FakeSynthModel(), max_retries=0),
+    )
+    result = workflow.analyze("NVDA", request=AnalyzeRequest(ticker="NVDA", as_of_date=as_of))
+
+    assert result.decision == "watchlist"
+    assert result.entry_range is None
+    assert result.stop_loss is None
+    assert result.take_profit is None
+    assert result.risk_reward is None
+    assert result.position_size_eur is None
+    assert result.shares is None
+    assert result.position_size_usd is None
+    assert result.fx_usd_per_eur is None
+    assert result.time_stop_at is None

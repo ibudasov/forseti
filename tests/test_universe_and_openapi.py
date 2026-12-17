@@ -46,6 +46,7 @@ EXCLUDED_PATHS = {
     "/diagnostics/universe",
     "/backtests/run",
     "/backtests/trade-snapshots",
+    "/macro/latest",
 }
 
 

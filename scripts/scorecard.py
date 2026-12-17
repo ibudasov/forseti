@@ -155,7 +155,13 @@ def seed_fixture(engine, fixture: dict) -> date:
     macro_daily = fixture.get("macro_daily")
     if macro_daily is not None:
         upsert_macro_daily_rows(
-            [MacroDaily(obs_date=date.fromisoformat(macro_daily["obs_date"]), vix=_decimal_or_none(macro_daily["vix"]))],
+            [
+                MacroDaily(
+                    obs_date=date.fromisoformat(macro_daily["obs_date"]),
+                    vix=_decimal_or_none(macro_daily.get("vix")),
+                    eur_usd=_decimal_or_none(macro_daily.get("eur_usd")),
+                )
+            ],
             engine=engine,
         )
 

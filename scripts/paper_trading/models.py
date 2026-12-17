@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 from typing import Any, Literal
@@ -12,6 +12,7 @@ AccountMode = Literal["paper", "live"]
 TimeInForce = Literal["gtc", "day"]
 Decision = Literal["trade", "watchlist", "no_trade"]
 ExecutionOutcome = Literal["dry_run", "submitted", "skipped", "rejected", "failed"]
+CriticCohort = Literal["clean", "penalized", "unknown"]
 
 _URL_RE = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'<>\\]+")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -156,6 +157,15 @@ class CriticSummary:
         }
 
 
+def derive_critic_cohort(critic_effect: CriticSummary | None) -> CriticCohort:
+    """Derive a coarse Critic cohort label from a CriticSummary."""
+    if critic_effect is None:
+        return "unknown"
+    if critic_effect.blocks_auto_execute:
+        return "penalized"
+    return "clean"
+
+
 @dataclass(frozen=True)
 class TradeSignal:
     """Normalized recommendation extracted from Forseti POST /analyze or GET /screening."""
@@ -182,6 +192,9 @@ class TradeSignal:
     technical_signal: str | None = None
     synthesizer_fallback: bool | None = None
     estimated_cost_usd: Decimal | None = None
+    shares: int | None = None
+    position_size_usd: Decimal | None = None
+    fx_usd_per_eur: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -201,6 +214,7 @@ class BracketOrderPlan:
     time_stop_at: date | None = None
     trace_id: str | None = None
     warnings: tuple[str, ...] = ()
+    critic_cohort: CriticCohort = "unknown"
 
     @property
     def estimated_notional_usd(self) -> Decimal:
@@ -235,6 +249,7 @@ class BracketOrderPlan:
             "time_stop_at": self.time_stop_at.isoformat() if self.time_stop_at is not None else None,
             "trace_id": self.trace_id,
             "warnings": list(self.warnings),
+            "critic_cohort": self.critic_cohort,
             "alpaca_payload": self.to_alpaca_payload(),
         }
 
@@ -303,7 +318,7 @@ class PaperPosition:
 
 @dataclass(frozen=True)
 class PaperOrder:
-    """Open order in the Alpaca Paper Trading account."""
+    """Order in the Alpaca Paper Trading account (open or closed, optionally with OCO legs)."""
 
     order_id: str
     client_order_id: str
@@ -315,6 +330,13 @@ class PaperOrder:
     time_in_force: str
     limit_price: str | None = None
     stop_price: str | None = None
+    created_at: datetime | None = None
+    filled_at: datetime | None = None
+    canceled_at: datetime | None = None
+    expired_at: datetime | None = None
+    filled_qty: Decimal | None = None
+    filled_avg_price: Decimal | None = None
+    legs: tuple[PaperOrder, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -328,6 +350,106 @@ class PaperOrder:
             "time_in_force": self.time_in_force,
             "limit_price": self.limit_price,
             "stop_price": self.stop_price,
+            "created_at": self.created_at.isoformat() if self.created_at is not None else None,
+            "filled_at": self.filled_at.isoformat() if self.filled_at is not None else None,
+            "canceled_at": self.canceled_at.isoformat() if self.canceled_at is not None else None,
+            "expired_at": self.expired_at.isoformat() if self.expired_at is not None else None,
+            "filled_qty": str(self.filled_qty) if self.filled_qty is not None else None,
+            "filled_avg_price": str(self.filled_avg_price) if self.filled_avg_price is not None else None,
+            "legs": [leg.to_dict() for leg in self.legs],
+        }
+
+
+@dataclass(frozen=True)
+class AccountFillActivity:
+    """Executed trade fill activity from Alpaca GET /v2/account/activities/FILL."""
+
+    activity_id: str
+    symbol: str
+    side: str
+    qty: Decimal
+    price: Decimal
+    transaction_time: datetime | None
+    order_id: str
+    order_status: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "activity_id": self.activity_id,
+            "symbol": self.symbol,
+            "side": self.side,
+            "qty": str(self.qty),
+            "price": f"{self.price:.4f}",
+            "transaction_time": self.transaction_time.isoformat() if self.transaction_time is not None else None,
+            "order_id": self.order_id,
+            "order_status": self.order_status,
+        }
+
+
+@dataclass(frozen=True)
+class MacroSnapshot:
+    """Latest macro observation returned by Forseti GET /macro/latest."""
+
+    obs_date: date | None
+    vix: Decimal | None
+    eur_usd: Decimal | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "obs_date": self.obs_date.isoformat() if self.obs_date is not None else None,
+            "vix": format_decimal(self.vix) if self.vix is not None else None,
+            "eur_usd": format_decimal(self.eur_usd) if self.eur_usd is not None else None,
+        }
+
+
+@dataclass(frozen=True)
+class LifecycleAction:
+    """Single lifecycle reconciliation decision, broker action, or error."""
+
+    symbol: str
+    action: str
+    detail: str
+    order_id: str | None = None
+    client_order_id: str | None = None
+    is_error: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "symbol": self.symbol,
+            "action": self.action,
+            "detail": self.detail,
+            "order_id": self.order_id,
+            "client_order_id": self.client_order_id,
+            "is_error": self.is_error,
+        }
+
+
+@dataclass(frozen=True)
+class LifecycleReport:
+    """Result of broker lifecycle reconciliation across open orders and positions."""
+
+    mode: Literal["dry_run", "execute"]
+    trading_date_et: str
+    actions: tuple[LifecycleAction, ...] = ()
+    notes: tuple[str, ...] = ()
+    refreshed_positions: tuple[PaperPosition, ...] = ()
+    refreshed_orders: tuple[PaperOrder, ...] = ()
+    closed_orders_truncated: bool = False
+
+    @property
+    def has_failures(self) -> bool:
+        return any(action.is_error for action in self.actions)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "trading_date_et": self.trading_date_et,
+            "has_failures": self.has_failures,
+            "closed_orders_truncated": self.closed_orders_truncated,
+            "actions": [action.to_dict() for action in self.actions],
+            "notes": list(self.notes),
+            "refreshed_positions": [position.to_dict() for position in self.refreshed_positions],
+            "refreshed_orders": [order.to_dict() for order in self.refreshed_orders],
         }
 
 
@@ -666,4 +788,7 @@ def _signal_to_dict(signal: TradeSignal) -> dict[str, Any]:
         "synthesizer_fallback": signal.synthesizer_fallback,
         "critic_effect": signal.critic_effect.to_dict() if signal.critic_effect is not None else None,
         "estimated_cost_usd": f"{signal.estimated_cost_usd:.6f}" if signal.estimated_cost_usd is not None else None,
+        "shares": signal.shares,
+        "position_size_usd": str(signal.position_size_usd) if signal.position_size_usd is not None else None,
+        "fx_usd_per_eur": str(signal.fx_usd_per_eur) if signal.fx_usd_per_eur is not None else None,
     }

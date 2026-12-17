@@ -169,3 +169,30 @@ class TestIngestionRun:
 
         empty_result = run.run_structured_ingestion(source="all", active_tickers=[])
         assert empty_result.attempted_tickers_by_source == {"prices": 0, "vix": 1, "fundamentals": 0}
+
+    def test_parser_accepts_fx_source_and_price_period(self):
+        args = run._build_parser().parse_args(["--source", "fx", "--price-period", "5y"])
+        assert args.source == "fx"
+        assert args.price_period == "5y"
+
+    def test_run_structured_ingestion_fx_passes_price_period_and_counts_attempt(self, monkeypatch):
+        observed_periods: list[str | None] = []
+
+        monkeypatch.setattr(run, "seed_universe", lambda: 0)
+        monkeypatch.setattr(
+            run,
+            "ingest_fx",
+            lambda *, period=None: observed_periods.append(period) or 42,
+        )
+
+        result = run.run_structured_ingestion(source="fx", price_period="5y")
+
+        assert observed_periods == ["5y"]
+        assert result.rows_by_source == {"fx": 42}
+        assert result.attempted_tickers_by_source == {"fx": 1}
+        assert result.failed_sources == []
+
+    def test_source_handlers_include_fx_and_attempt_count_is_one(self):
+        handlers = run._source_handlers()
+        assert "fx" in handlers
+        assert run._attempted_count_for_source("fx", None, ["NVDA", "AMD"]) == 1

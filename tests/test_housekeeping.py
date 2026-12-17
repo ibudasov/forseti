@@ -8,8 +8,9 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import pytest
+from alembic import command
 from psycopg2 import sql
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ProgrammingError
 from sqlmodel import Session, select
@@ -17,8 +18,14 @@ from testcontainers.community.postgres import PostgresContainer
 
 from agents.config import LINEAR_PIPELINE_MODE, AgentWorkflowConfig
 from agents.orchestration.workflow import AgenticAnalysisWorkflow, load_trace
-from app.db.models import DocumentChunk, PriceBar, Security, SourceQualityTier, SourceType
-from app.db.repository import upsert_document_chunks, upsert_price_bars
+from app.db.models import DocumentChunk, MacroDaily, PriceBar, Recommendation, Security, SourceQualityTier, SourceType
+from app.db.repository import (
+    get_latest_eur_usd,
+    save_recommendation,
+    upsert_document_chunks,
+    upsert_macro_daily_rows,
+    upsert_price_bars,
+)
 from app.ingestion.universe import seed_universe
 from app.jobs import housekeeping
 from app.jobs.housekeeping import HousekeepingContext, context_from_settings
@@ -371,3 +378,91 @@ def test_the_password_never_appears_in_the_completion_log(housekeeping_context, 
 
     assert "housekeeping_completed" in caplog.text
     assert APP_PASSWORD not in caplog.text
+
+
+def test_migration_0018_adds_eur_usd_widens_position_size_and_grants_app_access(app_engine, owner_engine):
+    with owner_engine.connect() as connection:
+        revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        columns = connection.execute(
+            text(
+                "SELECT table_name, column_name, numeric_precision, numeric_scale, is_nullable "
+                "FROM information_schema.columns "
+                "WHERE table_schema = 'public' "
+                "AND ((table_name = 'macro_daily' AND column_name = 'eur_usd') "
+                "OR (table_name = 'recommendation' AND column_name = 'position_size')) "
+                "ORDER BY table_name, column_name"
+            )
+        ).all()
+
+    assert revision == "0018_sizing_fx_and_precision"
+    assert [tuple(row) for row in columns] == [
+        ("macro_daily", "eur_usd", 10, 6, "YES"),
+        ("recommendation", "position_size", 14, 4, "YES"),
+    ]
+
+    upsert_macro_daily_rows(
+        [MacroDaily(obs_date=date(2026, 4, 1), vix=Decimal("17.500"), eur_usd=Decimal("1.105000"))],
+        engine=app_engine,
+    )
+    assert get_latest_eur_usd(engine=app_engine) == Decimal("1.105000")
+
+    with Session(app_engine) as session:
+        security = session.exec(select(Security).where(Security.ticker == "NVDA")).first()
+        if security is None:
+            security = Security(ticker="NVDA", name="NVIDIA Corporation", exchange="NASDAQ", sector_tag="ai")
+            session.add(security)
+            session.commit()
+            session.refresh(security)
+
+    saved = save_recommendation(
+        Recommendation(
+            security_id=security.id,
+            decision="trade",
+            position_size=Decimal("2500000.0000"),
+            reasons=["sizing"],
+            warnings=[],
+            full_payload={"decision": "trade"},
+            engine_version="v1.0.0",
+        ),
+        engine=app_engine,
+    )
+    assert saved.position_size == Decimal("2500000.0000")
+
+
+def test_migration_0018_upgrade_and_downgrade_roundtrip():
+    with _disposable_database("housekeeping_mig_0018_test") as url:
+        config = housekeeping._alembic_config(url)
+        command.upgrade(config, "0017_backtest_persistence")
+        engine = create_engine(url)
+        try:
+            inspector = inspect(engine)
+            macro_cols_before = {col["name"]: col for col in inspector.get_columns("macro_daily")}
+            rec_cols_before = {col["name"]: col for col in inspector.get_columns("recommendation")}
+            assert "eur_usd" not in macro_cols_before
+            assert (rec_cols_before["position_size"]["type"].precision, rec_cols_before["position_size"]["type"].scale) == (
+                10,
+                4,
+            )
+
+            command.upgrade(config, "0018_sizing_fx_and_precision")
+            inspector = inspect(engine)
+            macro_cols_after = {col["name"]: col for col in inspector.get_columns("macro_daily")}
+            rec_cols_after = {col["name"]: col for col in inspector.get_columns("recommendation")}
+            assert "eur_usd" in macro_cols_after
+            assert (macro_cols_after["eur_usd"]["type"].precision, macro_cols_after["eur_usd"]["type"].scale) == (10, 6)
+            assert (rec_cols_after["position_size"]["type"].precision, rec_cols_after["position_size"]["type"].scale) == (
+                14,
+                4,
+            )
+
+            command.downgrade(config, "0017_backtest_persistence")
+            inspector = inspect(engine)
+            macro_cols_down = {col["name"]: col for col in inspector.get_columns("macro_daily")}
+            rec_cols_down = {col["name"]: col for col in inspector.get_columns("recommendation")}
+            assert "eur_usd" not in macro_cols_down
+            assert (rec_cols_down["position_size"]["type"].precision, rec_cols_down["position_size"]["type"].scale) == (
+                10,
+                4,
+            )
+        finally:
+            engine.dispose()

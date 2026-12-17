@@ -116,6 +116,12 @@ _RISK_FIELDS = (
     "risk_reward",
     "position_size_eur",
 )
+_ALL_RISK_FIELDS = (
+    *_RISK_FIELDS,
+    "shares",
+    "position_size_usd",
+    "fx_usd_per_eur",
+)
 _DECISION_RANK = {"no_trade": 0, "watchlist": 1, "trade": 2}
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 
@@ -216,7 +222,7 @@ def read_state_models(state: Mapping[str, Any], key: str, model_type: type[_Mode
 
 def validate_risk_output(proposal: Any, deterministic: AnalyzeResponse) -> None:
     """Reject a specialist proposal that fabricates or changes trade numbers."""
-    for field_name in _RISK_FIELDS:
+    for field_name in _ALL_RISK_FIELDS:
         proposed_value = getattr(proposal, field_name, None)
         deterministic_value = getattr(deterministic, field_name)
         if proposed_value is not None and proposed_value != deterministic_value:
@@ -272,6 +278,9 @@ def apply_technical_effect_to_response(effect: TechnicalAgentEffect, response: A
     response.take_profit = None
     response.risk_reward = None
     response.position_size_eur = None
+    response.shares = None
+    response.position_size_usd = None
+    response.fx_usd_per_eur = None
     response.time_stop_at = None
 
 
@@ -475,8 +484,12 @@ class BlackboardRuntime:
                 )
                 det_response = read_state_model(state, DETERMINISTIC_RESPONSE_KEY, AnalyzeResponse)
                 if det_response is None:
+                    request_kwargs: dict[str, Any] = {"ticker": ticker, "as_of_date": None}
+                    for override_key in ("account_size_eur", "risk_percentage", "max_position_size_eur"):
+                        if state.get(override_key) is not None:
+                            request_kwargs[override_key] = state[override_key]
                     det_response = self.analyze_request_fn(
-                        AnalyzeRequest(ticker=ticker, as_of_date=None),
+                        AnalyzeRequest(**request_kwargs),
                         engine=self.engine,
                     )
                 cached = {
@@ -694,7 +707,7 @@ def _capture_revision_snapshot(
 ) -> _RevisionSnapshot:
     risk_fields = {
         field_name: getattr(response, field_name)
-        for field_name in (*_RISK_FIELDS, "time_stop_at")
+        for field_name in (*_ALL_RISK_FIELDS, "time_stop_at")
     }
     return _RevisionSnapshot(
         decision=response.decision,

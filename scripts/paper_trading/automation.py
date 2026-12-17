@@ -1,21 +1,31 @@
 """Automated two-stage cloud screening -> enforced analysis -> Alpaca Paper Trading workflow."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Literal, Protocol, Sequence
+from typing import Any, Callable, Literal, Protocol, Sequence, runtime_checkable
 from zoneinfo import ZoneInfo
 
+import httpx
+
 from scripts.paper_trading.alpaca_client import AlpacaApiError
+from scripts.paper_trading.attribution import AttributionSummary, build_realized_attribution
 from scripts.paper_trading.forseti_client import ForsetiApiError
+from scripts.paper_trading.lifecycle import reconcile_lifecycle
 from scripts.paper_trading.models import (
+    AccountFillActivity,
     AccountMode,
     AccountSnapshot,
     AutoRunReport,
     ExecutionItemResult,
+    LifecycleReport,
+    PaperOrder,
+    PaperPosition,
     ScreeningSummary,
+    SubmittedOrder,
     TimeInForce,
     TradeSignal,
     format_backtest_metrics_brief,
@@ -35,7 +45,14 @@ ET_ZONE = ZoneInfo("America/New_York")
 class ForsetiReader(Protocol):
     """Minimal Forseti API contract for the automated screening-and-analysis loop."""
 
-    def screen_universe(self, *, verbose: bool = False) -> dict[str, Any]: ...
+    def screen_universe(
+        self,
+        *,
+        verbose: bool = False,
+        account_size_eur: float | None = None,
+        risk_percentage: float | None = None,
+        max_position_size_eur: float | None = None,
+    ) -> dict[str, Any]: ...
 
     def analyze_ticker(
         self,
@@ -43,7 +60,70 @@ class ForsetiReader(Protocol):
         *,
         pipeline: str | None = None,
         include_trace: bool = False,
+        account_size_eur: float | None = None,
+        risk_percentage: float | None = None,
+        max_position_size_eur: float | None = None,
     ) -> dict[str, Any]: ...
+
+
+@runtime_checkable
+class _RuntimeLifecycleBroker(Protocol):
+    def list_open_positions(self) -> list[PaperPosition]: ...
+
+    def list_open_orders(self) -> list[PaperOrder]: ...
+
+    def list_closed_orders(
+        self,
+        *,
+        after: datetime | None = None,
+        limit: int = 100,
+        max_pages: int = 10,
+    ) -> tuple[list[PaperOrder], bool]: ...
+
+    def cancel_order(self, order_id: str) -> None: ...
+
+    def replace_order_stop(self, order_id: str, *, stop_price: Decimal) -> PaperOrder: ...
+
+    def close_position(self, symbol: str, *, qty: Decimal | None = None) -> SubmittedOrder: ...
+
+
+@runtime_checkable
+class _AttributionBroker(Protocol):
+    def list_closed_orders(
+        self,
+        *,
+        after: datetime | None = None,
+        limit: int = 100,
+        max_pages: int = 10,
+    ) -> tuple[list[PaperOrder], bool]: ...
+
+    def list_fill_activities(
+        self,
+        *,
+        after: datetime | None = None,
+        page_size: int = 100,
+        max_pages: int = 10,
+    ) -> tuple[list[AccountFillActivity], bool]: ...
+
+
+@dataclass(frozen=True)
+class DetailedAutoRunReport(AutoRunReport):
+    """AutoRunReport extended with lifecycle reconciliation and realized P&L attribution."""
+
+    lifecycle_report: LifecycleReport | None = None
+    attribution: AttributionSummary | None = None
+
+    @property
+    def has_failures(self) -> bool:
+        if self.lifecycle_report is not None and self.lifecycle_report.has_failures:
+            return True
+        return super().has_failures
+
+    def to_dict(self) -> dict[str, Any]:
+        payload = super().to_dict()
+        payload["lifecycle"] = self.lifecycle_report.to_dict() if self.lifecycle_report is not None else None
+        payload["attribution"] = self.attribution.to_dict() if self.attribution is not None else None
+        return payload
 
 
 @lru_cache(maxsize=1)
@@ -76,14 +156,22 @@ def run_screen_and_trade(
     account_mode: AccountMode = "paper",
     as_of_date: date | None = None,
     pending_snapshot_dir: Path | None = None,
-) -> AutoRunReport:
+    split_tp2: bool = False,
+    tp1_partial_exit_pct: Decimal = Decimal("0.5"),
+    trailing_stop_policy: Literal["none", "breakeven_after_tp1"] = "none",
+    stale_gtc_sessions: int = 3,
+    max_position_pct: float = 0.25,
+    risk_percentage: float | None = None,
+    fx_usd_per_eur: float | None = None,
+    manage_lifecycle: bool = True,
+) -> DetailedAutoRunReport:
     """Execute the full two-stage screening -> agentic analysis -> Alpaca Paper loop."""
     timestamp = now_utc or datetime.now(timezone.utc)
     trading_date_et = timestamp.astimezone(ET_ZONE).date()
     mode: Literal["dry_run", "execute"] = "execute" if execute else "dry_run"
 
     if trading_days_only and not trading_day_checker(trading_date_et):
-        return AutoRunReport(
+        return DetailedAutoRunReport(
             ran_at=timestamp.isoformat(),
             mode=mode,
             require_clean_critic=require_clean_critic,
@@ -93,14 +181,41 @@ def run_screen_and_trade(
             notes=(f"XNYS market closed on {trading_date_et.isoformat()}; skipped cloud screening and trading.",),
         )
 
-    screening_payload = forseti.screen_universe(verbose=True)
-    screening = extract_screening_summary(screening_payload)
     notes: list[str] = []
+    snapshots = _fetch_snapshots_safely(forseti, account_mode=account_mode, notes=notes)
+    lifecycle_report = _run_lifecycle_if_supported(
+        broker=broker,
+        snapshots=snapshots,
+        execute=execute,
+        now_utc=timestamp,
+        stale_gtc_sessions=stale_gtc_sessions,
+        trailing_stop_policy=trailing_stop_policy,
+        manage_lifecycle=manage_lifecycle,
+        notes=notes,
+    )
+
+    screening_payload, sizing_kwargs = _resolve_sizing_and_screen(
+        forseti=forseti,
+        broker=broker,
+        max_position_pct=max_position_pct,
+        risk_percentage=risk_percentage,
+        fx_usd_per_eur=fx_usd_per_eur,
+        notes=notes,
+    )
+    screening = extract_screening_summary(screening_payload)
 
     if not screening.trade_candidates:
         notes.append("No deterministic trade candidates from /screening; skipped /analyze and order submission.")
         account_after = _capture_account_snapshot(broker, notes)
-        return AutoRunReport(
+        attribution = _build_attribution_safely(
+            broker=broker,
+            account_after=account_after,
+            snapshots=snapshots,
+            trading_date_et=trading_date_et,
+            stale_gtc_sessions=stale_gtc_sessions,
+            notes=notes,
+        )
+        return DetailedAutoRunReport(
             ran_at=timestamp.isoformat(),
             mode=mode,
             require_clean_critic=require_clean_critic,
@@ -108,9 +223,16 @@ def run_screen_and_trade(
             screening=screening,
             account_after=account_after,
             notes=tuple(notes),
+            lifecycle_report=lifecycle_report,
+            attribution=attribution,
         )
 
-    analyzed = _analyze_candidates(forseti, screening.trade_candidates, pipeline=pipeline)
+    analyzed = _analyze_candidates(
+        forseti,
+        screening.trade_candidates,
+        pipeline=pipeline,
+        sizing_kwargs=sizing_kwargs,
+    )
     backtest_client = forseti if isinstance(forseti, ForsetiBacktestClient) else None
     execution_report = execute_signals(
         analyzed,
@@ -123,9 +245,19 @@ def run_screen_and_trade(
         account_mode=account_mode,
         as_of_date=as_of_date,
         pending_snapshot_dir=pending_snapshot_dir,
+        split_tp2=split_tp2,
+        tp1_partial_exit_pct=tp1_partial_exit_pct,
     )
     account_after = _capture_account_snapshot(broker, notes)
-    return AutoRunReport(
+    attribution = _build_attribution_safely(
+        broker=broker,
+        account_after=account_after,
+        snapshots=snapshots,
+        trading_date_et=trading_date_et,
+        stale_gtc_sessions=stale_gtc_sessions,
+        notes=notes,
+    )
+    return DetailedAutoRunReport(
         ran_at=timestamp.isoformat(),
         mode=mode,
         require_clean_critic=require_clean_critic,
@@ -135,6 +267,8 @@ def run_screen_and_trade(
         execution_report=execution_report,
         account_after=account_after,
         notes=tuple(notes),
+        lifecycle_report=lifecycle_report,
+        attribution=attribution,
     )
 
 
@@ -152,6 +286,10 @@ def render_auto_markdown(report: AutoRunReport) -> str:
         lines.extend(["", f"> Skipped (`{report.skip_reason}`): XNYS market closed on `{report.trading_date_et}`."])
         return redact_public_text("\n".join(lines) + "\n")
 
+    lifecycle_report: LifecycleReport | None = getattr(report, "lifecycle_report", None)
+    if lifecycle_report is not None:
+        lines.extend(_render_lifecycle_markdown(lifecycle_report))
+
     if report.screening is not None:
         lines.extend(_render_screening_markdown(report.screening))
     if report.analyzed_signals:
@@ -161,6 +299,11 @@ def render_auto_markdown(report: AutoRunReport) -> str:
         lines.extend(_render_backtest_snapshots_markdown(report.execution_report.results))
     if report.account_after is not None:
         lines.extend(_render_account_markdown(report.account_after))
+
+    attribution: AttributionSummary | None = getattr(report, "attribution", None)
+    if attribution is not None:
+        lines.extend(_render_attribution_markdown(attribution))
+
     all_notes = [
         *(report.execution_report.notes if report.execution_report is not None else ()),
         *report.notes,
@@ -171,16 +314,190 @@ def render_auto_markdown(report: AutoRunReport) -> str:
     return redact_public_text("\n".join(lines) + "\n")
 
 
+def _fetch_snapshots_safely(
+    forseti: ForsetiReader,
+    *,
+    account_mode: AccountMode,
+    notes: list[str],
+) -> list[dict[str, Any]]:
+    list_fn = getattr(forseti, "list_trade_snapshot_items", None)
+    if not callable(list_fn):
+        return []
+    try:
+        items = list_fn(account_mode=account_mode, limit=200)
+        return [item for item in items if isinstance(item, dict)]
+    except (ForsetiApiError, httpx.HTTPError) as exc:
+        notes.append(f"Trade snapshot history fetch skipped: {redact_public_text(str(exc))}")
+        return []
+
+
+def _run_lifecycle_if_supported(
+    *,
+    broker: PaperBroker | None,
+    snapshots: Sequence[dict[str, Any]],
+    execute: bool,
+    now_utc: datetime,
+    stale_gtc_sessions: int,
+    trailing_stop_policy: Literal["none", "breakeven_after_tp1"],
+    manage_lifecycle: bool,
+    notes: list[str],
+) -> LifecycleReport | None:
+    if not manage_lifecycle or broker is None or not isinstance(broker, _RuntimeLifecycleBroker):
+        return None
+    try:
+        return reconcile_lifecycle(
+            broker=broker,
+            snapshots=snapshots,
+            execute=execute,
+            now_utc=now_utc,
+            stale_gtc_sessions=stale_gtc_sessions,
+            trailing_stop_policy=trailing_stop_policy,
+        )
+    except AlpacaApiError as exc:
+        notes.append(f"Lifecycle reconciliation skipped: {redact_public_text(str(exc))}")
+        return None
+
+
+def _resolve_sizing_and_screen(
+    *,
+    forseti: ForsetiReader,
+    broker: PaperBroker | None,
+    max_position_pct: float,
+    risk_percentage: float | None,
+    fx_usd_per_eur: float | None,
+    notes: list[str],
+) -> tuple[dict[str, Any], dict[str, float]]:
+    account_equity = _fetch_account_equity(broker, notes)
+    resolved_fx = _resolve_fx_rate(
+        forseti=forseti,
+        account_equity=account_equity,
+        fx_usd_per_eur=fx_usd_per_eur,
+        notes=notes,
+    )
+    sizing_kwargs = _build_sizing_kwargs(
+        account_equity=account_equity,
+        fx_usd_per_eur=resolved_fx,
+        max_position_pct=max_position_pct,
+        risk_percentage=risk_percentage,
+    )
+    screening_payload = _call_screen_universe(forseti, sizing_kwargs)
+
+    if account_equity is not None and resolved_fx is None:
+        screening_fx = _extract_fx_from_screening(screening_payload)
+        if screening_fx is not None:
+            sizing_kwargs = _build_sizing_kwargs(
+                account_equity=account_equity,
+                fx_usd_per_eur=screening_fx,
+                max_position_pct=max_position_pct,
+                risk_percentage=risk_percentage,
+            )
+            screening_payload = _call_screen_universe(forseti, sizing_kwargs)
+        else:
+            notes.append("equity_sync_skipped: missing_fx_rate")
+
+    return screening_payload, sizing_kwargs
+
+
+def _fetch_account_equity(broker: PaperBroker | None, notes: list[str]) -> Decimal | None:
+    if broker is None:
+        return None
+    try:
+        account = broker.get_account()
+    except AlpacaApiError as exc:
+        notes.append(f"Equity sync skipped (broker error): {redact_public_text(str(exc))}")
+        return None
+    return account.equity if account.equity > 0 else None
+
+
+def _resolve_fx_rate(
+    *,
+    forseti: ForsetiReader,
+    account_equity: Decimal | None,
+    fx_usd_per_eur: float | None,
+    notes: list[str],
+) -> Decimal | None:
+    if fx_usd_per_eur is not None:
+        if fx_usd_per_eur > 0:
+            return Decimal(str(fx_usd_per_eur))
+        notes.append("Ignoring non-positive --fx-usd-per-eur override.")
+        return None
+    if account_equity is None:
+        return None
+
+    macro_fn = getattr(forseti, "get_latest_macro", None)
+    if not callable(macro_fn):
+        return None
+    try:
+        macro = macro_fn()
+    except (ForsetiApiError, httpx.HTTPError) as exc:
+        if not (isinstance(exc, ForsetiApiError) and exc.status_code == 404):
+            notes.append(f"Macro FX lookup failed: {redact_public_text(str(exc))}")
+        return None
+    eur_usd = getattr(macro, "eur_usd", None)
+    if isinstance(eur_usd, Decimal) and eur_usd.is_finite() and eur_usd > 0:
+        return eur_usd
+    return None
+
+
+def _extract_fx_from_screening(payload: dict[str, Any]) -> Decimal | None:
+    for key in ("fx_usd_per_eur", "fx_rate_eur_usd"):
+        raw = payload.get(key)
+        if raw is None or isinstance(raw, bool):
+            continue
+        try:
+            parsed = Decimal(str(raw))
+        except (InvalidOperation, ValueError):
+            continue
+        if parsed.is_finite() and parsed > 0:
+            return parsed
+    return None
+
+
+def _build_sizing_kwargs(
+    *,
+    account_equity: Decimal | None,
+    fx_usd_per_eur: Decimal | None,
+    max_position_pct: float,
+    risk_percentage: float | None,
+) -> dict[str, float]:
+    kwargs: dict[str, float] = {}
+    if account_equity is not None and fx_usd_per_eur is not None and fx_usd_per_eur > 0:
+        account_size_eur = round(float(account_equity / fx_usd_per_eur), 2)
+        if account_size_eur > 0:
+            kwargs["account_size_eur"] = account_size_eur
+            if max_position_pct > 0:
+                kwargs["max_position_size_eur"] = round(account_size_eur * max_position_pct, 2)
+    if risk_percentage is not None and risk_percentage > 0:
+        kwargs["risk_percentage"] = risk_percentage
+    return kwargs
+
+
+def _call_screen_universe(forseti: ForsetiReader, sizing_kwargs: dict[str, float]) -> dict[str, Any]:
+    if not sizing_kwargs:
+        return forseti.screen_universe(verbose=True)
+    return forseti.screen_universe(verbose=True, **sizing_kwargs)
+
+
 def _analyze_candidates(
     forseti: ForsetiReader,
     tickers: Sequence[str],
     *,
     pipeline: str | None,
+    sizing_kwargs: dict[str, float] | None = None,
 ) -> list[TradeSignal]:
     analyzed: list[TradeSignal] = []
+    extra_kwargs = sizing_kwargs or {}
     for ticker in tickers:
         try:
-            payload = forseti.analyze_ticker(ticker, pipeline=pipeline, include_trace=True)
+            if extra_kwargs:
+                payload = forseti.analyze_ticker(
+                    ticker,
+                    pipeline=pipeline,
+                    include_trace=True,
+                    **extra_kwargs,
+                )
+            else:
+                payload = forseti.analyze_ticker(ticker, pipeline=pipeline, include_trace=True)
             parsed = parse_forseti_payload(payload)
             analyzed.extend(parsed)
         except (ForsetiApiError, SignalParseError) as exc:
@@ -214,6 +531,164 @@ def _capture_account_snapshot(broker: PaperBroker | None, notes: list[str]) -> A
         positions=tuple(positions),
         open_orders=tuple(orders),
     )
+
+
+def _build_attribution_safely(
+    *,
+    broker: PaperBroker | None,
+    account_after: AccountSnapshot | None,
+    snapshots: Sequence[dict[str, Any]],
+    trading_date_et: date,
+    stale_gtc_sessions: int,
+    notes: list[str],
+) -> AttributionSummary | None:
+    if broker is None or not isinstance(broker, _AttributionBroker):
+        return None
+    try:
+        closed_orders, closed_truncated = broker.list_closed_orders()
+    except AlpacaApiError as exc:
+        notes.append(f"Closed order attribution skipped: {redact_public_text(str(exc))}")
+        return None
+
+    fill_activities: list[AccountFillActivity] = []
+    fills_truncated = False
+    try:
+        fill_activities, fills_truncated = broker.list_fill_activities()
+    except AlpacaApiError as exc:
+        if exc.status_code != 404:
+            notes.append(f"Fill activity lookup degraded: {redact_public_text(str(exc))}")
+
+    positions: Sequence[PaperPosition] = account_after.positions if account_after is not None else ()
+    open_orders: Sequence[PaperOrder] = account_after.open_orders if account_after is not None else ()
+    return build_realized_attribution(
+        closed_orders=closed_orders,
+        fill_activities=fill_activities,
+        open_positions=positions,
+        open_orders=open_orders,
+        snapshots=snapshots,
+        trading_date_et=trading_date_et,
+        stale_gtc_sessions=stale_gtc_sessions,
+        history_truncated=closed_truncated or fills_truncated,
+    )
+
+
+def _render_lifecycle_markdown(lifecycle: LifecycleReport) -> list[str]:
+    lines = [
+        "",
+        "### Lifecycle Actions",
+        f"- **Mode:** `{lifecycle.mode}` | **Session:** `{lifecycle.trading_date_et}`",
+    ]
+    if lifecycle.closed_orders_truncated:
+        lines.append("- **Warning:** Closed order history truncated at pagination cap.")
+    for note in lifecycle.notes:
+        lines.append(f"- **Note:** {note}")
+    if not lifecycle.actions:
+        lines.append("- No stale GTC cancellations, due time-stops, or stop moves triggered.")
+        return lines
+
+    lines.extend(["", "| Symbol | Action | Status | Detail |", "| --- | --- | --- | --- |"])
+    for action in lifecycle.actions:
+        status_label = "**ERROR (UNPROTECTED)**" if action.is_error else "ok"
+        lines.append(f"| `{action.symbol}` | `{action.action}` | {status_label} | {action.detail} |")
+    return lines
+
+
+def _render_attribution_markdown(attribution: AttributionSummary) -> list[str]:
+    win_rate = (
+        f"{(attribution.win_rate * Decimal('100')):.1f}%"
+        if attribution.win_rate is not None
+        else "n/a"
+    )
+    avg_r = (
+        f"{format_decimal(attribution.avg_realized_r_multiple, max_decimals=2)}R"
+        if attribution.avg_realized_r_multiple is not None
+        else "n/a"
+    )
+    avg_slip = (
+        f"{format_decimal(attribution.avg_entry_slippage_bps, max_decimals=2)} bps"
+        if attribution.avg_entry_slippage_bps is not None
+        else "n/a"
+    )
+    lines = [
+        "",
+        "### Realized P&L & Order Attribution",
+        "",
+        "| Closed Trades | Wins / Losses | Win Rate | Realized P&L (USD) | Avg R | Avg Entry Slippage | Unmatched Closed |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+        (
+            f"| {attribution.total_closed_trades} | {attribution.win_count} / {attribution.loss_count} | "
+            f"{win_rate} | ${attribution.total_realized_pnl_usd:.2f} | {avg_r} | "
+            f"{avg_slip} | {attribution.unmatched_closed_orders_count} |"
+        ),
+    ]
+    if attribution.history_truncated:
+        lines.append("- **Warning:** Closed order or fill history was truncated (`history_truncated=true`).")
+    lines.extend(_render_attribution_trades_markdown(attribution))
+    lines.extend(_render_attribution_cohorts_markdown(attribution))
+    lines.extend(_render_attribution_flags_markdown(attribution))
+    return lines
+
+
+def _render_attribution_trades_markdown(attribution: AttributionSummary) -> list[str]:
+    if not attribution.trades:
+        return []
+    lines = [
+        "",
+        "| Ticker | Cohort | Qty | Entry Fill | Slippage (bps) | Exit Fill | Realized P&L | R | Reason | Sessions |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for trade in attribution.trades:
+        slip = (
+            format_decimal(trade.entry_slippage_bps, max_decimals=2)
+            if trade.entry_slippage_bps is not None
+            else "n/a"
+        )
+        r_val = (
+            f"{format_decimal(trade.realized_r_multiple, max_decimals=2)}R"
+            if trade.realized_r_multiple is not None
+            else "n/a"
+        )
+        sess = str(trade.holding_sessions) if trade.holding_sessions is not None else "n/a"
+        lines.append(
+            f"| `{trade.ticker}` | `{trade.critic_cohort}` | {format_decimal(trade.qty_filled)} | "
+            f"${trade.entry_fill_price:.2f} | {slip} | ${trade.exit_fill_price:.2f} | "
+            f"${trade.realized_pnl_usd:.2f} | {r_val} | `{trade.exit_reason}` | {sess} |"
+        )
+    return lines
+
+
+def _render_attribution_cohorts_markdown(attribution: AttributionSummary) -> list[str]:
+    if not attribution.by_critic_cohort:
+        return []
+    lines = [
+        "",
+        "| Critic Cohort | Trades | Wins / Losses | Win Rate | Realized P&L (USD) | Avg R |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for cohort, stats in attribution.by_critic_cohort.items():
+        lines.append(
+            f"| `{cohort}` | {stats['count']} | {stats['win_count']} / {stats['loss_count']} | "
+            f"{stats['win_rate'] or 'n/a'} | ${stats['realized_pnl_usd']} | "
+            f"{stats['avg_realized_r_multiple'] or 'n/a'} |"
+        )
+    return lines
+
+
+def _render_attribution_flags_markdown(attribution: AttributionSummary) -> list[str]:
+    lines: list[str] = []
+    if attribution.overdue_open_positions:
+        formatted = ", ".join(
+            f"`{item.symbol}` ({item.holding_sessions} sessions, due `{item.time_stop_at.isoformat()}`)"
+            for item in attribution.overdue_open_positions
+        )
+        lines.append(f"- **Overdue Open Positions:** {formatted}")
+    if attribution.stale_open_orders:
+        formatted = ", ".join(
+            f"`{item.symbol}` (`{item.order_id}`, age={item.age_sessions} sessions)"
+            for item in attribution.stale_open_orders
+        )
+        lines.append(f"- **Stale Open GTC Orders:** {formatted}")
+    return lines
 
 
 def _render_screening_markdown(screening: ScreeningSummary) -> list[str]:

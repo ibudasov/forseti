@@ -10,6 +10,7 @@ from uuid import uuid4
 from app.db.models import Recommendation
 from app.db.repository import (
     get_latest_bars,
+    get_latest_eur_usd,
     get_latest_fundamental,
     get_latest_macro_daily,
     get_latest_technical_feature,
@@ -91,11 +92,18 @@ def analyze_request(request: "AnalyzeRequest", engine: Optional["Engine"] = None
     if security is None:
         raise HTTPException(status_code=404, detail=f"ticker_not_found: {normalized_ticker}")
 
-    response = analyze(normalized_ticker, engine=engine, today=today)
+    response = analyze(
+        normalized_ticker,
+        engine=engine,
+        today=today,
+        account_size_eur=request.account_size_eur,
+        risk_percentage=request.risk_percentage,
+        max_position_size_eur=request.max_position_size_eur,
+    )
 
     # Persist recommendation
     try:
-        recommendation = _to_recommendation(security.id, response, today)
+        recommendation = _to_recommendation(security.id, response, today, request=request)
         save_recommendation(recommendation, engine=engine)
         logger.info(
             "recommendation_persisted",
@@ -121,6 +129,10 @@ def analyze(
     symbol: str,
     engine: Optional["Engine"] = None,
     today: Optional[date] = None,
+    *,
+    account_size_eur: Optional[float] = None,
+    risk_percentage: Optional[float] = None,
+    max_position_size_eur: Optional[float] = None,
 ) -> "AnalyzeResponse":
     """
     6-step evaluation pipeline:
@@ -215,6 +227,8 @@ def analyze(
             gate_extra_missing=gates.get("extra_missing_data", ()),
         )
 
+    currency = getattr(security, "currency", "USD") or "USD"
+
     return _evaluate_trade(
         symbol=symbol,
         bars=bars,
@@ -225,6 +239,11 @@ def analyze(
         gate_warnings=gate_warnings,
         recommendation_date=today,
         gate_extra_missing=gates.get("extra_missing_data", ()),
+        currency=currency,
+        engine=engine,
+        account_size_eur=account_size_eur,
+        risk_percentage=risk_percentage,
+        max_position_size_eur=max_position_size_eur,
     )
 
 
@@ -281,6 +300,12 @@ def _evaluate_trade(
     gate_warnings,
     recommendation_date,
     gate_extra_missing=(),
+    *,
+    currency: str = "USD",
+    engine=None,
+    account_size_eur: Optional[float] = None,
+    risk_percentage: Optional[float] = None,
+    max_position_size_eur: Optional[float] = None,
 ):
     from app.schemas.analyze import AnalyzeResponse
 
@@ -293,12 +318,26 @@ def _evaluate_trade(
     )
     extra_missing = [*gate_extra_missing, *checklist_missing]
 
-    decision = _decision_for_score(score, gate_warnings)
-    decision, risk_levels, risk_downgrade = _risk_decision(decision, latest_bar, bars)
+    warnings = list(gate_warnings)
+    decision = _decision_for_score(score, warnings)
+    decision, risk_levels, risk_downgrade = _risk_decision(
+        decision,
+        latest_bar,
+        bars,
+        currency=currency,
+        engine=engine,
+        recommendation_date=recommendation_date,
+        account_size_eur=account_size_eur,
+        risk_percentage=risk_percentage,
+        max_position_size_eur=max_position_size_eur,
+    )
+    if risk_downgrade and risk_downgrade.reason == "missing_fx_rate" and "missing_fx_rate" not in warnings:
+        warnings.append("missing_fx_rate")
+
     diagnosis = (
         from_risk_downgrade(
             risk_downgrade,
-            warnings=gate_warnings,
+            warnings=warnings,
             checklist_score=score,
             extra_missing_data=extra_missing,
         )
@@ -306,7 +345,7 @@ def _evaluate_trade(
         else from_checklist(
             score,
             checklist_results,
-            gate_warnings,
+            warnings,
             extra_missing_data=extra_missing,
         )
     )
@@ -319,13 +358,16 @@ def _evaluate_trade(
         reasons.append(f"{risk_downgrade.reason}: {risk_downgrade.detail}")
 
     # Step 5: Confidence
-    confidence = _calculate_confidence(score, gate_warnings)
+    confidence = _calculate_confidence(score, warnings)
 
     entry_range = None
     stop_loss = None
     take_profit = None
     risk_reward = None
     position_size_eur = None
+    shares = None
+    position_size_usd = None
+    fx_usd_per_eur = None
     time_stop_at = None
 
     if decision == "trade" and risk_levels:
@@ -334,6 +376,13 @@ def _evaluate_trade(
         take_profit = (float(risk_levels.take_profit_1), float(risk_levels.take_profit_2))
         risk_reward = float(risk_levels.risk_reward)
         position_size_eur = float(risk_levels.position_size_eur)
+        shares = risk_levels.shares
+        position_size_usd = (
+            float(risk_levels.position_size_usd)
+            if risk_levels.position_size_usd is not None
+            else None
+        )
+        fx_usd_per_eur = float(risk_levels.fx_usd_per_eur)
         time_stop_at = calculate_time_stop_at(recommendation_date)
 
     return AnalyzeResponse(
@@ -345,9 +394,12 @@ def _evaluate_trade(
         take_profit=take_profit,
         risk_reward=risk_reward,
         position_size_eur=position_size_eur,
+        shares=shares,
+        position_size_usd=position_size_usd,
+        fx_usd_per_eur=fx_usd_per_eur,
         confidence=float(confidence),
         reasons=reasons,
-        warnings=gate_warnings,
+        warnings=warnings,
         engine_version=ENGINE_VERSION,
         trace_id="",
         diagnosis=diagnosis,
@@ -368,14 +420,55 @@ def _decision_for_score(score, gate_warnings):
     return decision
 
 
-def _risk_decision(decision, latest_bar, bars):
+def _risk_decision(
+    decision,
+    latest_bar,
+    bars,
+    *,
+    currency: str = "USD",
+    engine=None,
+    recommendation_date: Optional[date] = None,
+    account_size_eur: Optional[float] = None,
+    risk_percentage: Optional[float] = None,
+    max_position_size_eur: Optional[float] = None,
+):
     if decision != "trade" or latest_bar is None or not bars:
         return decision, None, None
 
     settings = get_settings()
+    resolved_capital = Decimal(
+        str(account_size_eur if account_size_eur is not None else settings.ACCOUNT_CAPITAL_EUR)
+    )
+    resolved_risk_pct = Decimal(
+        str(risk_percentage if risk_percentage is not None else settings.RISK_PER_TRADE_PCT)
+    )
+    raw_max_pos = (
+        max_position_size_eur
+        if max_position_size_eur is not None
+        else getattr(settings, "MAX_POSITION_SIZE_EUR", None)
+    )
+    resolved_max_pos = Decimal(str(raw_max_pos)) if raw_max_pos is not None else None
+    raw_phase1_cap = getattr(settings, "PHASE1_MAX_RISK_EUR", 1000.0)
+    resolved_max_risk = Decimal(str(raw_phase1_cap)) if raw_phase1_cap is not None else None
+
+    normalized_currency = (currency or "USD").strip().upper()
+    eur_usd = (
+        Decimal("1.0")
+        if normalized_currency == "EUR"
+        else get_latest_eur_usd(engine=engine, as_of_date=recommendation_date)
+    )
+
     risk_config = RiskConfig(
-        capital_eur=Decimal(str(settings.ACCOUNT_CAPITAL_EUR)),
-        risk_per_trade_pct=Decimal(str(settings.RISK_PER_TRADE_PCT)),
+        capital_eur=resolved_capital,
+        risk_per_trade_pct=resolved_risk_pct,
+        max_position_size_eur=resolved_max_pos,
+        max_risk_per_trade_eur=resolved_max_risk,
+        currency=normalized_currency,
+        eur_usd=eur_usd,
+        tp1_policy=getattr(settings, "TP1_POLICY", "swing_high_60"),
+        tp1_r_multiple=Decimal(str(getattr(settings, "TP1_R_MULTIPLE", 1.5))),
+        tp2_r_multiple=Decimal(str(getattr(settings, "TP2_R_MULTIPLE", 2.0))),
+        risk_reward_min=Decimal(str(getattr(settings, "RISK_REWARD_MIN", 1.5))),
     )
     result = calculate_risk_levels(bars, risk_config)
     if isinstance(result, RiskDowngrade):
@@ -486,22 +579,48 @@ def _calculate_confidence(score: int, warnings: List[str]) -> Decimal:
     return confidence.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def _to_recommendation(security_id: int, response: "AnalyzeResponse", today: date) -> Recommendation:
+def _to_recommendation(
+    security_id: int,
+    response: "AnalyzeResponse",
+    today: date,
+    *,
+    request: Optional["AnalyzeRequest"] = None,
+) -> Recommendation:
     """Convert response to Recommendation model for persistence."""
     entry_range = response.entry_range or (None, None)
     take_profit = response.take_profit or (None, None)
+    settings = get_settings()
+    resolved_account_size = (
+        request.account_size_eur
+        if request is not None and request.account_size_eur is not None
+        else getattr(settings, "ACCOUNT_CAPITAL_EUR", None)
+    )
+    resolved_risk_pct = (
+        request.risk_percentage
+        if request is not None and request.risk_percentage is not None
+        else getattr(settings, "RISK_PER_TRADE_PCT", None)
+    )
+    resolved_max_position = (
+        request.max_position_size_eur
+        if request is not None and request.max_position_size_eur is not None
+        else getattr(settings, "MAX_POSITION_SIZE_EUR", None)
+    )
 
     return Recommendation(
         security_id=security_id,
         created_at=datetime.now(timezone.utc),
         decision=response.decision,
-        entry_low=Decimal(str(entry_range[0])) if entry_range[0] else None,
-        entry_high=Decimal(str(entry_range[1])) if entry_range[1] else None,
-        stop_loss=Decimal(str(response.stop_loss)) if response.stop_loss else None,
-        take_profit_1=Decimal(str(take_profit[0])) if take_profit[0] else None,
-        take_profit_2=Decimal(str(take_profit[1])) if take_profit[1] else None,
-        risk_reward=Decimal(str(response.risk_reward)) if response.risk_reward else None,
-        position_size=Decimal(str(response.position_size_eur)) if response.position_size_eur else None,
+        entry_low=Decimal(str(entry_range[0])) if entry_range[0] is not None else None,
+        entry_high=Decimal(str(entry_range[1])) if entry_range[1] is not None else None,
+        stop_loss=Decimal(str(response.stop_loss)) if response.stop_loss is not None else None,
+        take_profit_1=Decimal(str(take_profit[0])) if take_profit[0] is not None else None,
+        take_profit_2=Decimal(str(take_profit[1])) if take_profit[1] is not None else None,
+        risk_reward=Decimal(str(response.risk_reward)) if response.risk_reward is not None else None,
+        position_size=(
+            Decimal(str(response.position_size_eur))
+            if response.position_size_eur is not None
+            else None
+        ),
         confidence=Decimal(str(response.confidence)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP),
         reasons=response.reasons,
         warnings=response.warnings,
@@ -511,6 +630,12 @@ def _to_recommendation(security_id: int, response: "AnalyzeResponse", today: dat
             "engine_version": ENGINE_VERSION,
             "decision": response.decision,
             "time_stop_at": response.time_stop_at.isoformat() if response.time_stop_at else None,
+            "shares": response.shares,
+            "position_size_usd": response.position_size_usd,
+            "fx_usd_per_eur": response.fx_usd_per_eur,
+            "account_size_eur": resolved_account_size,
+            "risk_percentage": resolved_risk_pct,
+            "max_position_size_eur": resolved_max_position,
         },
         engine_version=ENGINE_VERSION,
     )
