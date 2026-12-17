@@ -59,6 +59,7 @@ class TensionProjection(BaseModel):
     technical_momentum_state: str = "unknown"
     technical_risk_flag_categories: list[str] = Field(default_factory=list)
     supplemental_chunk_ids: list[int] = Field(default_factory=list)
+    supplemental_evidence_chunks: list[dict[str, object]] = Field(default_factory=list)
     date_window_days: int = 0
     retrieval_query: str
     summary: str

@@ -40,6 +40,13 @@ _FINDING_KEYS = (
     "metric_ids",
     "chunk_ids",
 )
+_SUPPLEMENTAL_CHUNK_KEYS = (
+    "chunk_id",
+    "source_type",
+    "quality_tier",
+    "published_at",
+    "text",
+)
 _DECISION_LINE_RE = re.compile(
     r"^\s*Decision:\s*(trade|watchlist|no_trade)\b(?:\s*\(\s*confidence\s+([0-9]+(?:\.[0-9]+)?)\s*\))?",
     re.IGNORECASE,
@@ -261,6 +268,23 @@ def _sanitize_finding_value(value: Any) -> object:
     return value
 
 
+def _sanitize_supplemental_chunks(raw_chunks: Any) -> list[dict[str, object]]:
+    if not isinstance(raw_chunks, list):
+        return []
+    sanitized: list[dict[str, object]] = []
+    for item in raw_chunks:
+        if not isinstance(item, Mapping):
+            continue
+        entry = {
+            key: _sanitize_finding_value(item[key])
+            for key in _SUPPLEMENTAL_CHUNK_KEYS
+            if key in item
+        }
+        if entry:
+            sanitized.append(entry)
+    return sanitized
+
+
 def _extract_tension(steps: Sequence[_StepRecord], *, ticker: str) -> TensionProjection | None:
     step = _find_step(steps, "cross_domain_tension")
     if step is None or not isinstance(step.output, dict):
@@ -286,6 +310,9 @@ def _extract_tension(steps: Sequence[_StepRecord], *, ticker: str) -> TensionPro
             redact(cat) for cat in _as_str_list(output.get("technical_risk_flag_categories"))
         ],
         supplemental_chunk_ids=_as_int_list(output.get("supplemental_chunk_ids")),
+        supplemental_evidence_chunks=_sanitize_supplemental_chunks(
+            output.get("supplemental_evidence_chunks")
+        ),
         date_window_days=int(output.get("date_window_days") or 0),
         retrieval_query=retrieval_query,
         summary=summary,

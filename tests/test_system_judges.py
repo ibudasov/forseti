@@ -1432,3 +1432,124 @@ def test_build_trace_prices_synthesizer_via_synthesizer_model_preserving_zero_st
     # gemini-4-hydrogen: $1.65 / 1M input + $8.25 / 1M output -> 1.65 + 0.2 * 8.25 = 3.30
     assert synth_line["usd"] == pytest.approx(3.30)
     assert trace.estimated_cost_usd == pytest.approx(3.30)
+
+
+def test_tension_step_persists_supplemental_chunks_and_exposes_to_judge_a():
+    from agents.orchestration.constants import CROSS_DOMAIN_TENSION_KEY, SUPPLEMENTAL_EVIDENCE_CHUNKS_KEY
+    from agents.orchestration.trace_recorder import TraceRecorder
+    from app.schemas.fundamentals import EvidenceChunkInput
+    from app.schemas.system_judges import TensionProjection
+    from app.schemas.tension import CrossDomainTension
+
+    # Legacy TensionProjection without supplemental_evidence_chunks defaults cleanly to []
+    legacy_tension = TensionProjection(
+        conflict_type="polarity_conflict",
+        fundamental_signal="positive",
+        technical_signal="negative",
+        retrieval_query="NVDA conflict",
+        summary="Tension summary",
+    )
+    assert legacy_tension.supplemental_evidence_chunks == []
+
+    settings = Settings(_env_file=None, PIPELINE_MODE="agentic")
+    workflow = AgenticAnalysisWorkflow(load_agent_config(settings))
+    recorder = TraceRecorder()
+    observed: list[str] = []
+    tension = CrossDomainTension(
+        conflict_type="technical_risk_flag",
+        fundamental_signal="positive",
+        technical_signal="neutral",
+        technical_trend_state="uptrend",
+        technical_momentum_state="weakening",
+        technical_risk_flag_categories=["event_risk"],
+        fundamental_metric_ids=["rev:1"],
+        fundamental_chunk_ids=[10],
+        technical_metric_ids=["close:2026-09-08"],
+        supplemental_chunk_ids=[20],
+        date_window_days=90,
+        retrieval_query="NVDA filing_risk export controls",
+        summary="NVDA: fundamental positive with technical risk flag.",
+    )
+    chunk = EvidenceChunkInput(
+        chunk_id=20,
+        retrieval_question_id="cross_domain_tension",
+        source_type="filing_risk",
+        source_url="https://sec.internal.example/nvda/10q",
+        source_hash="hash-20",
+        chunk_index=3,
+        published_at=datetime(2026, 8, 20, 12, 0, tzinfo=timezone.utc),
+        quality_tier="primary",
+        text="Export restrictions at https://internal.corp/doc and projects/987654321 may weigh on guidance.",
+    )
+    state = {
+        CROSS_DOMAIN_TENSION_KEY: tension.model_dump(mode="json"),
+        SUPPLEMENTAL_EVIDENCE_CHUNKS_KEY: [chunk.model_dump(mode="json")],
+    }
+
+    workflow._handle_blackboard_tension_event(
+        state=state,
+        latency_ms=12.5,
+        trace_recorder=recorder,
+        observed_agents=observed,
+    )
+    tension_step = recorder.steps()[0]
+    assert tension_step.output is not None
+    assert tension_step.output["supplemental_evidence_chunks"] == [
+        {
+            "chunk_id": 20,
+            "source_type": "filing_risk",
+            "quality_tier": "primary",
+            "published_at": "2026-08-20T12:00:00+00:00",
+            "text": "Export restrictions at https://internal.corp/doc and projects/987654321 may weigh on guidance.",
+        }
+    ]
+
+    base_trace = _sample_trace(with_tension=False, with_revision=False)
+    steps = [
+        *[step for step in base_trace.steps if step.agent_name != "cross_domain_tension"],
+        tension_step.model_copy(
+            update={
+                "sequence": len(base_trace.steps) + 1,
+                "output": {
+                    **tension_step.output,
+                    "supplemental_evidence_chunks": [
+                        {
+                            **tension_step.output["supplemental_evidence_chunks"][0],
+                            "unexpected_raw_secret": "SHOULD_NOT_LEAK",
+                        }
+                    ],
+                },
+            }
+        ),
+    ]
+    trace = base_trace.model_copy(update={"steps": steps})
+    run = AgentRun(
+        run_id=trace.run_id,
+        ticker=trace.ticker,
+        created_at=datetime(2026, 9, 8, 12, 0, tzinfo=timezone.utc),
+        as_of_date=trace.as_of_date,
+        final_decision=trace.final_decision,
+        entered_agent_layer=True,
+        critic_effect=trace.critic_effect.model_dump(mode="json") if trace.critic_effect else None,
+    )
+    orm_steps = [
+        AgentRunStep(id=index * 100, run_id=trace.run_id, **step.model_dump())
+        for index, step in enumerate(trace.steps, start=1)
+    ]
+
+    from_trace = build_projection_from_trace(trace)
+    from_orm = build_projection_from_run_steps(run, orm_steps)
+    assert from_orm == from_trace
+    assert from_trace.cross_domain_tension is not None
+    chunks = from_trace.cross_domain_tension.supplemental_evidence_chunks
+    assert len(chunks) == 1
+    assert chunks[0]["chunk_id"] == 20
+    assert type(chunks[0]["chunk_id"]) is int
+    assert chunks[0]["source_type"] == "filing_risk"
+    assert chunks[0]["text"] == "Export restrictions at [url] and projects/[project-number] may weigh on guidance."
+    assert "unexpected_raw_secret" not in chunks[0]
+
+    prompt_a = build_judge_a_prompt(from_trace)
+    assert "(including supplemental_evidence_chunks)" in prompt_a
+    payload_a = json.loads(prompt_a.split("Input:\n", 1)[1])
+    assert payload_a["cross_domain_tension"]["supplemental_evidence_chunks"] == chunks

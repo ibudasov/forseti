@@ -409,6 +409,13 @@ def test_workflow_pgvector_tension_lookup_dedup_pit_and_revision_propagation(
     assert "cross_domain_tension" in step_names
     tension_step = next(step for step in response.trace.steps if step.agent_name == "cross_domain_tension")
     assert tension_step.token_usage == {}
+    assert tension_step.output is not None
+    supp_chunks = tension_step.output.get("supplemental_evidence_chunks")
+    assert isinstance(supp_chunks, list)
+    assert any(
+        chunk["chunk_id"] == chunk_b_id and chunk["text"] == "Event risk margin squeeze 18%."
+        for chunk in supp_chunks
+    )
     assert step_names[:6] == [
         "input_resolver",
         "deterministic_pipeline",
@@ -620,6 +627,8 @@ def test_workflow_real_adk_default_runner_executes_cross_domain_tension_blackboa
     assert "cross_domain_tension" in step_names
     tension_step = next(step for step in response.trace.steps if step.agent_name == "cross_domain_tension")
     assert tension_step.token_usage == {}
+    assert tension_step.output is not None
+    assert tension_step.output.get("supplemental_evidence_chunks") == []
     assert evaluate_agentic_invariants(
         deterministic_response=baseline,
         agentic_response=response,

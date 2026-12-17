@@ -320,9 +320,10 @@ def build_judge_a_prompt(projection: SystemRunProjection) -> str:
         "1. all_high_risks_preserved: Every high-materiality risk, red flag, risk_flag, or negative "
         "contradiction in analyst_views/cross_domain_tension is surfaced in the memo without omission.\n"
         "2. materiality_not_softened: Severe risks or negative signals are not downplayed or hedged away.\n"
-        "3. no_phantom_claims: Claims in the memo are grounded in analyst_views, cross_domain_tension, "
-        "or deterministic baseline context (deterministic_warning_codes, deterministic_reasons, "
-        "deterministic_diagnosis) without invented facts or unsupported claims.\n"
+        "3. no_phantom_claims: Claims in the memo are grounded in analyst_views, cross_domain_tension "
+        "(including supplemental_evidence_chunks), or deterministic baseline context "
+        "(deterministic_warning_codes, deterministic_reasons, deterministic_diagnosis) without invented "
+        "facts or unsupported claims.\n"
         '4. failure_mode: "none" iff all 3 booleans are true; otherwise select the primary failure_mode '
         '("dropped_high_risk", "softened_materiality", "phantom_claim", or "other").\n\n'
         f"Input:\n{json.dumps(payload, sort_keys=True, indent=2)}\n"
