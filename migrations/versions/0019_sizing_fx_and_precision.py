@@ -1,15 +1,15 @@
 """add macro_daily.eur_usd and widen recommendation.position_size.
 
-Revision ID: 0018_sizing_fx_and_precision
-Revises: 0017_backtest_persistence
+Revision ID: 0019_sizing_fx_and_precision
+Revises: 0018_add_neocloud_sector_tag
 """
 from __future__ import annotations
 
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0018_sizing_fx_and_precision"
-down_revision = "0017_backtest_persistence"
+revision = "0019_sizing_fx_and_precision"
+down_revision = "0018_add_neocloud_sector_tag"
 branch_labels = None
 depends_on = None
 

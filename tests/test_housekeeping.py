@@ -380,7 +380,7 @@ def test_the_password_never_appears_in_the_completion_log(housekeeping_context, 
     assert APP_PASSWORD not in caplog.text
 
 
-def test_migration_0018_adds_eur_usd_widens_position_size_and_grants_app_access(app_engine, owner_engine):
+def test_migration_0019_adds_eur_usd_widens_position_size_and_grants_app_access(app_engine, owner_engine):
     with owner_engine.connect() as connection:
         revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
         columns = connection.execute(
@@ -394,7 +394,7 @@ def test_migration_0018_adds_eur_usd_widens_position_size_and_grants_app_access(
             )
         ).all()
 
-    assert revision == "0018_sizing_fx_and_precision"
+    assert revision == "0019_sizing_fx_and_precision"
     assert [tuple(row) for row in columns] == [
         ("macro_daily", "eur_usd", 10, 6, "YES"),
         ("recommendation", "position_size", 14, 4, "YES"),
@@ -429,10 +429,10 @@ def test_migration_0018_adds_eur_usd_widens_position_size_and_grants_app_access(
     assert saved.position_size == Decimal("2500000.0000")
 
 
-def test_migration_0018_upgrade_and_downgrade_roundtrip():
-    with _disposable_database("housekeeping_mig_0018_test") as url:
+def test_migration_0019_upgrade_and_downgrade_roundtrip():
+    with _disposable_database("housekeeping_mig_0019_test") as url:
         config = housekeeping._alembic_config(url)
-        command.upgrade(config, "0017_backtest_persistence")
+        command.upgrade(config, "0018_add_neocloud_sector_tag")
         engine = create_engine(url)
         try:
             inspector = inspect(engine)
@@ -444,7 +444,7 @@ def test_migration_0018_upgrade_and_downgrade_roundtrip():
                 4,
             )
 
-            command.upgrade(config, "0018_sizing_fx_and_precision")
+            command.upgrade(config, "0019_sizing_fx_and_precision")
             inspector = inspect(engine)
             macro_cols_after = {col["name"]: col for col in inspector.get_columns("macro_daily")}
             rec_cols_after = {col["name"]: col for col in inspector.get_columns("recommendation")}
@@ -455,7 +455,7 @@ def test_migration_0018_upgrade_and_downgrade_roundtrip():
                 4,
             )
 
-            command.downgrade(config, "0017_backtest_persistence")
+            command.downgrade(config, "0018_add_neocloud_sector_tag")
             inspector = inspect(engine)
             macro_cols_down = {col["name"]: col for col in inspector.get_columns("macro_daily")}
             rec_cols_down = {col["name"]: col for col in inspector.get_columns("recommendation")}
