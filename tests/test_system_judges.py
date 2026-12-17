@@ -53,8 +53,13 @@ from app.services.system_judges import (
     ModelOutput,
     RetryableModelError,
     SystemJudgePanel,
+    build_judge_a_prompt,
+    build_judge_b_prompt,
+    build_judge_c_prompt,
+    build_judge_d_prompt,
 )
 from app.settings import Settings
+from app.trust.invariants import check_synthesizer_step_zero_tokens_in_typed_mode
 from app.trust.memo_checks import check_memo_consistency
 import scripts.cloud_system_judges as cloud_system_judges_script
 
@@ -718,7 +723,18 @@ def test_workflow_enriches_tension_and_synthesizer_steps_and_preserves_load_trac
     assert synth_step.output["memo_response"]["thesis"] == "Initial trade thesis."
     assert synth_step.output["revision_memo_response"]["thesis"] == "Revised watchlist thesis."
 
+    det_step = next(step for step in trace.steps if step.agent_name == "deterministic_pipeline")
+    assert det_step.output is not None
+    assert det_step.output["reasons"] == ["Strong deterministic checklist"]
+    assert det_step.output["warning_codes"] == []
+    assert det_step.output["diagnosis"]["rule_id"] == "checklist_passed"
+
     projection = build_projection_from_trace(trace, response=response)
+    assert projection.deterministic_reasons == ["Strong deterministic checklist"]
+    assert projection.deterministic_warning_codes == []
+    assert projection.deterministic_diagnosis is not None
+    assert projection.deterministic_diagnosis["rule_id"] == "checklist_passed"
+    assert projection.deterministic_diagnosis["checklist_score"] == 9
     assert projection.pre_critic_memo is not None
     assert projection.pre_critic_memo.thesis == "Initial trade thesis."
     assert projection.post_critic_memo is not None
@@ -1114,3 +1130,426 @@ def test_system_judge_panel_defaults_to_judge_model_and_preserves_order_concurre
     assert report.metrics.overall_system_pass_rate == 1.0
     assert report.metrics.token_usage["estimated_cost_usd"] is not None
     assert report.metrics.token_usage["estimated_cost_usd"] > 0.0
+
+
+def test_system_run_projection_deterministic_defaults_and_forbid():
+    proj = SystemRunProjection(run_id="r-min", ticker="NVDA")
+    assert proj.deterministic_warning_codes == []
+    assert proj.deterministic_reasons == []
+    assert proj.deterministic_diagnosis is None
+    assert SYSTEM_JUDGES_SCHEMA_VERSION == "1.0"
+    assert SYSTEM_JUDGES_PROMPT_VERSION == "system-judges.v1"
+
+
+def test_deterministic_pipeline_step_persists_reasons_warning_codes_and_diagnosis(monkeypatch):
+    from agents.orchestration.trace_recorder import TraceRecorder
+
+    settings = Settings(_env_file=None, PIPELINE_MODE="agentic")
+    baseline = AnalyzeResponse(
+        ticker="NVDA",
+        decision="no_trade",
+        confidence=0.25,
+        reasons=[
+            "eps_trend: 1.50 > 0.00 min",
+            "deep_below_sma200: close 29.76 < 36.39 (0.90 * sma_200)",
+        ],
+        warnings=["deep_below_sma200: close 29.76 < 36.39 (0.90 * sma_200)"],
+        engine_version="v1.rules.0",
+        trace_id="baseline",
+        diagnosis=DecisionDiagnosis(
+            stage="hard_veto",
+            rule_id="deep_below_sma200",
+            detail="close 29.76 < 36.39 (0.90 * sma_200)",
+            checklist_score=4,
+            checklist_max=11,
+            debug_reason="hard_veto/deep_below_sma200",
+        ),
+    )
+    monkeypatch.setattr(workflow_module, "analyze_request", lambda req, engine=None: baseline.model_copy(deep=True))
+    workflow = AgenticAnalysisWorkflow(load_agent_config(settings))
+    recorder = TraceRecorder()
+
+    workflow._run_deterministic_pipeline(AnalyzeRequest(ticker="NVDA"), recorder)
+    steps = recorder.steps()
+    assert len(steps) == 1
+    det_output = steps[0].output
+    assert det_output is not None
+    assert det_output["reasons"] == baseline.reasons
+    assert det_output["warning_codes"] == ["deep_below_sma200"]
+    assert det_output["diagnosis"] == baseline.diagnosis.model_dump(mode="json")
+
+
+def test_projection_deterministic_context_redaction_non_leakage_and_orm_parity():
+    det_step = TraceStep(
+        sequence=1,
+        agent_name="deterministic_pipeline",
+        status="completed",
+        output={
+            "decision": "no_trade",
+            "confidence": 0.25,
+            "engine_version": "v1.rules.0",
+            "warnings": [
+                "deep_below_sma200: close 29.76 < 36.39 at https://internal.example.com/chart",
+            ],
+            "warning_codes": ["deep_below_sma200"],
+            "reasons": [
+                "eps_trend: 1.50 > 0.00 min",
+                "deep_below_sma200: close 29.76 < 36.39 for analyst@secret.org",
+            ],
+            "reason_count": 2,
+            "diagnosis": {
+                "stage": "hard_veto",
+                "rule_id": "deep_below_sma200",
+                "detail": "projects/123456789/locations/eu close < 0.90 * sma_200",
+                "checklist_score": 4,
+                "checklist_max": 11,
+                "missing_data": ["https://secret.internal/feed"],
+                "debug_reason": "hard_veto/deep_below_sma200",
+                "unexpected_raw": "MUST_BE_DROPPED",
+            },
+        },
+    )
+    base_trace = _sample_trace(with_tension=True, with_revision=False)
+    steps = [det_step, *[step.model_copy(update={"sequence": idx}) for idx, step in enumerate(base_trace.steps, start=2)]]
+    workflow_warnings = [
+        "deep_below_sma200: close 29.76 < 36.39",
+        "retriever_tool_unavailable",
+        "agent_narration_degraded: timeout",
+        "critic_revision_failed: validation",
+    ]
+    trace = base_trace.model_copy(update={"steps": steps, "warnings": workflow_warnings})
+    run = AgentRun(
+        run_id=trace.run_id,
+        session_id=trace.session_id,
+        actor_ref=trace.actor_ref,
+        ticker=trace.ticker,
+        created_at=datetime(2026, 9, 8, 12, 0, tzinfo=timezone.utc),
+        as_of_date=trace.as_of_date,
+        final_decision=trace.final_decision,
+        warnings=list(workflow_warnings),
+        entered_agent_layer=True,
+        critic_effect=trace.critic_effect.model_dump(mode="json") if trace.critic_effect else None,
+        cost_breakdown=trace.cost_breakdown,
+    )
+    orm_steps = [
+        AgentRunStep(id=index * 100, run_id=trace.run_id, **step.model_dump())
+        for index, step in enumerate(trace.steps, start=1)
+    ]
+
+    from_trace = build_projection_from_trace(trace)
+    from_orm = build_projection_from_run_steps(run, orm_steps)
+
+    assert from_orm == from_trace
+    assert from_trace.deterministic_warning_codes == ["deep_below_sma200"]
+    for leaked in ("retriever_tool_unavailable", "agent_narration_degraded", "critic_revision_failed"):
+        assert leaked not in from_trace.deterministic_warning_codes
+    assert from_trace.deterministic_reasons == [
+        "eps_trend: 1.50 > 0.00 min",
+        "deep_below_sma200: close 29.76 < 36.39 for [email]",
+    ]
+    diag = from_trace.deterministic_diagnosis
+    assert diag is not None
+    assert diag["checklist_score"] == 4
+    assert type(diag["checklist_score"]) is int
+    assert diag["checklist_max"] == 11
+    assert type(diag["checklist_max"]) is int
+    assert diag["missing_data"] == ["[url]"]
+    assert "unexpected_raw" not in diag
+    blob = json.dumps(from_trace.model_dump(mode="json"))
+    for sensitive in ("analyst@secret.org", "123456789", "internal.example.com", "secret.internal", "MUST_BE_DROPPED"):
+        assert sensitive not in blob
+
+
+def test_projection_det_step_absent_legacy_parity_with_run_warnings():
+    base_trace = _sample_trace(with_tension=False, with_revision=False)
+    legacy_warnings = [
+        "deep_below_sma200: close 29.76 < 36.39",
+        "low_data_confidence: sparse fundamentals",
+    ]
+    trace = base_trace.model_copy(update={"warnings": legacy_warnings})
+    run = AgentRun(
+        run_id=trace.run_id,
+        ticker=trace.ticker,
+        created_at=datetime(2026, 9, 8, 12, 0, tzinfo=timezone.utc),
+        as_of_date=trace.as_of_date,
+        final_decision=trace.final_decision,
+        warnings=list(legacy_warnings),
+        entered_agent_layer=True,
+        critic_effect=trace.critic_effect.model_dump(mode="json") if trace.critic_effect else None,
+    )
+    orm_steps = [
+        AgentRunStep(id=index * 100, run_id=trace.run_id, **step.model_dump())
+        for index, step in enumerate(trace.steps, start=1)
+    ]
+
+    from_trace = build_projection_from_trace(trace)
+    from_orm = build_projection_from_run_steps(run, orm_steps)
+    assert from_orm == from_trace
+    assert from_trace.deterministic_warning_codes == ["deep_below_sma200", "low_data_confidence"]
+    assert from_trace.deterministic_reasons == []
+    assert from_trace.deterministic_diagnosis is None
+
+
+def test_judge_a_prompt_exposes_deterministic_context_and_leaves_bcd_unchanged():
+    trace = _sample_trace(with_tension=True, with_revision=True)
+    projection = build_projection_from_trace(trace).model_copy(
+        update={
+            "deterministic_warning_codes": ["deep_below_sma200"],
+            "deterministic_reasons": [
+                "eps_trend: 1.50 > 0.00 min",
+                "deep_below_sma200: close 29.76 < 36.39 (0.90 * sma_200)",
+            ],
+            "deterministic_diagnosis": {
+                "stage": "hard_veto",
+                "rule_id": "deep_below_sma200",
+                "detail": "close 29.76 < 36.39",
+                "checklist_score": 4,
+                "checklist_max": 11,
+            },
+        }
+    )
+
+    prompt_a = build_judge_a_prompt(projection)
+    assert "(deterministic_warning_codes, deterministic_reasons, deterministic_diagnosis)" in prompt_a
+    payload_a = json.loads(prompt_a.split("Input:\n", 1)[1])
+    assert payload_a["deterministic_warning_codes"] == ["deep_below_sma200"]
+    assert payload_a["deterministic_reasons"] == [
+        "eps_trend: 1.50 > 0.00 min",
+        "deep_below_sma200: close 29.76 < 36.39 (0.90 * sma_200)",
+    ]
+    assert payload_a["deterministic_diagnosis"]["rule_id"] == "deep_below_sma200"
+
+    assert projection.pre_critic_memo is not None and projection.post_critic_memo is not None
+    for prompt_other in (
+        build_judge_b_prompt(projection),
+        build_judge_c_prompt(projection),
+        build_judge_d_prompt(
+            projection,
+            option_a=projection.pre_critic_memo,
+            option_b=projection.post_critic_memo,
+        ),
+    ):
+        payload_other = json.loads(prompt_other.split("Input:\n", 1)[1])
+        assert "deterministic_warning_codes" not in payload_other
+        assert "deterministic_reasons" not in payload_other
+        assert "deterministic_diagnosis" not in payload_other
+
+
+def test_build_trace_prices_synthesizer_via_synthesizer_model_preserving_zero_step_tokens():
+    from agents.orchestration.trace_recorder import TraceRecorder
+    from agents.orchestration.workflow import _TypedSynthesisRun
+    from app.schemas.synthesis import (
+        DecisionMemoResponse,
+        DecisionMemoResult,
+        DecisionMemoValidation,
+        DecisionSynthesisRequest,
+    )
+
+    settings = Settings(_env_file=None, PIPELINE_MODE="agentic")
+    workflow = AgenticAnalysisWorkflow(load_agent_config(settings))
+    recorder = TraceRecorder()
+    recorder.record_completed(
+        "decision_synthesizer",
+        output={"source": "typed_synthesis", "text": "Decision: watchlist"},
+        token_usage={},
+    )
+    synth_request = DecisionSynthesisRequest(
+        run_id="run-cost-1",
+        context_hash="ctx-1",
+        ticker="NVDA",
+        as_of_date=date(2026, 9, 8),
+        snapshot_at=datetime(2026, 9, 8, 12, 0, tzinfo=timezone.utc),
+        baseline_decision="trade",
+        baseline_confidence=0.80,
+        reasons=["eps_trend: 1.50 > 0.00 min"],
+        warnings=[],
+        analyst_views=[],
+        allowed_decisions=["no_trade", "watchlist", "trade"],
+        max_confidence=0.80,
+    )
+    memo_resp = DecisionMemoResponse(
+        run_id="run-cost-1",
+        context_hash="ctx-1",
+        proposed_decision="watchlist",
+        confidence=0.60,
+        thesis="Watchlist thesis.",
+    )
+    initial_res = DecisionMemoResult(
+        response=memo_resp,
+        rendered_memo="Decision: watchlist",
+        validation=DecisionMemoValidation(accepted=True),
+        used_fallback=False,
+        model_name=settings.SYNTHESIZER_MODEL,
+        prompt_version="decision-synthesizer.v1",
+        token_usage={"prompt_token_count": 600_000, "candidates_token_count": 100_000, "total_token_count": 700_000},
+    )
+    revised_res = DecisionMemoResult(
+        response=memo_resp,
+        rendered_memo="Decision: watchlist",
+        validation=DecisionMemoValidation(accepted=True),
+        used_fallback=False,
+        model_name=settings.SYNTHESIZER_MODEL,
+        prompt_version="decision-synthesizer.v1",
+        token_usage={"prompt_token_count": 400_000, "candidates_token_count": 100_000, "total_token_count": 500_000},
+    )
+    typed_run = _TypedSynthesisRun(request=synth_request, results=[initial_res, revised_res])
+    response = AnalyzeResponse(
+        ticker="NVDA",
+        decision="watchlist",
+        confidence=0.60,
+        reasons=[],
+        warnings=[],
+        engine_version="v1.rules.0",
+        trace_id="run-cost-1",
+    )
+    trace = workflow._build_trace(
+        run_id="run-cost-1",
+        ticker="NVDA",
+        as_of_date=date(2026, 9, 8),
+        trace_recorder=recorder,
+        response=response,
+        token_usage={"prompt_token_count": 1_000_000, "candidates_token_count": 200_000, "total_token_count": 1_200_000},
+        warnings=[],
+        total_latency_ms=10.0,
+        adk_event_count=1,
+        observed_agents=["decision_synthesizer"],
+        typed_synthesis=typed_run,
+    )
+
+    assert trace.steps[0].token_usage == {}
+    assert check_synthesizer_step_zero_tokens_in_typed_mode(trace) == []
+    assert trace.cost_breakdown is not None
+    lines_by_step = {line["step"]: line for line in trace.cost_breakdown["lines"]}
+    assert "decision_synthesizer" in lines_by_step
+    synth_line = lines_by_step["decision_synthesizer"]
+    assert synth_line["model"] == settings.SYNTHESIZER_MODEL
+    assert synth_line["token_usage"] == {
+        "prompt_token_count": 1_000_000,
+        "candidates_token_count": 200_000,
+        "total_token_count": 1_200_000,
+    }
+    assert "unattributed_model_calls" not in lines_by_step
+    # gemini-4-hydrogen: $1.65 / 1M input + $8.25 / 1M output -> 1.65 + 0.2 * 8.25 = 3.30
+    assert synth_line["usd"] == pytest.approx(3.30)
+    assert trace.estimated_cost_usd == pytest.approx(3.30)
+
+
+def test_tension_step_persists_supplemental_chunks_and_exposes_to_judge_a():
+    from agents.orchestration.constants import CROSS_DOMAIN_TENSION_KEY, SUPPLEMENTAL_EVIDENCE_CHUNKS_KEY
+    from agents.orchestration.trace_recorder import TraceRecorder
+    from app.schemas.fundamentals import EvidenceChunkInput
+    from app.schemas.system_judges import TensionProjection
+    from app.schemas.tension import CrossDomainTension
+
+    # Legacy TensionProjection without supplemental_evidence_chunks defaults cleanly to []
+    legacy_tension = TensionProjection(
+        conflict_type="polarity_conflict",
+        fundamental_signal="positive",
+        technical_signal="negative",
+        retrieval_query="NVDA conflict",
+        summary="Tension summary",
+    )
+    assert legacy_tension.supplemental_evidence_chunks == []
+
+    settings = Settings(_env_file=None, PIPELINE_MODE="agentic")
+    workflow = AgenticAnalysisWorkflow(load_agent_config(settings))
+    recorder = TraceRecorder()
+    observed: list[str] = []
+    tension = CrossDomainTension(
+        conflict_type="technical_risk_flag",
+        fundamental_signal="positive",
+        technical_signal="neutral",
+        technical_trend_state="uptrend",
+        technical_momentum_state="weakening",
+        technical_risk_flag_categories=["event_risk"],
+        fundamental_metric_ids=["rev:1"],
+        fundamental_chunk_ids=[10],
+        technical_metric_ids=["close:2026-09-08"],
+        supplemental_chunk_ids=[20],
+        date_window_days=90,
+        retrieval_query="NVDA filing_risk export controls",
+        summary="NVDA: fundamental positive with technical risk flag.",
+    )
+    chunk = EvidenceChunkInput(
+        chunk_id=20,
+        retrieval_question_id="cross_domain_tension",
+        source_type="filing_risk",
+        source_url="https://sec.internal.example/nvda/10q",
+        source_hash="hash-20",
+        chunk_index=3,
+        published_at=datetime(2026, 8, 20, 12, 0, tzinfo=timezone.utc),
+        quality_tier="primary",
+        text="Export restrictions at https://internal.corp/doc and projects/987654321 may weigh on guidance.",
+    )
+    state = {
+        CROSS_DOMAIN_TENSION_KEY: tension.model_dump(mode="json"),
+        SUPPLEMENTAL_EVIDENCE_CHUNKS_KEY: [chunk.model_dump(mode="json")],
+    }
+
+    workflow._handle_blackboard_tension_event(
+        state=state,
+        latency_ms=12.5,
+        trace_recorder=recorder,
+        observed_agents=observed,
+    )
+    tension_step = recorder.steps()[0]
+    assert tension_step.output is not None
+    assert tension_step.output["supplemental_evidence_chunks"] == [
+        {
+            "chunk_id": 20,
+            "source_type": "filing_risk",
+            "quality_tier": "primary",
+            "published_at": "2026-08-20T12:00:00+00:00",
+            "text": "Export restrictions at https://internal.corp/doc and projects/987654321 may weigh on guidance.",
+        }
+    ]
+
+    base_trace = _sample_trace(with_tension=False, with_revision=False)
+    steps = [
+        *[step for step in base_trace.steps if step.agent_name != "cross_domain_tension"],
+        tension_step.model_copy(
+            update={
+                "sequence": len(base_trace.steps) + 1,
+                "output": {
+                    **tension_step.output,
+                    "supplemental_evidence_chunks": [
+                        {
+                            **tension_step.output["supplemental_evidence_chunks"][0],
+                            "unexpected_raw_secret": "SHOULD_NOT_LEAK",
+                        }
+                    ],
+                },
+            }
+        ),
+    ]
+    trace = base_trace.model_copy(update={"steps": steps})
+    run = AgentRun(
+        run_id=trace.run_id,
+        ticker=trace.ticker,
+        created_at=datetime(2026, 9, 8, 12, 0, tzinfo=timezone.utc),
+        as_of_date=trace.as_of_date,
+        final_decision=trace.final_decision,
+        entered_agent_layer=True,
+        critic_effect=trace.critic_effect.model_dump(mode="json") if trace.critic_effect else None,
+    )
+    orm_steps = [
+        AgentRunStep(id=index * 100, run_id=trace.run_id, **step.model_dump())
+        for index, step in enumerate(trace.steps, start=1)
+    ]
+
+    from_trace = build_projection_from_trace(trace)
+    from_orm = build_projection_from_run_steps(run, orm_steps)
+    assert from_orm == from_trace
+    assert from_trace.cross_domain_tension is not None
+    chunks = from_trace.cross_domain_tension.supplemental_evidence_chunks
+    assert len(chunks) == 1
+    assert chunks[0]["chunk_id"] == 20
+    assert type(chunks[0]["chunk_id"]) is int
+    assert chunks[0]["source_type"] == "filing_risk"
+    assert chunks[0]["text"] == "Export restrictions at [url] and projects/[project-number] may weigh on guidance."
+    assert "unexpected_raw_secret" not in chunks[0]
+
+    prompt_a = build_judge_a_prompt(from_trace)
+    assert "(including supplemental_evidence_chunks)" in prompt_a
+    payload_a = json.loads(prompt_a.split("Input:\n", 1)[1])
+    assert payload_a["cross_domain_tension"]["supplemental_evidence_chunks"] == chunks

@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from google.cloud.aiplatform import initializer
 from vertexai import agent_engines
 
 from scripts import deploy_conversational_agent as deploy_script
@@ -31,6 +32,12 @@ from scripts.deploy_conversational_agent import (
     main,
     validate_deploy_config,
 )
+
+
+@pytest.fixture(autouse=True)
+def _stub_vertex_global_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(initializer.global_config, "_project", "forseti-505116")
+    monkeypatch.setattr(initializer.global_config, "_credentials", SimpleNamespace())
 
 
 def _valid_env() -> dict[str, str]:

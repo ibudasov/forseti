@@ -21,6 +21,16 @@ from app.services.redaction import redact
 
 _SPECIALIST_AGENTS = frozenset({"fundamental_analyst", "technical_analyst"})
 _VALID_DECISIONS = frozenset({"trade", "watchlist", "no_trade"})
+_BLOCKING_DIAGNOSIS_STAGES = frozenset({"risk_math", "hard_veto", "data_gate"})
+_DIAGNOSIS_KEYS = (
+    "stage",
+    "rule_id",
+    "detail",
+    "checklist_score",
+    "checklist_max",
+    "missing_data",
+    "debug_reason",
+)
 _FINDING_KEYS = (
     "finding_id",
     "category",
@@ -29,6 +39,13 @@ _FINDING_KEYS = (
     "claim",
     "metric_ids",
     "chunk_ids",
+)
+_SUPPLEMENTAL_CHUNK_KEYS = (
+    "chunk_id",
+    "source_type",
+    "quality_tier",
+    "published_at",
+    "text",
 )
 _DECISION_LINE_RE = re.compile(
     r"^\s*Decision:\s*(trade|watchlist|no_trade)\b(?:\s*\(\s*confidence\s+([0-9]+(?:\.[0-9]+)?)\s*\))?",
@@ -61,6 +78,7 @@ class _RunSummary:
     technical_effect: Mapping[str, Any] | None
     critic_effect: Mapping[str, Any] | None
     synthesizer_effect: Mapping[str, Any] | None
+    warnings: Sequence[str] = ()
 
 
 def build_projection_from_run_steps(
@@ -80,6 +98,7 @@ def build_projection_from_run_steps(
         technical_effect=_as_mapping(run.technical_agent_effect),
         critic_effect=_as_mapping(run.critic_effect),
         synthesizer_effect=_as_mapping(run.synthesizer_effect),
+        warnings=_as_str_sequence(run.warnings),
     )
     step_records = [
         _StepRecord(
@@ -108,6 +127,7 @@ def build_projection_from_trace(
         technical_effect=_model_as_mapping(trace.technical_agent_effect),
         critic_effect=_model_as_mapping(trace.critic_effect),
         synthesizer_effect=_model_as_mapping(trace.synthesizer_effect),
+        warnings=_as_str_sequence(trace.warnings),
     )
     step_records = [_trace_step_record(step) for step in sorted(trace.steps, key=lambda item: item.sequence)]
     return _build_projection(envelope, step_records, response=response)
@@ -142,8 +162,16 @@ def _build_projection(
 ) -> SystemRunProjection:
     analyst_views = _extract_specialist_views(steps)
     tension = _extract_tension(steps, ticker=envelope.ticker)
+    det_step = _find_step(steps, "deterministic_pipeline")
     synth_step = _find_step(steps, "decision_synthesizer")
     critic_step = _find_step(steps, "critic_guardrail")
+    deterministic_warning_codes = _extract_deterministic_warning_codes(
+        det_step,
+        envelope=envelope,
+        response=response,
+    )
+    deterministic_reasons = _extract_deterministic_reasons(det_step, response=response)
+    deterministic_diagnosis = _extract_deterministic_diagnosis(det_step, response=response)
     final_decision = _resolve_final_decision(envelope, response=response)
     baseline_decision = _resolve_baseline_decision(
         envelope,
@@ -180,6 +208,9 @@ def _build_projection(
         as_of_date=envelope.as_of_date,
         baseline_decision=baseline_decision,
         final_decision=final_decision,
+        deterministic_warning_codes=deterministic_warning_codes,
+        deterministic_reasons=deterministic_reasons,
+        deterministic_diagnosis=deterministic_diagnosis,
         analyst_views=analyst_views,
         cross_domain_tension=tension,
         pre_critic_memo=pre_critic_memo,
@@ -237,6 +268,23 @@ def _sanitize_finding_value(value: Any) -> object:
     return value
 
 
+def _sanitize_supplemental_chunks(raw_chunks: Any) -> list[dict[str, object]]:
+    if not isinstance(raw_chunks, list):
+        return []
+    sanitized: list[dict[str, object]] = []
+    for item in raw_chunks:
+        if not isinstance(item, Mapping):
+            continue
+        entry = {
+            key: _sanitize_finding_value(item[key])
+            for key in _SUPPLEMENTAL_CHUNK_KEYS
+            if key in item
+        }
+        if entry:
+            sanitized.append(entry)
+    return sanitized
+
+
 def _extract_tension(steps: Sequence[_StepRecord], *, ticker: str) -> TensionProjection | None:
     step = _find_step(steps, "cross_domain_tension")
     if step is None or not isinstance(step.output, dict):
@@ -262,6 +310,9 @@ def _extract_tension(steps: Sequence[_StepRecord], *, ticker: str) -> TensionPro
             redact(cat) for cat in _as_str_list(output.get("technical_risk_flag_categories"))
         ],
         supplemental_chunk_ids=_as_int_list(output.get("supplemental_chunk_ids")),
+        supplemental_evidence_chunks=_sanitize_supplemental_chunks(
+            output.get("supplemental_evidence_chunks")
+        ),
         date_window_days=int(output.get("date_window_days") or 0),
         retrieval_query=retrieval_query,
         summary=summary,
@@ -608,3 +659,106 @@ def _as_int_list(value: Any) -> list[int]:
     if not isinstance(value, list):
         return []
     return [int(item) for item in value if isinstance(item, int)]
+
+
+def _as_str_sequence(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        return ()
+    return tuple(str(item) for item in value if isinstance(item, str) and item.strip())
+
+
+def _extract_deterministic_warning_codes(
+    det_step: _StepRecord | None,
+    *,
+    envelope: _RunSummary,
+    response: AnalyzeResponse | None,
+) -> list[str]:
+    if det_step is not None:
+        return _warning_codes_from_det_output(det_step.output)
+    codes: list[str] = []
+    _append_warning_prefixes(codes, envelope.warnings)
+    if response is not None:
+        _append_warning_prefixes(codes, response.warnings)
+        if response.diagnosis is not None:
+            rule_id = _blocking_diagnosis_rule_id(
+                stage=response.diagnosis.stage,
+                rule_id=response.diagnosis.rule_id,
+            )
+            if rule_id:
+                codes.append(rule_id)
+    return list(dict.fromkeys(code for code in codes if code))
+
+
+def _warning_codes_from_det_output(output: Mapping[str, Any] | None) -> list[str]:
+    if not isinstance(output, Mapping):
+        return []
+    codes: list[str] = []
+    raw_codes = output.get("warning_codes")
+    if isinstance(raw_codes, list):
+        codes.extend(redact(item.strip()) for item in raw_codes if isinstance(item, str) and item.strip())
+    _append_warning_prefixes(codes, output.get("warnings"))
+    diagnosis = output.get("diagnosis")
+    if isinstance(diagnosis, Mapping):
+        rule_id = _blocking_diagnosis_rule_id(
+            stage=diagnosis.get("stage"),
+            rule_id=diagnosis.get("rule_id"),
+        )
+        if rule_id:
+            codes.append(rule_id)
+    return list(dict.fromkeys(code for code in codes if code))
+
+
+def _blocking_diagnosis_rule_id(*, stage: Any, rule_id: Any) -> str | None:
+    if str(stage or "").strip() not in _BLOCKING_DIAGNOSIS_STAGES:
+        return None
+    cleaned = str(rule_id or "").strip()
+    return redact(cleaned) if cleaned else None
+
+
+def _append_warning_prefixes(target: list[str], raw_warnings: Any) -> None:
+    if not isinstance(raw_warnings, Sequence) or isinstance(raw_warnings, (str, bytes)):
+        return
+    for item in raw_warnings:
+        if not isinstance(item, str):
+            continue
+        scrubbed = redact(item).strip()
+        if not scrubbed:
+            continue
+        prefix = scrubbed.split(":", 1)[0].strip()
+        if prefix:
+            target.append(redact(prefix))
+
+
+def _extract_deterministic_reasons(
+    det_step: _StepRecord | None,
+    *,
+    response: AnalyzeResponse | None,
+) -> list[str]:
+    raw_reasons: Any = None
+    if det_step is not None and isinstance(det_step.output, Mapping) and isinstance(det_step.output.get("reasons"), list):
+        raw_reasons = det_step.output.get("reasons")
+    elif response is not None:
+        raw_reasons = response.reasons
+    if not isinstance(raw_reasons, Sequence) or isinstance(raw_reasons, (str, bytes)):
+        return []
+    cleaned = [redact(item.strip()) for item in raw_reasons if isinstance(item, str) and item.strip()]
+    return list(dict.fromkeys(cleaned))
+
+
+def _extract_deterministic_diagnosis(
+    det_step: _StepRecord | None,
+    *,
+    response: AnalyzeResponse | None,
+) -> dict[str, object] | None:
+    raw_diag: Any = None
+    if det_step is not None and isinstance(det_step.output, Mapping) and "diagnosis" in det_step.output:
+        raw_diag = det_step.output.get("diagnosis")
+    elif response is not None and response.diagnosis is not None:
+        raw_diag = response.diagnosis.model_dump(mode="json")
+    if not isinstance(raw_diag, Mapping):
+        return None
+    return {
+        key: _sanitize_finding_value(raw_diag[key])
+        for key in _DIAGNOSIS_KEYS
+        if key in raw_diag
+    }

@@ -230,7 +230,10 @@ jobs:
           IMAGE: ${{ steps.source.outputs.image }}
         run: |
           set -euo pipefail
-          docker build --build-arg INSTALL_DEV=false --tag "$IMAGE" .
+          docker build \
+            --build-arg INSTALL_DEV=false \
+            --build-arg PYTHON_BASE_IMAGE=mirror.gcr.io/library/python:3.15-slim \
+            --tag "$IMAGE" .
           docker push "$IMAGE"
 
       - name: Run housekeeping before deployment

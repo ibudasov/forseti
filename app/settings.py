@@ -94,6 +94,12 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = Field(
         default="gemini-2.5-flash-lite", validation_alias="GEMINI_MODEL"
     )
+    SYNTHESIZER_MODEL: str = Field(
+        default="gemini-4-hydrogen", validation_alias="SYNTHESIZER_MODEL"
+    )
+    SYNTHESIZER_THINKING_LEVEL: Literal["LOW", "MEDIUM", "HIGH"] = Field(
+        default="LOW", validation_alias="SYNTHESIZER_THINKING_LEVEL"
+    )
     CRITIC_MODEL: str = Field(
         default="gemini-4-hydrogen", validation_alias="CRITIC_MODEL"
     )
@@ -107,7 +113,12 @@ class Settings(BaseSettings):
         default="LOW", validation_alias="JUDGE_THINKING_LEVEL"
     )
 
-    @field_validator("CRITIC_THINKING_LEVEL", "JUDGE_THINKING_LEVEL", mode="before")
+    @field_validator(
+        "CRITIC_THINKING_LEVEL",
+        "JUDGE_THINKING_LEVEL",
+        "SYNTHESIZER_THINKING_LEVEL",
+        mode="before",
+    )
     @classmethod
     def _normalize_thinking_level(cls, value: object) -> object:
         if isinstance(value, str):

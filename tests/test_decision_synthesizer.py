@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-import sys
-import types
 from datetime import date, datetime, timezone
 
 import pytest
@@ -149,43 +147,64 @@ def test_gemini_adapter_uses_inline_response_schema(monkeypatch):
     import app.services.decision_synthesizer as service_module
 
     request = _request()
-    captured: dict = {}
-    fake_vertexai = types.ModuleType("vertexai")
-    fake_vertexai.init = lambda **kwargs: None
-    fake_models = types.ModuleType("vertexai.generative_models")
+    calls: list[dict[str, object]] = []
 
-    class _FakeGemini:
-        def __init__(self, model_name):
-            del model_name
+    def _fake_generate(**kwargs: object) -> tuple[str, dict[str, int]]:
+        calls.append(dict(kwargs))
+        return _response(request), {"prompt_token_count": 11, "candidates_token_count": 7, "total_token_count": 18}
 
-        def generate_content(self, prompt, generation_config):
-            del prompt
-            captured.update(generation_config)
-            return types.SimpleNamespace(text=_response(request), usage_metadata=None)
+    monkeypatch.setattr(service_module, "generate_structured_json", _fake_generate)
 
-    class _FakeGenerationConfig:
-        @classmethod
-        def from_dict(cls, config):
-            return config
-
-    fake_models.GenerativeModel = _FakeGemini
-    fake_models.GenerationConfig = _FakeGenerationConfig
-    monkeypatch.setitem(sys.modules, "vertexai", fake_vertexai)
-    monkeypatch.setitem(sys.modules, "vertexai.generative_models", fake_models)
-    model = service_module.GeminiDecisionSynthesizerModel(
+    four_kwarg_model = service_module.GeminiDecisionSynthesizerModel(
         model_name="fake-gemini",
         vertex_project="project",
         vertex_location="region",
         temperature=0.2,
     )
+    out = four_kwarg_model.generate("prompt")
 
-    model.generate("prompt")
+    assert out.token_usage == {"prompt_token_count": 11, "candidates_token_count": 7, "total_token_count": 18}
+    assert calls[-1]["model_name"] == "fake-gemini"
+    assert calls[-1]["vertex_project"] == "project"
+    assert calls[-1]["vertex_location"] == "region"
+    assert calls[-1]["temperature"] == 0.2
+    assert calls[-1]["thinking_level"] is None
+    schema = calls[-1]["response_schema"]
+    assert schema == _response_schema()
+    assert isinstance(schema, dict)
+    assert "$defs" not in schema
+    assert "$ref" not in json.dumps(schema)
+    assert "entry_range" not in schema["properties"]
 
-    assert captured["response_mime_type"] == "application/json"
-    assert captured["response_schema"] == _response_schema()
-    assert "$defs" not in captured["response_schema"]
-    assert "$ref" not in json.dumps(captured["response_schema"])
-    assert "entry_range" not in captured["response_schema"]["properties"]
+    five_kwarg_model = service_module.GeminiDecisionSynthesizerModel(
+        model_name="gemini-4-hydrogen",
+        vertex_project="project",
+        vertex_location="europe-west4",
+        temperature=0.2,
+        thinking_level="LOW",
+    )
+    five_kwarg_model.generate("prompt")
+    assert calls[-1]["model_name"] == "gemini-4-hydrogen"
+    assert calls[-1]["thinking_level"] == "LOW"
+    assert calls[-1]["temperature"] == 0.2
+
+    def _boom(**kwargs: object) -> tuple[str, dict[str, int]]:
+        del kwargs
+        raise RuntimeError("transient_synth_error")
+
+    monkeypatch.setattr(service_module, "generate_structured_json", _boom)
+    with pytest.raises(RetryableModelError, match="transient_synth_error"):
+        five_kwarg_model.generate("prompt")
+
+    unconfigured = service_module.GeminiDecisionSynthesizerModel(
+        model_name="gemini-4-hydrogen",
+        vertex_project=None,
+        vertex_location="europe-west4",
+        temperature=0.2,
+        thinking_level="LOW",
+    )
+    with pytest.raises(RetryableModelError, match="vertex_project_not_configured"):
+        unconfigured.generate("prompt")
 
 
 def test_fallback_and_rendered_risk_block_preserve_rule_outputs():
@@ -1552,3 +1571,660 @@ def test_unquoted_and_curly_quoted_unsupported_claims_rejected_until_resolved():
     assert "unresolved_unsupported_claim" in retry_prefix
     assert "obj_unquoted_cite" in retry_prefix
     assert "obj_curly_soften" in retry_prefix
+
+
+def test_deterministic_fallback_preserves_risk_flags_contradictions_high_mixed_and_diagnosis():
+    from app.schemas.analyze import DecisionDiagnosis
+
+    values = _request_values(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    values["warnings"] = []
+    values["known_warning_codes"] = ["risk_reward_below_min"]
+    values["known_metric_ids"] = [
+        "rsi_14:2026-12-04",
+        "net_margin:FY:2026-06-30",
+        "debt_to_equity:FY:2026-06-30",
+        "revenue_growth_yoy:FY:2026-06-30",
+        "vix_close:2026-12-04",
+    ]
+    values["diagnosis"] = DecisionDiagnosis(
+        stage="risk_math",
+        rule_id="risk_reward_below_min",
+        detail="risk_reward: 1.36 < 1.50 min",
+        debug_reason="risk_math/risk_reward_below_min: risk_reward: 1.36 < 1.50 min",
+    )
+    values["analyst_views"] = [
+        AnalystView(
+            agent_name="technical_analyst",
+            status="completed",
+            overall_signal="negative",
+            findings=[
+                AnalystFinding(
+                    finding_id="rf1",
+                    category="momentum",
+                    direction="negative",
+                    materiality="medium",
+                    origin="risk_flag",
+                    claim="14-day RSI is 44.5246, below the healthy 45-65 band.",
+                    metric_ids=["rsi_14:2026-12-04"],
+                    source_agent="technical_analyst",
+                ),
+                AnalystFinding(
+                    finding_id="rf-pos",
+                    category="momentum",
+                    direction="positive",
+                    materiality="medium",
+                    origin="risk_flag",
+                    claim="Positive risk flag note should not enter key_risks.",
+                    metric_ids=["rsi_14:2026-12-04"],
+                    source_agent="technical_analyst",
+                ),
+                AnalystFinding(
+                    finding_id="rf-uncited",
+                    category="momentum",
+                    direction="negative",
+                    materiality="low",
+                    origin="risk_flag",
+                    claim="Uncited risk flag must not enter key_risks.",
+                    metric_ids=[],
+                    source_agent="technical_analyst",
+                ),
+            ],
+        ),
+        AnalystView(
+            agent_name="fundamental_analyst",
+            status="completed",
+            overall_signal="negative",
+            findings=[
+                AnalystFinding(
+                    finding_id="f5",
+                    category="profitability",
+                    direction="negative",
+                    materiality="high",
+                    origin="finding",
+                    claim="Negative operating and net margins indicate ongoing unprofitability.",
+                    metric_ids=["net_margin:FY:2026-06-30"],
+                    source_agent="fundamental_analyst",
+                ),
+                AnalystFinding(
+                    finding_id="f-mixed-high",
+                    category="balance_sheet",
+                    direction="mixed",
+                    materiality="high",
+                    origin="finding",
+                    claim="Debt-to-equity of 2.04 increases refinancing sensitivity.",
+                    metric_ids=["debt_to_equity:FY:2026-06-30"],
+                    source_agent="fundamental_analyst",
+                ),
+                AnalystFinding(
+                    finding_id="c-neg-med",
+                    category="growth_quality",
+                    direction="negative",
+                    materiality="medium",
+                    origin="contradiction",
+                    claim="Revenue growth of 11.3% contradicts bull thesis acceleration.",
+                    metric_ids=["revenue_growth_yoy:FY:2026-06-30"],
+                    source_agent="fundamental_analyst",
+                ),
+                AnalystFinding(
+                    finding_id="f-med-neg",
+                    category="volatility",
+                    direction="negative",
+                    materiality="medium",
+                    origin="finding",
+                    claim="Elevated VIX adds short-term volatility.",
+                    metric_ids=["vix_close:2026-12-04"],
+                    source_agent="fundamental_analyst",
+                ),
+            ],
+        ),
+    ]
+    request = build_decision_synthesis_request(**values)
+    fallback = build_deterministic_fallback(request)
+    risk_claims = [item.claim for item in fallback.key_risks]
+
+    assert "risk_reward_below_min: risk_reward: 1.36 < 1.50 min" in risk_claims
+    assert "14-day RSI is 44.5246, below the healthy 45-65 band." in risk_claims
+    assert "Negative operating and net margins indicate ongoing unprofitability." in risk_claims
+    assert "Debt-to-equity of 2.04 increases refinancing sensitivity." in risk_claims
+    assert "Revenue growth of 11.3% contradicts bull thesis acceleration." in risk_claims
+    assert "Positive risk flag note should not enter key_risks." not in risk_claims
+    assert "Uncited risk flag must not enter key_risks." not in risk_claims
+    assert "Elevated VIX adds short-term volatility." not in risk_claims
+    for item in fallback.key_risks:
+        assert item.metric_ids or item.chunk_ids or item.warning_codes
+
+
+def test_deterministic_fallback_uses_medium_negative_findings_when_risks_otherwise_empty():
+    values = _request_values(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    values["warnings"] = []
+    values["known_warning_codes"] = []
+    values["known_metric_ids"] = ["debt_to_equity:FY:2026-06-30", "rsi_14:2026-12-04"]
+    values["analyst_views"] = [
+        AnalystView(
+            agent_name="fundamental_analyst",
+            status="completed",
+            overall_signal="neutral",
+            findings=[
+                AnalystFinding(
+                    finding_id="f-med",
+                    category="balance_sheet",
+                    direction="negative",
+                    materiality="medium",
+                    claim="Debt-to-equity ratio of 2.04 is elevated.",
+                    metric_ids=["debt_to_equity:FY:2026-06-30"],
+                    source_agent="fundamental_analyst",
+                ),
+                AnalystFinding(
+                    finding_id="f-low",
+                    category="momentum",
+                    direction="negative",
+                    materiality="low",
+                    claim="Minor short-term noise.",
+                    metric_ids=["rsi_14:2026-12-04"],
+                    source_agent="fundamental_analyst",
+                ),
+            ],
+        )
+    ]
+    request = build_decision_synthesis_request(**values)
+    fallback = build_deterministic_fallback(request)
+    risk_claims = [item.claim for item in fallback.key_risks]
+
+    assert risk_claims == ["Debt-to-equity ratio of 2.04 is elevated."]
+    assert fallback.what_would_change
+    assert fallback.what_would_change[0].metric_ids == ["debt_to_equity:FY:2026-06-30"]
+
+
+def _oklo_lmt_completeness_request(*, include_unsupported_objection: bool = False) -> DecisionSynthesisRequest:
+    values = _request_values(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    values["known_metric_ids"] = [
+        "close:2026-12-04",
+        "sma_50:2026-12-04",
+        "dist_high_52w_pct:2026-12-04",
+        "net_margin:FY:2026-06-30",
+        "rsi_14:2026-12-04",
+    ]
+    values["analyst_views"] = [
+        AnalystView(
+            agent_name="fundamental_analyst",
+            status="completed",
+            overall_signal="neutral",
+            findings=[
+                AnalystFinding(
+                    finding_id="f5",
+                    category="profitability",
+                    direction="negative",
+                    materiality="high",
+                    origin="finding",
+                    claim="Negative operating and net margins indicate ongoing unprofitability.",
+                    metric_ids=["net_margin:FY:2026-06-30"],
+                    source_agent="fundamental_analyst",
+                ),
+            ],
+        ),
+        AnalystView(
+            agent_name="technical_analyst",
+            status="completed",
+            overall_signal="negative",
+            findings=[
+                AnalystFinding(
+                    finding_id="t1",
+                    category="trend",
+                    direction="negative",
+                    materiality="high",
+                    origin="finding",
+                    claim="Close price is below the 50-day SMA.",
+                    metric_ids=["close:2026-12-04", "sma_50:2026-12-04"],
+                    source_agent="technical_analyst",
+                ),
+                AnalystFinding(
+                    finding_id="t2",
+                    category="trend",
+                    direction="negative",
+                    materiality="high",
+                    origin="finding",
+                    claim="Price remains far below its 52-week high.",
+                    metric_ids=["close:2026-12-04", "dist_high_52w_pct:2026-12-04"],
+                    source_agent="technical_analyst",
+                ),
+                AnalystFinding(
+                    finding_id="rf1",
+                    category="momentum",
+                    direction="negative",
+                    materiality="medium",
+                    origin="risk_flag",
+                    claim="14-day RSI is 44.5246, outside the healthy 45-65 band.",
+                    metric_ids=["rsi_14:2026-12-04"],
+                    source_agent="technical_analyst",
+                ),
+            ],
+        ),
+    ]
+    if include_unsupported_objection:
+        values["critic_objections"] = [
+            CritiqueObjection(
+                objection_id="obj_unsup",
+                category="unsupported_claim",
+                severity="high",
+                source="model",
+                claim="Negative operating and net margins indicate ongoing unprofitability.",
+                metric_ids=["net_margin:FY:2026-06-30"],
+            )
+        ]
+        values["revision_objection_ids"] = ["obj_unsup"]
+    return build_decision_synthesis_request(**values)
+
+
+def test_completeness_guard_retries_then_enforces_missing_required_risks_without_fallback():
+    request = _oklo_lmt_completeness_request()
+    incomplete_memo = {
+        "schema_version": "1.0",
+        "run_id": request.run_id,
+        "context_hash": request.context_hash,
+        "proposed_decision": "watchlist",
+        "confidence": 0.65,
+        "thesis": "Technical weakness offsets long-term potential.",
+        "key_reasons": [],
+        "key_risks": [
+            {
+                "claim": "Close price sits below the 50-day SMA.",
+                "metric_ids": ["close:2026-12-04", "sma_50:2026-12-04"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            }
+        ],
+        "what_would_change": [],
+    }
+    complete_memo = {
+        **incomplete_memo,
+        "key_risks": [
+            *incomplete_memo["key_risks"],
+            {
+                "claim": "Price stays well below its 52-week high.",
+                "metric_ids": ["dist_high_52w_pct:2026-12-04"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            },
+            {
+                "claim": "Operating and net margins are negative.",
+                "metric_ids": ["net_margin:FY:2026-06-30"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            },
+            {
+                "claim": "14-day RSI at 44.52 sits outside the healthy 45-65 band.",
+                "metric_ids": ["rsi_14:2026-12-04"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            },
+        ],
+    }
+
+    retry_model = _FakeModel([json.dumps(incomplete_memo), json.dumps(complete_memo)])
+    retried = DecisionSynthesizer(model_port=retry_model, max_retries=1).synthesize(request)
+    assert retried.validation.accepted is True
+    assert retried.used_fallback is False
+    assert retry_model.calls == 2
+    retry_prefix = retry_model.prompts[1].split("DecisionSynthesisRequest:\n", 1)[0]
+    assert "finding_id=f5" in retry_prefix
+    assert "finding_id=t2" in retry_prefix
+    assert "finding_id=rf1" in retry_prefix
+    assert "Negative operating and net margins indicate ongoing unprofitability" not in retry_prefix
+    assert len(retried.response.key_risks) == 4
+
+    # Even when max_retries=0 (or retry fails), Stage 2 appends missing items (and t2 is NOT masked by t1's close metric).
+    enforced_model = _FakeModel([json.dumps(incomplete_memo)])
+    enforced = DecisionSynthesizer(model_port=enforced_model, max_retries=0).synthesize(request)
+    assert enforced.validation.accepted is True
+    assert enforced.used_fallback is False
+    assert enforced.response.thesis == "Technical weakness offsets long-term potential."
+    enforced_claims = [item.claim for item in enforced.response.key_risks]
+    assert "Negative operating and net margins indicate ongoing unprofitability." in enforced_claims
+    assert "Price remains far below its 52-week high." in enforced_claims
+    assert "14-day RSI is 44.5246, outside the healthy 45-65 band." in enforced_claims
+
+    # Stage 1 recovery: if retry raises RetryableModelError, recover accepted attempt 0 + Stage 2 enrichment.
+    recovery_model = _FakeModel([json.dumps(incomplete_memo), RetryableModelError("transient")])
+    recovered = DecisionSynthesizer(model_port=recovery_model, max_retries=1).synthesize(request)
+    assert recovered.validation.accepted is True
+    assert recovered.used_fallback is False
+    assert len(recovered.response.key_risks) == 4
+
+
+def test_completeness_guard_skips_offending_item_and_respects_unsupported_claim_routing():
+    # 1. Targeted unsupported_claim is not force-reinjected when dropped by revised memo.
+    unsup_request = _oklo_lmt_completeness_request(include_unsupported_objection=True)
+    revised_memo = {
+        "schema_version": "1.0",
+        "run_id": unsup_request.run_id,
+        "context_hash": unsup_request.context_hash,
+        "proposed_decision": "watchlist",
+        "confidence": 0.65,
+        "thesis": "Technical risks warrant watching.",
+        "key_reasons": [],
+        "key_risks": [
+            {
+                "claim": "Close price sits below the 50-day SMA.",
+                "metric_ids": ["close:2026-12-04", "sma_50:2026-12-04"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            },
+            {
+                "claim": "Price remains far below its 52-week high.",
+                "metric_ids": ["dist_high_52w_pct:2026-12-04"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            },
+            {
+                "claim": "14-day RSI is 44.5246, outside the healthy 45-65 band.",
+                "metric_ids": ["rsi_14:2026-12-04"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            },
+        ],
+        "what_would_change": [],
+    }
+    unsup_result = DecisionSynthesizer(
+        model_port=_FakeModel([json.dumps(revised_memo)]),
+        max_retries=0,
+    ).synthesize(unsup_request)
+    assert unsup_result.validation.accepted is True
+    assert unsup_result.used_fallback is False
+    assert all("unprofitability" not in item.claim for item in unsup_result.response.key_risks)
+
+    # 2. Incremental validation skips an offending item (decision_label_mismatch) while keeping other valid items.
+    values = _request_values(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    values["known_metric_ids"] = ["rsi_14:2026-12-04", "net_margin:FY:2026-06-30"]
+    values["analyst_views"] = [
+        AnalystView(
+            agent_name="technical_analyst",
+            status="completed",
+            overall_signal="negative",
+            findings=[
+                AnalystFinding(
+                    finding_id="rf-bad-label",
+                    category="momentum",
+                    direction="negative",
+                    materiality="high",
+                    origin="risk_flag",
+                    claim="RSI indicates this is not a trade today.",
+                    metric_ids=["rsi_14:2026-12-04"],
+                    source_agent="technical_analyst",
+                ),
+                AnalystFinding(
+                    finding_id="f5",
+                    category="profitability",
+                    direction="negative",
+                    materiality="high",
+                    origin="finding",
+                    claim="Negative operating margins indicate ongoing unprofitability.",
+                    metric_ids=["net_margin:FY:2026-06-30"],
+                    source_agent="technical_analyst",
+                ),
+            ],
+        )
+    ]
+    req = build_decision_synthesis_request(**values)
+    memo = {
+        "schema_version": "1.0",
+        "run_id": req.run_id,
+        "context_hash": req.context_hash,
+        "proposed_decision": "watchlist",
+        "confidence": 0.65,
+        "thesis": "Watchlist stance while monitoring margins.",
+        "key_reasons": [],
+        "key_risks": [],
+        "what_would_change": [],
+    }
+    res = DecisionSynthesizer(model_port=_FakeModel([json.dumps(memo)]), max_retries=0).synthesize(req)
+    assert res.validation.accepted is True
+    assert res.used_fallback is False
+    assert [item.claim for item in res.response.key_risks] == [
+        "Negative operating margins indicate ongoing unprofitability."
+    ]
+
+
+def test_prompt_guards_against_technical_level_inversion_and_risk_flag_omission():
+    request = _request()
+    prompt = build_decision_synthesizer_prompt(request)
+
+    assert "52-week low" in prompt
+    assert "52-week high" in prompt
+    assert "break above" in prompt
+    assert "every high-materiality negative/mixed specialist finding" in prompt
+    assert "every non-positive risk_flag" in prompt
+
+
+def test_completeness_coverage_rejects_anchor_only_overlap_polarity_inversion_and_period_mismatch():
+    from app.services.decision_synthesizer import _is_risk_finding_covered
+
+    known_metrics = {
+        "close:2026-12-04",
+        "sma_50:2026-12-04",
+        "sma_200:2026-12-04",
+        "high_52w:2026-12-04",
+        "swing_low_20d:2026-12-04",
+        "swing_high_60d:2026-12-04",
+    }
+    sma50_item = DecisionMemoItem(
+        claim="Closing price is below the 50-day SMA.",
+        metric_ids=["close:2026-12-04", "sma_50:2026-12-04"],
+    )
+    sma200_finding = AnalystFinding(
+        finding_id="t-sma200",
+        category="trend",
+        direction="negative",
+        materiality="high",
+        claim="Closing price is below the 200-day SMA.",
+        metric_ids=["close:2026-12-04", "sma_200:2026-12-04"],
+        source_agent="technical_analyst",
+    )
+    high52w_finding = AnalystFinding(
+        finding_id="t-high52w",
+        category="trend",
+        direction="negative",
+        materiality="high",
+        claim="Closing price remains far below the 52-week high.",
+        metric_ids=["close:2026-12-04", "high_52w:2026-12-04"],
+        source_agent="technical_analyst",
+    )
+    assert _is_risk_finding_covered(sma200_finding, [sma50_item], known_metrics, set()) is False
+    assert _is_risk_finding_covered(high52w_finding, [sma50_item], known_metrics, set()) is False
+
+    # Even if high_52w metric_id were cited, a 52-week low polarity inversion must NOT count as covered.
+    inverted_52w_low_item = DecisionMemoItem(
+        claim="Closing price remains near the 52-week low.",
+        metric_ids=["close:2026-12-04", "high_52w:2026-12-04"],
+    )
+    assert _is_risk_finding_covered(high52w_finding, [inverted_52w_low_item], known_metrics, set()) is False
+
+    # Swing low 20d must NOT cover swing high 60d (anchor-only + polarity + period mismatch).
+    swing_low_item = DecisionMemoItem(
+        claim="Closing price broke below the 20-day swing low.",
+        metric_ids=["close:2026-12-04", "swing_low_20d:2026-12-04"],
+    )
+    swing_high_finding = AnalystFinding(
+        finding_id="t-swing60",
+        category="trend",
+        direction="negative",
+        materiality="high",
+        claim="Closing price failed to clear the 60-day swing high.",
+        metric_ids=["close:2026-12-04", "swing_high_60d:2026-12-04"],
+        source_agent="technical_analyst",
+    )
+    assert _is_risk_finding_covered(swing_high_finding, [swing_low_item], known_metrics, set()) is False
+
+    # End-to-end synthesis with only sma_50 in key_risks enforces sma_200 and high_52w without false masking.
+    values = _request_values(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    values["known_metric_ids"] = sorted(known_metrics)
+    values["analyst_views"] = [
+        AnalystView(
+            agent_name="technical_analyst",
+            status="completed",
+            overall_signal="negative",
+            findings=[
+                AnalystFinding(
+                    finding_id="t-sma50",
+                    category="trend",
+                    direction="negative",
+                    materiality="high",
+                    claim="Closing price is below the 50-day SMA.",
+                    metric_ids=["close:2026-12-04", "sma_50:2026-12-04"],
+                    source_agent="technical_analyst",
+                ),
+                sma200_finding,
+                high52w_finding,
+            ],
+        )
+    ]
+    req = build_decision_synthesis_request(**values)
+    partial_memo = {
+        "schema_version": "1.0",
+        "run_id": req.run_id,
+        "context_hash": req.context_hash,
+        "proposed_decision": "watchlist",
+        "confidence": 0.65,
+        "thesis": "Technical breakdown below key moving averages.",
+        "key_reasons": [],
+        "key_risks": [sma50_item.model_dump()],
+        "what_would_change": [],
+    }
+    res = DecisionSynthesizer(model_port=_FakeModel([json.dumps(partial_memo)]), max_retries=0).synthesize(req)
+    assert res.validation.accepted is True
+    assert res.used_fallback is False
+    assert [item.claim for item in res.response.key_risks] == [
+        "Closing price is below the 50-day SMA.",
+        "Closing price is below the 200-day SMA.",
+        "Closing price remains far below the 52-week high.",
+    ]
+
+
+def test_enforce_required_risk_completeness_deduplicates_duplicate_required_findings():
+    values = _request_values(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    values["known_metric_ids"] = ["net_margin:FY:2026-06-30"]
+    values["analyst_views"] = [
+        AnalystView(
+            agent_name="fundamental_analyst",
+            status="completed",
+            overall_signal="negative",
+            findings=[
+                AnalystFinding(
+                    finding_id="f5",
+                    category="profitability",
+                    direction="negative",
+                    materiality="high",
+                    origin="finding",
+                    claim="Negative operating and net margins indicate ongoing unprofitability.",
+                    metric_ids=["net_margin:FY:2026-06-30"],
+                    source_agent="fundamental_analyst",
+                ),
+                AnalystFinding(
+                    finding_id="rf-dup",
+                    category="profitability",
+                    direction="negative",
+                    materiality="high",
+                    origin="risk_flag",
+                    claim="Negative operating and net margins indicate ongoing unprofitability.",
+                    metric_ids=["net_margin:FY:2026-06-30"],
+                    source_agent="fundamental_analyst",
+                ),
+            ],
+        ),
+        AnalystView(
+            agent_name="technical_analyst",
+            status="completed",
+            overall_signal="negative",
+            findings=[
+                AnalystFinding(
+                    finding_id="t-dup",
+                    category="profitability",
+                    direction="negative",
+                    materiality="high",
+                    origin="finding",
+                    claim="Operating and net margins remain negative, showing ongoing unprofitability.",
+                    metric_ids=["net_margin:FY:2026-06-30"],
+                    source_agent="technical_analyst",
+                ),
+            ],
+        ),
+    ]
+    req = build_decision_synthesis_request(**values)
+    empty_risks_memo = {
+        "schema_version": "1.0",
+        "run_id": req.run_id,
+        "context_hash": req.context_hash,
+        "proposed_decision": "watchlist",
+        "confidence": 0.65,
+        "thesis": "Negative margins require caution.",
+        "key_reasons": [],
+        "key_risks": [],
+        "what_would_change": [],
+    }
+    res = DecisionSynthesizer(model_port=_FakeModel([json.dumps(empty_risks_memo)]), max_retries=0).synthesize(req)
+    assert res.validation.accepted is True
+    assert res.used_fallback is False
+    assert len(res.response.key_risks) == 1
+    assert res.response.key_risks[0].claim == "Negative operating and net margins indicate ongoing unprofitability."
+
+
+def test_completeness_coverage_accepts_concise_faithful_summary_of_verbose_finding():
+    values = _request_values(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    values["known_metric_ids"] = ["free_cash_flow:FY:2026-06-30"]
+    verbose_claim = (
+        "Sustained cash burn across capital expenditures, reactor development, regulatory licensing, "
+        "administrative overhead, and pre-revenue operations continues to pressure liquidity."
+    )
+    values["analyst_views"] = [
+        AnalystView(
+            agent_name="fundamental_analyst",
+            status="completed",
+            overall_signal="negative",
+            findings=[
+                AnalystFinding(
+                    finding_id="f1",
+                    category="cash_flow_quality",
+                    direction="negative",
+                    materiality="high",
+                    origin="finding",
+                    claim=verbose_claim,
+                    metric_ids=["free_cash_flow:FY:2026-06-30"],
+                    source_agent="fundamental_analyst",
+                )
+            ],
+        )
+    ]
+    req = build_decision_synthesis_request(**values)
+    concise_memo = {
+        "schema_version": "1.0",
+        "run_id": req.run_id,
+        "context_hash": req.context_hash,
+        "proposed_decision": "watchlist",
+        "confidence": 0.65,
+        "thesis": "Cash burn warrants caution.",
+        "key_reasons": [],
+        "key_risks": [
+            {
+                "claim": "Ongoing cash burn pressures liquidity.",
+                "metric_ids": ["free_cash_flow:FY:2026-06-30"],
+                "chunk_ids": [],
+                "warning_codes": [],
+            }
+        ],
+        "what_would_change": [],
+    }
+    model = _FakeModel([json.dumps(concise_memo)])
+    res = DecisionSynthesizer(model_port=model, max_retries=1).synthesize(req)
+
+    assert model.calls == 1
+    assert res.validation.accepted is True
+    assert res.used_fallback is False
+    assert [item.claim for item in res.response.key_risks] == ["Ongoing cash burn pressures liquidity."]
+
+
+def test_prompt_forbids_ungrounded_sec_filing_boilerplate():
+    request = _request()
+    prompt = build_decision_synthesizer_prompt(request)
+
+    assert "State only facts explicitly present in the cited analyst_views" in prompt
+    assert "do not add ungrounded generic boilerplate" in prompt
+    assert "forward-looking uncertainties and risk factors noted in SEC filings" in prompt

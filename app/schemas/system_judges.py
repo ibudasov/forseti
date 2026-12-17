@@ -59,6 +59,7 @@ class TensionProjection(BaseModel):
     technical_momentum_state: str = "unknown"
     technical_risk_flag_categories: list[str] = Field(default_factory=list)
     supplemental_chunk_ids: list[int] = Field(default_factory=list)
+    supplemental_evidence_chunks: list[dict[str, object]] = Field(default_factory=list)
     date_window_days: int = 0
     retrieval_query: str
     summary: str
@@ -94,6 +95,9 @@ class SystemRunProjection(BaseModel):
     as_of_date: str | None = None
     baseline_decision: str | None = None
     final_decision: str | None = None
+    deterministic_warning_codes: list[str] = Field(default_factory=list)
+    deterministic_reasons: list[str] = Field(default_factory=list)
+    deterministic_diagnosis: dict[str, object] | None = None
     analyst_views: list[SpecialistViewProjection] = Field(default_factory=list)
     cross_domain_tension: TensionProjection | None = None
     pre_critic_memo: MemoProjection | None = None

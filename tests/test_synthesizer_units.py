@@ -258,6 +258,23 @@ def test_registry_always_uses_toolless_blackboard_synthesizer_by_default():
     assert not getattr(synthesizer, "tools", [])
 
 
+def test_decision_synthesizer_defaults_to_dedicated_synthesizer_model_and_thinking_level(monkeypatch):
+    from app.services import decision_synthesizer as synth_module
+    from app.services.decision_synthesizer import GeminiDecisionSynthesizerModel
+
+    default_settings = Settings(_env_file=None)
+    assert default_settings.GEMINI_MODEL == "gemini-2.5-flash-lite"
+    assert default_settings.SYNTHESIZER_MODEL == "gemini-4-hydrogen"
+    assert default_settings.SYNTHESIZER_THINKING_LEVEL == "LOW"
+
+    monkeypatch.setattr(synth_module, "get_settings", lambda: default_settings)
+    synthesizer = DecisionSynthesizer()
+
+    assert isinstance(synthesizer.model_port, GeminiDecisionSynthesizerModel)
+    assert synthesizer.model_port.model_name == "gemini-4-hydrogen"
+    assert synthesizer.model_port._thinking_level == "LOW"
+
+
 def _critique_request(memo_claims: list[str]) -> CritiqueRequest:
     draft = DraftRecommendation(
         decision="trade",
