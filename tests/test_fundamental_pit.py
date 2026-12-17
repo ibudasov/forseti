@@ -22,6 +22,7 @@ from app.ingestion.fundamentals import project_latest_fundamental
 from app.ingestion.universe import SURVIVORSHIP_CAVEAT
 from app.services.fundamental_context import build_fundamental_analysis_request
 from app.services.fundamental_pit import (
+    ANNUAL_FORM_TYPES,
     effective_filed_at,
     filter_observations_as_of,
     resolve_point_in_time_fundamental,
@@ -696,3 +697,80 @@ def _record_and_return(calls: list[tuple[str, str]], label: str, kw: dict) -> tu
 def _record_and_return_int(calls: list[tuple[str, str]], label: str, kw: dict) -> int:
     calls.append((label, str(kw.get("period"))))
     return 1
+
+
+def test_annual_form_types_and_effective_filed_at_include_20f_and_20fa():
+    assert {"20-F", "20-F/A"} <= ANNUAL_FORM_TYPES
+
+    obs_20f = _obs(
+        1,
+        metric_name="net_margin",
+        value="0.21",
+        period_end=date(2025, 12, 31),
+        fiscal_period="FY",
+        form_type="20-F",
+        filed_at=None,
+    )
+    obs_20fa = _obs(
+        1,
+        metric_name="net_margin",
+        value="0.23",
+        period_end=date(2025, 12, 31),
+        fiscal_period="FY",
+        form_type="20-F/A",
+        filed_at=None,
+    )
+
+    assert effective_filed_at(obs_20f) == date(2026, 3, 31)
+    assert effective_filed_at(obs_20fa) == date(2026, 3, 31)
+    assert filter_observations_as_of([obs_20f, obs_20fa], date(2026, 3, 30)) == []
+    assert filter_observations_as_of([obs_20f, obs_20fa], date(2026, 3, 31)) == [obs_20f, obs_20fa]
+
+
+def test_pit_20f_null_filed_at_lag_and_20fa_amendment_precedence(db_engine):
+    security = _seed_security(db_engine, "NBIS20F")
+    upsert_fundamental_observations(
+        [
+            _obs(
+                security.id,
+                metric_name="net_margin",
+                value="0.18",
+                period_end=date(2025, 12, 31),
+                fiscal_period="FY",
+                form_type="20-F",
+                filed_at=None,
+                accession_number="0001-20f",
+            ),
+            _obs(
+                security.id,
+                metric_name="net_margin",
+                value="0.24",
+                period_end=date(2025, 12, 31),
+                fiscal_period="FY",
+                form_type="20-F/A",
+                filed_at=date(2026, 4, 15),
+                accession_number="0002-20fa",
+            ),
+        ],
+        engine=db_engine,
+    )
+
+    # 20-F with filed_at=None uses 90-day lag (2025-12-31 -> 2026-03-31)
+    assert resolve_point_in_time_fundamental("NBIS20F", as_of_date=date(2026, 3, 30), engine=db_engine) is None
+
+    mar31 = resolve_point_in_time_fundamental("NBIS20F", as_of_date=date(2026, 3, 31), engine=db_engine)
+    assert mar31 is not None
+    assert mar31.margins == Decimal("0.180000")
+
+    # Before 20-F/A filed_at (2026-04-15), 20-F remains authoritative; on/after 2026-04-15, 20-F/A wins
+    apr14 = get_latest_fundamental("NBIS20F", engine=db_engine, as_of_date=date(2026, 4, 14))
+    assert apr14 is not None
+    assert apr14.margins == Decimal("0.180000")
+
+    apr15 = get_latest_fundamental("NBIS20F", engine=db_engine, as_of_date=date(2026, 4, 15))
+    assert apr15 is not None
+    assert apr15.margins == Decimal("0.240000")
+    apr15_obs = list_fundamental_observations(
+        "NBIS20F", metric_name="net_margin", authoritative_only=True, as_of_date=date(2026, 4, 15), engine=db_engine
+    )
+    assert [obs.form_type for obs in apr15_obs] == ["20-F/A"]

@@ -16,7 +16,11 @@ from app.db.repository import (
     upsert_fundamental,
     upsert_fundamental_observations,
 )
-from app.services.fundamental_pit import filter_observations_as_of
+from app.services.fundamental_pit import (
+    ANNUAL_FORM_TYPES,
+    QUARTERLY_FORM_TYPES,
+    filter_observations_as_of,
+)
 from app.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -642,16 +646,19 @@ def _normalize_fiscal_period(raw_value: Any) -> Literal["FY", "Q1", "Q2", "Q3", 
     return None
 
 
+_SUPPORTED_FORM_TYPES: frozenset[str] = ANNUAL_FORM_TYPES | QUARTERLY_FORM_TYPES
+
+
 def _is_supported_form(form_type: str) -> bool:
-    return form_type in {"10-K", "10-K/A", "10-Q", "10-Q/A"}
+    return form_type in _SUPPORTED_FORM_TYPES
 
 
 def _is_annual_form(form_type: str) -> bool:
-    return form_type in {"10-K", "10-K/A"}
+    return form_type in ANNUAL_FORM_TYPES
 
 
 def _is_quarterly_form(form_type: str) -> bool:
-    return form_type in {"10-Q", "10-Q/A"}
+    return form_type in QUARTERLY_FORM_TYPES
 
 
 def _raw_row_dedupe_key(

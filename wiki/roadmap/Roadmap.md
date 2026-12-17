@@ -266,8 +266,9 @@ Add the highest-priority gap area: retrieval-augmented analysis.
 ### Data to index
 
 - earnings-call summaries
-- 10-K / 10-Q business sections
-- 10-K / 10-Q risk sections
+- 10-K / 20-F business sections (`Item 1` / `Item 4`)
+- 10-K / 10-Q / 20-F risk and MD&A sections (`Item 1A` / `Item 3D`, `Item 7` / `Item 2` / `Item 5`)
+- 8-K / 6-K earnings releases
 - recent company news
 - sector news
 
@@ -566,11 +567,11 @@ Make publicly traded neocloud providers eligible for Forseti's existing research
 
 ### Tasks
 
-- [ ] Define a repeatable inclusion rule for a company to qualify as a neocloud stock, plus a deterministic rule for sector-tag overlap.
-- [ ] Select and verify the initial public ticker list; document its sources and update cadence.
-- [ ] Extend the sector-tag model, validation, seed data, and any relevant migrations for `neocloud`.
-- [ ] Add offline tests for tagging, universe seeding, and end-to-end analysis of neocloud tickers, including missing-data and no-trade cases.
-- [ ] Update the roadmap/repository documentation with the new sector and universe coverage.
+- [x] Define a repeatable inclusion rule for a company to qualify as a neocloud stock, plus a deterministic rule for sector-tag overlap (documented in [Universe & Sectors](universe)).
+- [x] Select and verify the initial public ticker list; document its sources and update cadence (8 NASDAQ/`USD` tickers expanding the universe `35 -> 43`: `CRWV`, `NBIS`, `WYFI`, `IREN`, `APLD`, `CORZ`, `WULF`, `CIFR`; `CRWV` serves as `SectorNewsIngestor` proxy).
+- [x] Extend the sector-tag model, validation, seed data, and any relevant migrations for `neocloud` (`SectorTag.neocloud`, `ck_security_sector_tag`, Alembic `0018_add_neocloud_sector_tag`, OpenAPI snapshot, and Form `20-F` / `20-F/A` U.S. GAAP + `Item 3D` / `Item 4` / `Item 5` EDGAR support alongside `6-K` for FPIs such as `NBIS`).
+- [x] Add offline tests for tagging, universe seeding, `20-F` ingestion, trust matrix coverage, and end-to-end analysis of neocloud tickers, including missing-data and no-trade cases.
+- [x] Update the roadmap/repository documentation with the new sector and universe coverage (`docs/universe.md`, `docs/overview.md`, `docs/data-sources.md`, `docs/trust/e2e-review.md`, `Trading-Framework.md`, `Roadmap.md`, `_Sidebar.md`).
 
 ### Exit criteria
 

@@ -66,6 +66,13 @@
       "expected_case": "clear_trade",
       "technical_archetype": "clean_uptrend",
       "notes": "Space representative intended to provide a second positive trace for manual review."
+    },
+    {
+      "ticker": "CRWV",
+      "sector": "neocloud",
+      "expected_case": "watchlist",
+      "technical_archetype": "mixed_or_neutral",
+      "notes": "Flagship pure-play US GPU neocloud benchmark (and SectorNewsIngestor proxy) added for 8-sector watchlist coverage."
     }
   ]
 }

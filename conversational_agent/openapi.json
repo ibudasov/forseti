@@ -1537,7 +1537,8 @@
           "green_energy",
           "quantum",
           "robotics",
-          "space"
+          "space",
+          "neocloud"
         ],
         "title": "SectorTag",
         "type": "string"

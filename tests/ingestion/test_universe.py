@@ -9,6 +9,55 @@ from app.db.models import SectorTag, Security
 from app.ingestion import universe
 from app.ingestion import vix as vix_module
 
+EXPECTED_EXISTING_SECTOR_TAGS: dict[str, SectorTag] = {
+    "NVDA": SectorTag.ai,
+    "MSFT": SectorTag.ai,
+    "GOOGL": SectorTag.ai,
+    "AMD": SectorTag.ai,
+    "PLTR": SectorTag.ai,
+    "LMT": SectorTag.defence,
+    "RTX": SectorTag.defence,
+    "NOC": SectorTag.defence,
+    "GD": SectorTag.defence,
+    "KTOS": SectorTag.defence,
+    "CEG": SectorTag.nuclear,
+    "VST": SectorTag.nuclear,
+    "SMR": SectorTag.nuclear,
+    "OKLO": SectorTag.nuclear,
+    "BWXT": SectorTag.nuclear,
+    "NEE": SectorTag.green_energy,
+    "ENPH": SectorTag.green_energy,
+    "FSLR": SectorTag.green_energy,
+    "BE": SectorTag.green_energy,
+    "PLUG": SectorTag.green_energy,
+    "IBM": SectorTag.quantum,
+    "IONQ": SectorTag.quantum,
+    "RGTI": SectorTag.quantum,
+    "QBTS": SectorTag.quantum,
+    "QUBT": SectorTag.quantum,
+    "ISRG": SectorTag.robotics,
+    "TER": SectorTag.robotics,
+    "ZBRA": SectorTag.robotics,
+    "SYM": SectorTag.robotics,
+    "SERV": SectorTag.robotics,
+    "RKLB": SectorTag.space,
+    "LUNR": SectorTag.space,
+    "ASTS": SectorTag.space,
+    "SPCE": SectorTag.space,
+    "PL": SectorTag.space,
+}
+
+EXPECTED_NEOCLOUD_TICKERS: set[str] = {
+    "CRWV",
+    "NBIS",
+    "WYFI",
+    "IREN",
+    "APLD",
+    "CORZ",
+    "WULF",
+    "CIFR",
+}
+
 
 def test_seed_universe_updates_existing_security_and_inserts_missing_ones(db_engine):
     with Session(db_engine) as session:
@@ -101,3 +150,47 @@ def test_ingest_vix_fetches_history_maps_rows_and_upserts_them(monkeypatch, db_e
     assert len(captured["rows"]) == 1
     assert captured["rows"][0].obs_date == date(2024, 2, 1)
     assert captured["rows"][0].vix == vix_module.Decimal("10.500")
+
+
+def test_universe_contains_43_tickers_with_8_neocloud_and_unchanged_existing_entries():
+    assert len(universe.UNIVERSE) == 43
+    by_ticker = {entry.ticker: entry for entry in universe.UNIVERSE}
+    assert len(by_ticker) == 43
+
+    for ticker, expected_sector in EXPECTED_EXISTING_SECTOR_TAGS.items():
+        assert by_ticker[ticker].sector_tag == expected_sector
+
+    neocloud_entries = [entry for entry in universe.UNIVERSE if entry.sector_tag == SectorTag.neocloud]
+    assert {entry.ticker for entry in neocloud_entries} == EXPECTED_NEOCLOUD_TICKERS
+    assert all(entry.exchange == "NASDAQ" for entry in neocloud_entries)
+
+
+def test_seed_universe_is_idempotent_and_preserves_inactive_neocloud_security(db_engine):
+    first_inserted = universe.seed_universe(db_engine)
+    second_inserted = universe.seed_universe(db_engine)
+
+    assert first_inserted == 43
+    assert second_inserted == 0
+
+    with Session(db_engine) as session:
+        seeded = session.exec(select(Security)).all()
+        assert len(seeded) == 43
+        assert all(row.currency == "USD" for row in seeded)
+
+        neocloud_rows = {row.ticker: row for row in seeded if row.sector_tag == SectorTag.neocloud}
+        assert set(neocloud_rows) == EXPECTED_NEOCLOUD_TICKERS
+        assert all(row.exchange == "NASDAQ" for row in neocloud_rows.values())
+
+        nbis = neocloud_rows["NBIS"]
+        nbis.is_active = False
+        nbis.name = "Old Nebius Name"
+        session.add(nbis)
+        session.commit()
+
+    third_inserted = universe.seed_universe(db_engine)
+    assert third_inserted == 0
+
+    with Session(db_engine) as session:
+        refreshed_nbis = session.exec(select(Security).where(Security.ticker == "NBIS")).one()
+        assert refreshed_nbis.is_active is False
+        assert refreshed_nbis.name == "Nebius Group N.V."

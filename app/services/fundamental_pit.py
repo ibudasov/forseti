@@ -6,7 +6,7 @@ from typing import Any, Iterable, Optional
 
 from app.db.models import Fundamental, FundamentalObservation
 
-ANNUAL_FORM_TYPES: frozenset[str] = frozenset({"10-K", "10-K/A"})
+ANNUAL_FORM_TYPES: frozenset[str] = frozenset({"10-K", "10-K/A", "20-F", "20-F/A"})
 QUARTERLY_FORM_TYPES: frozenset[str] = frozenset({"10-Q", "10-Q/A"})
 ANNUAL_FILING_LAG_DAYS = 90
 INTERIM_FILING_LAG_DAYS = 45

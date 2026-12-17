@@ -129,6 +129,7 @@ class SectorNewsIngestor:
         "quantum": "IONQ",
         "robotics": "ISRG",
         "space": "RKLB",
+        "neocloud": "CRWV",
     }
 
     def __init__(self, sector: str) -> None:

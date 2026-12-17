@@ -17,9 +17,10 @@ This page turns the study plan into a concrete implementation roadmap for the tr
 
 ## Project goal
 
-Build an **AI-assisted swing-trade analyst** for US equities in target sectors:
+Build an **AI-assisted swing-trade analyst** for US equities in eight target sectors (see `docs/universe.md`):
 
 - AI
+- neocloud
 - defence
 - nuclear
 - green energy
@@ -527,6 +528,7 @@ Topology (unified typed ADK `BaseAgent` blackboard spine under `trade_analyst_su
 
 Related documentation:
 
+- `docs/universe.md` — supported 8-sector taxonomy, neocloud inclusion/overlap rules, and 43-ticker universe
 - `docs/golden-cases.md` — deterministic golden regression cases
 - `docs/fundamental-agent-evaluation.md` — frozen evaluation and shadow reporting for the Fundamental Analyst
 - `docs/decision-synthesizer.md` — typed `DecisionSynthesizer` contract, fallback behavior, and workflow integration

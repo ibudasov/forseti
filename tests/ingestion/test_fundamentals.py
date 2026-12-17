@@ -1199,3 +1199,93 @@ class TestExpandedGaapAndQuarterlyHardening:
         assert rev_by_period["Q3"].value == Decimal("140")
         assert rev_by_period["Q4"].value == Decimal("140")
         assert rev_by_period["Q4"].is_derived is True
+
+    def test_20f_us_gaap_extracts_and_derives_metrics(self):
+        payload = _load_sample_payload()
+        for concept in payload["facts"]["us-gaap"].values():
+            for rows in concept["units"].values():
+                for row in rows:
+                    row["form"] = "20-F"
+
+        observations = normalize_fundamental_observations(201, payload)
+        projected = project_latest_fundamental(201, payload, observations)
+        coverage = summarize_observation_coverage("NBIS", observations)
+
+        assert projected is not None
+        assert projected.as_of_date == date(2024, 12, 31)
+        assert projected.revenue_growth == Decimal("0.2")
+        assert projected.fcf == Decimal("300")
+        assert projected.debt_to_equity == Decimal("0.5")
+        assert projected.eps_trend == Decimal("0.5")
+        assert projected.margins == Decimal("0.2")
+        assert coverage.latest_annual_period == date(2024, 12, 31)
+        assert coverage.annual_period_count == 2
+        assert coverage.missing_metrics == ()
+
+    def test_20fa_amendment_takes_precedence_over_original_20f(self):
+        payload = _load_sample_payload()
+        us_gaap = payload["facts"]["us-gaap"]
+        for concept in us_gaap.values():
+            for rows in concept["units"].values():
+                for row in rows:
+                    row["form"] = "20-F"
+                    row["filed"] = "2025-02-15"
+                    row["accn"] = "0001-20f"
+
+        us_gaap["NetIncomeLoss"]["units"]["USD"].append(
+            {
+                "start": "2024-01-01",
+                "end": "2024-12-31",
+                "val": 360,
+                "form": "20-F/A",
+                "fp": "FY",
+                "fy": 2024,
+                "filed": "2025-04-01",
+                "accn": "0002-20fa",
+            }
+        )
+
+        observations = normalize_fundamental_observations(202, payload)
+        projected = project_latest_fundamental(202, payload, observations)
+        direct = to_fundamental(202, payload)
+
+        assert projected is not None
+        assert direct is not None
+        assert projected.margins == Decimal("0.3")
+        assert direct.margins == Decimal("0.3")
+        fy2024_margins = [
+            obs for obs in observations if obs.metric_name == "net_margin" and obs.period_end == date(2024, 12, 31)
+        ]
+        assert [obs.form_type for obs in fy2024_margins] == ["20-F/A"]
+        assert fy2024_margins[0].accession_number == "0002-20fa"
+
+    def test_non_us_gaap_ifrs_full_facts_are_excluded(self):
+        payload = {
+            "cik": "0001900099",
+            "facts": {
+                "ifrs-full": {
+                    "Revenue": {
+                        "units": {
+                            "USD": [
+                                {
+                                    "start": "2024-01-01",
+                                    "end": "2024-12-31",
+                                    "val": 500,
+                                    "form": "20-F",
+                                    "fp": "FY",
+                                    "fy": 2024,
+                                    "filed": "2025-03-01",
+                                    "accn": "ifrs-1",
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+        }
+
+        observations = normalize_fundamental_observations(203, payload)
+        projected = project_latest_fundamental(203, payload, observations)
+
+        assert observations == []
+        assert projected is None
