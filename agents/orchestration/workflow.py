@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Callable, Iterable, Literal, Mapping, Optional, Sequence, cast
@@ -92,7 +92,7 @@ from app.services.decision_synthesizer import DecisionSynthesizer, build_decisio
 from app.services.critique_context import build_critique_request
 from app.services.fundamental_analyst import FundamentalAnalyst
 from app.services.fundamental_context import build_fundamental_analysis_request
-from app.services.synthesis_context import build_synthesis_request
+from app.services.synthesis_context import _known_warning_codes, build_synthesis_request
 from app.services.technical_analyst import TechnicalAnalyst
 from app.services.technical_context import build_technical_analysis_request
 from app.services.analyzer import analyze_request
@@ -133,6 +133,7 @@ class _AdkRunResult:
     warnings: list[str]
     event_count: int
     observed_agents: list[str]
+    synthesizer_token_usage: dict[str, int] = field(default_factory=dict)
 
 
 class _AdkExecutionError(GoogleWorkflowError):
@@ -234,6 +235,38 @@ def _merged_token_usage(left: dict[str, int], right: dict[str, int]) -> dict[str
     merged = dict(left)
     _merge_token_usage(merged, right)
     return merged
+
+
+def _sum_synthesizer_token_usage(typed_synthesis: _TypedSynthesisRun | None) -> dict[str, int] | None:
+    if typed_synthesis is None:
+        return None
+    totals: dict[str, int] = {}
+    for result in typed_synthesis.results:
+        _merge_token_usage(totals, result.token_usage)
+    nonzero = _nonzero_token_usage(totals)
+    return nonzero or None
+
+
+def _blackboard_synthesizer_token_usage(
+    state: Mapping[str, Any],
+    initial_memo_result: DecisionMemoResult | None,
+) -> dict[str, int]:
+    totals: dict[str, int] = {}
+    if initial_memo_result is not None:
+        _merge_token_usage(totals, initial_memo_result.token_usage)
+    else:
+        final_memo_result = read_state_model(state, DECISION_MEMO_RESULT_KEY, DecisionMemoResult)
+        if final_memo_result is not None:
+            _merge_token_usage(totals, final_memo_result.token_usage)
+    meta = state.get(CRITIC_STEP_META_KEY)
+    if isinstance(meta, Mapping):
+        revision_usage = meta.get("revision_token_usage")
+        if isinstance(revision_usage, Mapping):
+            _merge_token_usage(
+                totals,
+                {str(key): int(value) for key, value in revision_usage.items()},
+            )
+    return _nonzero_token_usage(totals)
 
 
 def _typed_analyst_trace_output(text: str) -> dict[str, Any]:
@@ -468,7 +501,10 @@ class AgenticAnalysisWorkflow:
                 "confidence": response.confidence,
                 "engine_version": response.engine_version,
                 "warnings": list(response.warnings),
+                "warning_codes": _known_warning_codes(response.warnings, response.diagnosis),
+                "reasons": list(response.reasons),
                 "reason_count": len(response.reasons),
+                "diagnosis": response.diagnosis.model_dump(mode="json") if response.diagnosis is not None else None,
             },
         )
         return response
@@ -670,6 +706,10 @@ class AgenticAnalysisWorkflow:
                     warnings=warnings,
                     event_count=event_count,
                     observed_agents=observed_agents,
+                    synthesizer_token_usage=_blackboard_synthesizer_token_usage(
+                        state,
+                        initial_memo_result,
+                    ),
                 ),
                 state,
                 typed_synthesis,
@@ -690,6 +730,10 @@ class AgenticAnalysisWorkflow:
                 warnings=warnings,
                 event_count=event_count,
                 observed_agents=observed_agents,
+                synthesizer_token_usage=_blackboard_synthesizer_token_usage(
+                    state,
+                    initial_memo_result,
+                ),
             )
             raise _AdkExecutionError(f"ADK execution failed: {exc}", result) from exc
 
@@ -1281,6 +1325,7 @@ class AgenticAnalysisWorkflow:
             adk_event_count=exc.result.event_count,
             observed_agents=exc.result.observed_agents,
             typed_synthesis=typed_synthesis,
+            synthesizer_token_usage=exc.result.synthesizer_token_usage,
         )
         self._persist_trace(partial_trace)
         recorder.record_summary(
@@ -1328,6 +1373,7 @@ class AgenticAnalysisWorkflow:
             adk_event_count=adk_result.event_count,
             observed_agents=adk_result.observed_agents,
             typed_synthesis=typed_synthesis,
+            synthesizer_token_usage=adk_result.synthesizer_token_usage,
         )
         response.trace_id = run_id
         response.trace = trace
@@ -1649,16 +1695,23 @@ class AgenticAnalysisWorkflow:
         adk_event_count: int,
         observed_agents: list[str],
         typed_synthesis: _TypedSynthesisRun | None = None,
+        synthesizer_token_usage: dict[str, int] | None = None,
     ) -> AnalysisTrace:
         from app.observability.tracing import get_actor_ref, get_caller_channel, get_session_id
 
         steps = trace_recorder.steps()
         embedding_usage = embedding_usage_of(self.embedding_client)
+        resolved_synthesizer_tokens = (
+            (_nonzero_token_usage(synthesizer_token_usage) or None)
+            if synthesizer_token_usage is not None
+            else _sum_synthesizer_token_usage(typed_synthesis)
+        )
         cost, cost_breakdown = price_trace(
             steps,
             token_usage,
             embedding_model=embedding_usage.model if embedding_usage is not None else None,
             embedding_characters=self._embedding_characters() - self._embedding_characters_at_start,
+            synthesizer_token_usage=resolved_synthesizer_tokens,
         )
         return AnalysisTrace(
             run_id=run_id,

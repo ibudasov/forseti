@@ -97,6 +97,7 @@ def check_pricing_coverage(settings: Settings | None = None) -> list[str]:
     configured_models = dict.fromkeys(
         (
             configured_settings.GEMINI_MODEL,
+            configured_settings.SYNTHESIZER_MODEL,
             configured_settings.CRITIC_MODEL,
             configured_settings.JUDGE_MODEL,
             configured_settings.EMBEDDING_MODEL,
