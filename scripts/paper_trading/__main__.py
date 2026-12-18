@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -18,6 +21,7 @@ from scripts.paper_trading.alpaca_client import (
     UnsafeBrokerUrlError,
     validate_paper_base_url,
 )
+from scripts.paper_trading.attribution import build_realized_attribution
 from scripts.paper_trading.automation import (
     redact_public_text,
     render_auto_markdown,
@@ -29,7 +33,9 @@ from scripts.paper_trading.forseti_client import (
     ForsetiApiError,
 )
 from scripts.paper_trading.models import (
+    AccountFillActivity,
     ExecutionReport,
+    PaperOrder,
     TimeInForce,
     TradeSignal,
     sanitize_snapshot_payload,
@@ -43,6 +49,21 @@ from scripts.paper_trading.runner import (
 )
 
 TIME_IN_FORCE_LOOKUP: dict[str, TimeInForce] = {"gtc": "gtc", "day": "day"}
+TRAILING_STOP_POLICY_LOOKUP: dict[str, Literal["none", "breakeven_after_tp1"]] = {
+    "none": "none",
+    "breakeven_after_tp1": "breakeven_after_tp1",
+}
+ET_ZONE = ZoneInfo("America/New_York")
+
+
+def _parse_decimal_arg(raw: str) -> Decimal:
+    try:
+        parsed = Decimal(raw)
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"Invalid decimal value: {raw!r}") from exc
+    if not parsed.is_finite():
+        raise ValueError(f"Decimal value must be finite: {raw!r}")
+    return parsed
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -162,6 +183,52 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--split-tp2",
+        action="store_true",
+        help="Split multi-share orders into TP1 and TP2 bracket legs (-tp1 and -tp2).",
+    )
+    parser.add_argument(
+        "--tp1-partial-exit-pct",
+        type=_parse_decimal_arg,
+        default=Decimal("0.5"),
+        help="Fraction of shares allocated to the TP1 leg when --split-tp2 is enabled (default: 0.5).",
+    )
+    parser.add_argument(
+        "--trailing-stop-policy",
+        choices=("none", "breakeven_after_tp1"),
+        default="none",
+        help="Lifecycle stop-management policy after TP1 fills (default: none).",
+    )
+    parser.add_argument(
+        "--stale-gtc-sessions",
+        type=int,
+        default=3,
+        help="Cancel unfilled GTC entry buy orders at or above this many XNYS sessions (default: 3).",
+    )
+    parser.add_argument(
+        "--max-position-pct",
+        type=float,
+        default=0.25,
+        help="Max position size cap as a fraction of equity when syncing live equity (default: 0.25).",
+    )
+    parser.add_argument(
+        "--risk-percentage",
+        type=float,
+        default=None,
+        help="Optional per-trade risk fraction override passed to Forseti /screening and /analyze.",
+    )
+    parser.add_argument(
+        "--fx-usd-per-eur",
+        type=float,
+        default=None,
+        help="Optional explicit EUR->USD FX rate override (USD per 1 EUR) for live equity sync.",
+    )
+    parser.add_argument(
+        "--no-manage-lifecycle",
+        action="store_true",
+        help="Disable active lifecycle reconciliation (stale GTC cancel, time-stop close, breakeven move).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="output_json",
@@ -195,7 +262,7 @@ def run_cli(args: argparse.Namespace) -> int:
         args.alpaca_url or os.getenv("ALPACA_PAPER_BASE_URL") or ALPACA_PAPER_BASE_URL
     )
     if args.status:
-        return _run_status(alpaca_url=alpaca_url, output_json=bool(args.output_json))
+        return _run_status(args, alpaca_url=alpaca_url)
     if args.screen_and_analyze:
         return _run_screen_and_analyze(args, alpaca_url=alpaca_url)
 
@@ -265,6 +332,8 @@ def _execute_with_optional_forseti(
                 time_in_force=time_in_force,
                 allow_duplicate=bool(args.allow_duplicate),
                 pending_snapshot_dir=pending_snapshot_dir,
+                split_tp2=bool(args.split_tp2),
+                tp1_partial_exit_pct=args.tp1_partial_exit_pct,
             )
         with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as client:
             return execute_signals(
@@ -275,6 +344,8 @@ def _execute_with_optional_forseti(
                 allow_duplicate=bool(args.allow_duplicate),
                 forseti=client,
                 pending_snapshot_dir=pending_snapshot_dir,
+                split_tp2=bool(args.split_tp2),
+                tp1_partial_exit_pct=args.tp1_partial_exit_pct,
             )
 
     with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as client:
@@ -287,6 +358,8 @@ def _execute_with_optional_forseti(
             allow_duplicate=bool(args.allow_duplicate),
             forseti=client if args.execute else None,
             pending_snapshot_dir=pending_snapshot_dir,
+            split_tp2=bool(args.split_tp2),
+            tp1_partial_exit_pct=args.tp1_partial_exit_pct,
         )
 
 
@@ -310,6 +383,7 @@ def _run_screen_and_analyze(args: argparse.Namespace, *, alpaca_url: str) -> int
         skip_broker_check=bool(args.skip_broker_check),
     )
     time_in_force = TIME_IN_FORCE_LOOKUP[args.time_in_force]
+    trailing_stop_policy = TRAILING_STOP_POLICY_LOOKUP[args.trailing_stop_policy]
     try:
         with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as forseti:
             report = run_screen_and_trade(
@@ -322,6 +396,14 @@ def _run_screen_and_analyze(args: argparse.Namespace, *, alpaca_url: str) -> int
                 require_clean_critic=not bool(args.allow_critic_penalty),
                 trading_days_only=bool(args.trading_days_only),
                 pending_snapshot_dir=pending_snapshot_dir,
+                split_tp2=bool(args.split_tp2),
+                tp1_partial_exit_pct=args.tp1_partial_exit_pct,
+                trailing_stop_policy=trailing_stop_policy,
+                stale_gtc_sessions=int(args.stale_gtc_sessions),
+                max_position_pct=float(args.max_position_pct),
+                risk_percentage=args.risk_percentage,
+                fx_usd_per_eur=args.fx_usd_per_eur,
+                manage_lifecycle=not bool(args.no_manage_lifecycle),
             )
     finally:
         if broker is not None:
@@ -430,24 +512,73 @@ def _emit_output(rendered: str, *, output_path: str | None) -> None:
     print(rendered, end="")
 
 
-def _run_status(*, alpaca_url: str, output_json: bool) -> int:
+def _run_status(args: argparse.Namespace, *, alpaca_url: str) -> int:
     credentials = _load_alpaca_credentials(required=True)
     assert credentials is not None
     with AlpacaPaperClient(credentials, base_url=alpaca_url) as client:
         account = client.get_account()
         positions = client.list_open_positions()
         orders = client.list_open_orders()
+        closed_orders, closed_truncated = _safe_closed_orders(client)
+        fill_activities, fills_truncated = _safe_fill_activities(client)
 
-    if output_json:
-        payload = {
-            "account": account.to_dict(),
-            "positions": [position.to_dict() for position in positions],
-            "open_orders": [order.to_dict() for order in orders],
-        }
-        print(json.dumps(payload, indent=2))
+    snapshots = _optional_status_snapshots(args)
+    trading_date_et = datetime.now(timezone.utc).astimezone(ET_ZONE).date()
+    attribution = build_realized_attribution(
+        closed_orders=closed_orders,
+        fill_activities=fill_activities,
+        open_positions=positions,
+        open_orders=orders,
+        snapshots=snapshots,
+        trading_date_et=trading_date_et,
+        stale_gtc_sessions=int(args.stale_gtc_sessions),
+        history_truncated=closed_truncated or fills_truncated,
+    )
+
+    if args.output_json:
+        payload = sanitize_snapshot_payload(
+            {
+                "account": account.to_dict(),
+                "positions": [position.to_dict() for position in positions],
+                "open_orders": [order.to_dict() for order in orders],
+                "attribution": attribution.to_dict(),
+            }
+        )
+        rendered = json.dumps(payload, indent=2) + "\n"
     else:
-        print(render_account_status(account, positions, orders), end="")
+        rendered = render_account_status(account, positions, orders, attribution=attribution)
+    _emit_output(rendered, output_path=args.output)
     return 0
+
+
+def _safe_closed_orders(client: AlpacaPaperClient) -> tuple[list[PaperOrder], bool]:
+    try:
+        return client.list_closed_orders()
+    except AlpacaApiError as exc:
+        if exc.status_code == 404:
+            return [], False
+        raise
+
+
+def _safe_fill_activities(client: AlpacaPaperClient) -> tuple[list[AccountFillActivity], bool]:
+    try:
+        return client.list_fill_activities()
+    except AlpacaApiError as exc:
+        if exc.status_code == 404:
+            return [], False
+        raise
+
+
+def _optional_status_snapshots(args: argparse.Namespace) -> list[dict[str, Any]]:
+    raw_url = args.forseti_url or os.getenv("FORSETI_API_BASE_URL")
+    if not raw_url or not raw_url.strip():
+        return []
+    _, bearer_token = _forseti_connection(args)
+    try:
+        with ForsetiApiClient(raw_url.strip(), bearer_token=bearer_token) as forseti:
+            return forseti.list_trade_snapshot_items(account_mode="paper", limit=200)
+    except (ForsetiApiError, httpx.HTTPError, ValueError):
+        return []
 
 
 def _expand_tickers(raw_entries: Sequence[str]) -> list[str]:

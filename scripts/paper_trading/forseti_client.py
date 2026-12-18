@@ -1,9 +1,13 @@
 """HTTP client for reading trade recommendations from the Forseti API."""
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import httpx
+
+from scripts.paper_trading.models import MacroSnapshot
 
 DEFAULT_FORSETI_BASE_URL = "http://127.0.0.1:8000"
 DEFAULT_FORSETI_TIMEOUT_SECONDS = 300.0
@@ -57,6 +61,9 @@ class ForsetiApiClient:
         *,
         pipeline: str | None = None,
         include_trace: bool = False,
+        account_size_eur: float | None = None,
+        risk_percentage: float | None = None,
+        max_position_size_eur: float | None = None,
     ) -> dict[str, Any]:
         """Call POST /analyze for a single ticker and return the parsed JSON response."""
         params: dict[str, str] = {}
@@ -64,18 +71,59 @@ class ForsetiApiClient:
             params["include_trace"] = "true"
         if pipeline is not None:
             params["pipeline"] = pipeline
-        payload = self._request_json("POST", "/analyze", json_body={"ticker": ticker}, params=params)
+        json_body: dict[str, Any] = {"ticker": ticker}
+        if account_size_eur is not None:
+            json_body["account_size_eur"] = account_size_eur
+        if risk_percentage is not None:
+            json_body["risk_percentage"] = risk_percentage
+        if max_position_size_eur is not None:
+            json_body["max_position_size_eur"] = max_position_size_eur
+        payload = self._request_json("POST", "/analyze", json_body=json_body, params=params)
         if not isinstance(payload, dict):
             raise ForsetiApiError(f"POST /analyze for {ticker} returned a non-object JSON payload.")
         return payload
 
-    def screen_universe(self, *, verbose: bool = False) -> dict[str, Any]:
+    def screen_universe(
+        self,
+        *,
+        verbose: bool = False,
+        account_size_eur: float | None = None,
+        risk_percentage: float | None = None,
+        max_position_size_eur: float | None = None,
+    ) -> dict[str, Any]:
         """Call GET /screening and return the parsed JSON response."""
-        params = {"verbose": "true"} if verbose else None
-        payload = self._request_json("GET", "/screening", params=params)
+        params: dict[str, str] = {}
+        if verbose:
+            params["verbose"] = "true"
+        if account_size_eur is not None:
+            params["account_size_eur"] = str(account_size_eur)
+        if risk_percentage is not None:
+            params["risk_percentage"] = str(risk_percentage)
+        if max_position_size_eur is not None:
+            params["max_position_size_eur"] = str(max_position_size_eur)
+        payload = self._request_json("GET", "/screening", params=params or None)
         if not isinstance(payload, dict):
             raise ForsetiApiError("GET /screening returned a non-object JSON payload.")
         return payload
+
+    def get_latest_macro(self) -> MacroSnapshot | None:
+        """Call GET /macro/latest and return a MacroSnapshot, or None on 404 / null eur_usd."""
+        try:
+            payload = self._request_json("GET", "/macro/latest")
+        except ForsetiApiError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        if not isinstance(payload, dict):
+            raise ForsetiApiError("GET /macro/latest returned a non-object JSON payload.")
+        eur_usd = _parse_optional_decimal(payload.get("eur_usd"))
+        if eur_usd is None or eur_usd <= 0:
+            return None
+        return MacroSnapshot(
+            obs_date=_parse_optional_date(payload.get("obs_date") or payload.get("date")),
+            vix=_parse_optional_decimal(payload.get("vix")),
+            eur_usd=eur_usd,
+        )
 
     def persist_trade_snapshot(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Call POST /backtests/trade-snapshots to persist a trade-time backtest snapshot."""
@@ -106,6 +154,31 @@ class ForsetiApiClient:
         if not isinstance(response_payload, dict):
             raise ForsetiApiError("GET /backtests/trade-snapshots returned a non-object JSON payload.")
         return response_payload
+
+    def list_trade_snapshot_items(
+        self,
+        *,
+        account_mode: str = "paper",
+        ticker: str | None = None,
+        client_order_id: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Call GET /backtests/trade-snapshots and return snapshot item dicts cleanly."""
+        try:
+            response_payload = self.list_trade_snapshots(
+                ticker=ticker,
+                account_mode=account_mode,
+                client_order_id=client_order_id,
+                limit=limit,
+            )
+        except ForsetiApiError as exc:
+            if exc.status_code == 404:
+                return []
+            raise
+        raw_items = response_payload.get("items")
+        if not isinstance(raw_items, list):
+            return []
+        return [item for item in raw_items if isinstance(item, dict)]
 
     def _request_json(
         self,
@@ -147,3 +220,22 @@ def _extract_error_detail(response: httpx.Response) -> str:
     if isinstance(body, dict) and body.get("detail"):
         return str(body["detail"])
     return response.reason_phrase or "unexpected error"
+
+
+def _parse_optional_decimal(value: Any) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+def _parse_optional_date(value: Any) -> date | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        return None

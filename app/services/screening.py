@@ -5,7 +5,7 @@ import time
 from datetime import date, datetime, timezone
 from typing import Optional
 
-from app.db.repository import list_active_securities
+from app.db.repository import get_latest_eur_usd, list_active_securities
 from app.schemas.analyze import AnalyzeResponse
 from app.schemas.screening import ScreeningItem, ScreeningResponse
 from app.services import analyzer as analyzer_module
@@ -27,6 +27,9 @@ def _to_screening_item(security, response: AnalyzeResponse, verbose: bool = Fals
         take_profit=response.take_profit,
         risk_reward=response.risk_reward,
         position_size_eur=response.position_size_eur,
+        shares=response.shares,
+        position_size_usd=response.position_size_usd,
+        fx_usd_per_eur=response.fx_usd_per_eur,
         confidence=float(response.confidence),
         warnings=list(response.warnings),
         error=None,
@@ -66,17 +69,38 @@ def _sort_items(items: list[ScreeningItem]) -> list[ScreeningItem]:
     return sorted(items, key=_sort_key)
 
 
-def run_screening(engine=None, today: Optional[date] = None, verbose: bool = False) -> ScreeningResponse:
+def run_screening(
+    engine=None,
+    today: Optional[date] = None,
+    verbose: bool = False,
+    *,
+    account_size_eur: Optional[float] = None,
+    risk_percentage: Optional[float] = None,
+    max_position_size_eur: Optional[float] = None,
+) -> ScreeningResponse:
     if today is None:
         today = datetime.now(timezone.utc).date()
 
     started = time.perf_counter()
     securities = list_active_securities(engine=engine)
+    analyze_kwargs: dict[str, float] = {}
+    if account_size_eur is not None:
+        analyze_kwargs["account_size_eur"] = account_size_eur
+    if risk_percentage is not None:
+        analyze_kwargs["risk_percentage"] = risk_percentage
+    if max_position_size_eur is not None:
+        analyze_kwargs["max_position_size_eur"] = max_position_size_eur
+
     items = []
 
     for security in securities:
         try:
-            response = analyzer_module.analyze(security.ticker, engine=engine, today=today)
+            response = analyzer_module.analyze(
+                security.ticker,
+                engine=engine,
+                today=today,
+                **analyze_kwargs,
+            )
             items.append(_to_screening_item(security, response, verbose=verbose))
         except Exception as exc:
             logger.exception("screening_ticker_failed", extra={"ticker": security.ticker})
@@ -88,6 +112,7 @@ def run_screening(engine=None, today: Optional[date] = None, verbose: bool = Fal
     no_trade_count = sum(1 for item in ordered_items if item.status == "ok" and item.decision == "no_trade")
     failed_count = sum(1 for item in ordered_items if item.status == "error")
     analyzed_count = len(ordered_items) - failed_count
+    latest_eur_usd = get_latest_eur_usd(engine=engine, as_of_date=today)
 
     response = ScreeningResponse(
         generated_at=datetime.now(timezone.utc),
@@ -99,6 +124,7 @@ def run_screening(engine=None, today: Optional[date] = None, verbose: bool = Fal
         watchlist_count=watchlist_count,
         no_trade_count=no_trade_count,
         items=ordered_items,
+        fx_usd_per_eur=float(latest_eur_usd) if latest_eur_usd is not None else None,
     )
     response.summary = {
         "total": len(ordered_items),

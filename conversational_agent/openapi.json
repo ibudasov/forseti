@@ -394,6 +394,17 @@
               }
             ]
           },
+          "fx_usd_per_eur": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fx Usd Per Eur"
+          },
           "memo": {
             "anyOf": [
               {
@@ -415,6 +426,17 @@
             ],
             "title": "Position Size Eur"
           },
+          "position_size_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position Size Usd"
+          },
           "reasons": {
             "items": {
               "type": "string"
@@ -432,6 +454,17 @@
               }
             ],
             "title": "Risk Reward"
+          },
+          "shares": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shares"
           },
           "stop_loss": {
             "anyOf": [
@@ -1345,6 +1378,17 @@
             ],
             "title": "Error"
           },
+          "fx_usd_per_eur": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fx Usd Per Eur"
+          },
           "position_size_eur": {
             "anyOf": [
               {
@@ -1355,6 +1399,17 @@
               }
             ],
             "title": "Position Size Eur"
+          },
+          "position_size_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position Size Usd"
           },
           "reasons": {
             "anyOf": [
@@ -1384,6 +1439,17 @@
           "sector_tag": {
             "title": "Sector Tag",
             "type": "string"
+          },
+          "shares": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shares"
           },
           "status": {
             "enum": [
@@ -1471,6 +1537,17 @@
           "failed_count": {
             "title": "Failed Count",
             "type": "integer"
+          },
+          "fx_usd_per_eur": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fx Usd Per Eur"
           },
           "generated_at": {
             "format": "date-time",
@@ -2272,6 +2349,58 @@
               "default": false,
               "title": "Verbose",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "account_size_eur",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Account Size Eur"
+            }
+          },
+          {
+            "in": "query",
+            "name": "risk_percentage",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "maximum": 1,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Percentage"
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_position_size_eur",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Max Position Size Eur"
             }
           }
         ],

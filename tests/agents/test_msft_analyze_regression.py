@@ -277,7 +277,7 @@ def _seed_msft_scenario(db_engine) -> None:
         engine=db_engine,
     )
     with Session(db_engine) as session:
-        session.add(MacroDaily(obs_date=today, vix=Decimal("18.380")))
+        session.add(MacroDaily(obs_date=today, vix=Decimal("18.380"), eur_usd=Decimal("1.10")))
         # Seed filing_business, filing_mda, and company_news while omitting earnings_release and
         # filing_risk so source_types_missing is non-empty even while evidence supports completion.
         session.add_all(

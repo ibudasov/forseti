@@ -28,6 +28,7 @@ from app.schemas.analyze import AnalysisTrace, TraceStep
 from app.schemas.critique import CriticEffect, CriticVersionStamp
 from app.db.repository import (
     count_fundamental_observations,
+    get_latest_eur_usd,
     get_latest_fundamental,
     get_latest_authoritative_observation,
     get_latest_macro_daily,
@@ -814,3 +815,90 @@ def test_upsert_technical_feature_updates_existing(db_engine):
         assert rows[0].rsi_14 == Decimal("55.0000")
         assert rows[0].sma_50 == Decimal("100.0000")
         assert rows[0].volume_trend == Decimal("1.2000")
+
+
+def test_macro_daily_upsert_coalesces_vix_and_eur_usd(db_engine):
+    obs_date_1 = date(2026, 3, 10)
+    upsert_macro_daily_rows([MacroDaily(obs_date=obs_date_1, vix=Decimal("20.500"))], engine=db_engine)
+    upsert_macro_daily_rows([MacroDaily(obs_date=obs_date_1, eur_usd=Decimal("1.102345"))], engine=db_engine)
+    upsert_macro_daily_rows([MacroDaily(obs_date=obs_date_1, vix=Decimal("21.250"))], engine=db_engine)
+
+    obs_date_2 = date(2026, 3, 11)
+    upsert_macro_daily_rows([MacroDaily(obs_date=obs_date_2, eur_usd=Decimal("1.095000"))], engine=db_engine)
+    upsert_macro_daily_rows([MacroDaily(obs_date=obs_date_2, vix=Decimal("18.750"))], engine=db_engine)
+
+    with Session(db_engine) as session:
+        row_1 = session.exec(select(MacroDaily).where(MacroDaily.obs_date == obs_date_1)).one()
+        row_2 = session.exec(select(MacroDaily).where(MacroDaily.obs_date == obs_date_2)).one()
+        assert row_1.vix == Decimal("21.250")
+        assert row_1.eur_usd == Decimal("1.102345")
+        assert row_2.vix == Decimal("18.750")
+        assert row_2.eur_usd == Decimal("1.095000")
+
+
+def test_get_latest_eur_usd_respects_as_of_date_and_nulls(db_engine):
+    assert get_latest_eur_usd(engine=db_engine) is None
+
+    upsert_macro_daily_rows(
+        [MacroDaily(obs_date=date(2026, 3, 1), vix=Decimal("20.000"))],
+        engine=db_engine,
+    )
+    assert get_latest_eur_usd(engine=db_engine) is None
+
+    upsert_macro_daily_rows(
+        [
+            MacroDaily(obs_date=date(2026, 3, 2), eur_usd=Decimal("1.080000")),
+            MacroDaily(obs_date=date(2026, 3, 4), eur_usd=Decimal("1.105000")),
+            MacroDaily(obs_date=date(2026, 3, 5), vix=Decimal("19.000"), eur_usd=None),
+        ],
+        engine=db_engine,
+    )
+
+    assert get_latest_eur_usd(engine=db_engine) == Decimal("1.105000")
+    assert get_latest_eur_usd(engine=db_engine, as_of_date=date(2026, 3, 3)) == Decimal("1.080000")
+    assert get_latest_eur_usd(engine=db_engine, as_of_date=date(2026, 3, 1)) is None
+
+
+def test_get_latest_macro_daily_skips_newer_fx_only_rows(db_engine):
+    upsert_macro_daily_rows(
+        [
+            MacroDaily(obs_date=date(2026, 3, 1), vix=Decimal("18.500")),
+            MacroDaily(obs_date=date(2026, 3, 2), eur_usd=Decimal("1.095000")),
+        ],
+        engine=db_engine,
+    )
+
+    latest = get_latest_macro_daily(engine=db_engine)
+    assert latest is not None
+    assert latest.obs_date == date(2026, 3, 1)
+    assert latest.vix == Decimal("18.500")
+
+
+def test_recommendation_persists_large_position_size_without_overflow(db_engine):
+    security = Security(ticker="BIGPOS", name="Big Position Corp", exchange="NASDAQ", sector_tag="ai")
+    with Session(db_engine) as session:
+        session.add(security)
+        session.commit()
+        session.refresh(security)
+
+    recommendation = Recommendation(
+        security_id=security.id,
+        decision="trade",
+        entry_low=Decimal("100.0000"),
+        entry_high=Decimal("102.0000"),
+        stop_loss=Decimal("95.0000"),
+        take_profit_1=Decimal("115.0000"),
+        risk_reward=Decimal("2.5000"),
+        position_size=Decimal("2500000.0000"),
+        confidence=Decimal("0.800"),
+        reasons=["trend"],
+        warnings=[],
+        full_payload={"decision": "trade"},
+        engine_version="v1.0.0",
+    )
+
+    saved = save_recommendation(recommendation, engine=db_engine)
+    with Session(db_engine) as session:
+        loaded = session.get(Recommendation, saved.id)
+        assert loaded is not None
+        assert loaded.position_size == Decimal("2500000.0000")

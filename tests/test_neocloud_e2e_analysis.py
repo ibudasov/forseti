@@ -91,7 +91,10 @@ def _seed_identical_market_data(
     )
     upsert_fundamental(fundamental, engine=db_engine)
 
-    upsert_macro_daily_rows([MacroDaily(obs_date=as_of, vix=Decimal(vix))], engine=db_engine)
+    upsert_macro_daily_rows(
+        [MacroDaily(obs_date=as_of, vix=Decimal(vix), eur_usd=Decimal("1.10"))],
+        engine=db_engine,
+    )
 
     earnings = EarningsEvent(
         security_id=security_id,

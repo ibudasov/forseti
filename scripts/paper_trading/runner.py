@@ -13,6 +13,7 @@ from typing import Any, Protocol, Sequence, runtime_checkable
 import httpx
 
 from scripts.paper_trading.alpaca_client import AlpacaApiError
+from scripts.paper_trading.attribution import AttributionSummary
 from scripts.paper_trading.forseti_client import ForsetiApiError
 from scripts.paper_trading.models import (
     AccountMode,
@@ -29,10 +30,11 @@ from scripts.paper_trading.models import (
     TradeBacktestSnapshotSummary,
     TradeSignal,
     format_backtest_metrics_brief,
+    format_decimal,
     redact_public_text,
     sanitize_snapshot_payload,
 )
-from scripts.paper_trading.planner import build_order_plan
+from scripts.paper_trading.planner import build_order_plans
 
 DEFAULT_PENDING_SNAPSHOT_DIR = "/tmp/forseti-pending-snapshots"
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -93,6 +95,8 @@ def execute_signals(
     account_mode: AccountMode = "paper",
     as_of_date: date | None = None,
     pending_snapshot_dir: Path | None = None,
+    split_tp2: bool = False,
+    tp1_partial_exit_pct: Decimal = Decimal("0.5"),
 ) -> ExecutionReport:
     """Plan and optionally submit Alpaca Paper bracket orders for parsed Forseti signals."""
     if account_mode not in ("paper", "live"):
@@ -118,7 +122,7 @@ def execute_signals(
 
     for index, signal in enumerate(signals, start=1):
         item_suffix = f"{suffix}-{index}" if suffix is not None else None
-        item_result = _process_signal(
+        item_results = _process_signal(
             signal,
             broker=broker,
             broker_context=broker_context,
@@ -129,8 +133,10 @@ def execute_signals(
             id_suffix=item_suffix,
             require_clean_critic=require_clean_critic,
             snapshot_context=snapshot_context,
+            split_tp2=split_tp2,
+            tp1_partial_exit_pct=tp1_partial_exit_pct,
         )
-        results.append(item_result)
+        results.extend(item_results)
 
     return ExecutionReport(
         mode="execute" if execute else "dry_run",
@@ -168,10 +174,12 @@ def render_account_status(
     account: PaperAccount,
     positions: Sequence[PaperPosition],
     orders: Sequence[PaperOrder],
+    *,
+    attribution: AttributionSummary | None = None,
 ) -> str:
-    """Render a human-readable snapshot of Alpaca Paper account balances, positions, and open orders."""
+    """Render a redacted snapshot of Alpaca Paper balances, positions, orders, and attribution."""
     lines = [
-        f"Alpaca Paper Account {account.account_number} ({account.status})",
+        f"Alpaca Paper Account ({account.status})",
         (
             f"  Equity: {account.currency} {account.equity:.2f} | "
             f"Cash: {account.currency} {account.cash:.2f} | "
@@ -197,7 +205,70 @@ def render_account_status(
             f"  {order.symbol}: {order.side.upper()} {order.qty} {order.order_type} "
             f"{price_note}tif={order.time_in_force} status={order.status} id={order.order_id}"
         )
-    return "\n".join(lines) + "\n"
+
+    if attribution is not None:
+        lines.extend(_render_attribution_status_lines(attribution))
+
+    return redact_public_text("\n".join(lines) + "\n")
+
+
+def _render_attribution_status_lines(attribution: AttributionSummary) -> list[str]:
+    win_rate_text = (
+        f"{(attribution.win_rate * Decimal('100')):.1f}%"
+        if attribution.win_rate is not None
+        else "n/a"
+    )
+    avg_r_text = (
+        f"{format_decimal(attribution.avg_realized_r_multiple, max_decimals=2)}R"
+        if attribution.avg_realized_r_multiple is not None
+        else "n/a"
+    )
+    avg_slip_text = (
+        f"{format_decimal(attribution.avg_entry_slippage_bps, max_decimals=2)} bps"
+        if attribution.avg_entry_slippage_bps is not None
+        else "n/a"
+    )
+    lines = [
+        (
+            f"Realized P&L Attribution ({attribution.total_closed_trades} closed, "
+            f"wins={attribution.win_count}, losses={attribution.loss_count}, win_rate={win_rate_text}):"
+        ),
+        (
+            f"  Total Realized P/L: USD {attribution.total_realized_pnl_usd:.2f} | "
+            f"Avg R: {avg_r_text} | Avg Entry Slippage: {avg_slip_text} | "
+            f"Unmatched Closed Orders: {attribution.unmatched_closed_orders_count}"
+        ),
+    ]
+    if attribution.history_truncated:
+        lines.append("  Warning: Closed order/fill history was truncated at pagination limit.")
+    for trade in attribution.trades:
+        r_str = (
+            f"{format_decimal(trade.realized_r_multiple, max_decimals=2)}R"
+            if trade.realized_r_multiple is not None
+            else "n/a"
+        )
+        sess_str = str(trade.holding_sessions) if trade.holding_sessions is not None else "n/a"
+        lines.append(
+            f"  {trade.ticker} [{trade.critic_cohort}]: qty={format_decimal(trade.qty_filled)} "
+            f"entry=${trade.entry_fill_price:.2f} exit=${trade.exit_fill_price:.2f} "
+            f"pnl=${trade.realized_pnl_usd:.2f} R={r_str} reason={trade.exit_reason} "
+            f"sessions={sess_str} cid={trade.client_order_id}"
+        )
+    if attribution.overdue_open_positions:
+        lines.append(f"Overdue Open Positions ({len(attribution.overdue_open_positions)}):")
+        for pos in attribution.overdue_open_positions:
+            lines.append(
+                f"  {pos.symbol}: holding_sessions={pos.holding_sessions} "
+                f"time_stop_at={pos.time_stop_at.isoformat()} cid={pos.client_order_id or 'n/a'}"
+            )
+    if attribution.stale_open_orders:
+        lines.append(f"Stale Open GTC Orders ({len(attribution.stale_open_orders)}):")
+        for stale in attribution.stale_open_orders:
+            lines.append(
+                f"  {stale.symbol}: age_sessions={stale.age_sessions} "
+                f"order_id={stale.order_id} cid={stale.client_order_id or 'n/a'}"
+            )
+    return lines
 
 
 def _load_broker_context(
@@ -254,64 +325,84 @@ def _process_signal(
     id_suffix: str | None,
     require_clean_critic: bool = False,
     snapshot_context: _BacktestSnapshotContext | None = None,
-) -> ExecutionItemResult:
-    planned = build_order_plan(signal, time_in_force=time_in_force, id_suffix=id_suffix)
+    split_tp2: bool = False,
+    tp1_partial_exit_pct: Decimal = Decimal("0.5"),
+) -> list[ExecutionItemResult]:
+    planned = build_order_plans(
+        signal,
+        time_in_force=time_in_force,
+        id_suffix=id_suffix,
+        split_tp2=split_tp2,
+        tp1_partial_exit_pct=tp1_partial_exit_pct,
+    )
     if isinstance(planned, SkippedSignal):
         outcome: ExecutionOutcome = "rejected" if planned.is_error else "skipped"
-        return ExecutionItemResult(
-            ticker=planned.ticker,
-            outcome=outcome,
-            reason=planned.reason,
-            detail=planned.detail,
-        )
+        return [
+            ExecutionItemResult(
+                ticker=planned.ticker,
+                outcome=outcome,
+                reason=planned.reason,
+                detail=planned.detail,
+            )
+        ]
 
-    critic_skip = _check_critic_gate(signal, planned, require_clean_critic=require_clean_critic)
+    primary_plan = planned[0]
+    critic_skip = _check_critic_gate(signal, primary_plan, require_clean_critic=require_clean_critic)
     if critic_skip is not None:
-        return critic_skip
+        return [critic_skip]
 
     duplicate_skip = _check_duplicate_symbol(
-        planned.symbol,
+        primary_plan.symbol,
         broker_context=broker_context,
         seen_trade_symbols=seen_trade_symbols,
         allow_duplicate=allow_duplicate,
     )
     if duplicate_skip is not None:
-        return duplicate_skip
+        return [duplicate_skip]
 
-    if _exceeds_buying_power(planned, broker_context.remaining_buying_power):
-        return ExecutionItemResult(
-            ticker=planned.symbol,
-            outcome="rejected",
-            reason="insufficient_buying_power",
-            detail=(
-                f"Estimated order notional ${planned.estimated_notional_usd:.2f} exceeds remaining "
-                f"paper buying power ${broker_context.remaining_buying_power:.2f}."
-            ),
-            plan=planned,
-        )
+    combined_notional = sum((plan.estimated_notional_usd for plan in planned), Decimal("0"))
+    if _exceeds_notional_buying_power(combined_notional, broker_context.remaining_buying_power):
+        return [
+            ExecutionItemResult(
+                ticker=primary_plan.symbol,
+                outcome="rejected",
+                reason="insufficient_buying_power",
+                detail=(
+                    f"Estimated order notional ${combined_notional:.2f} exceeds remaining "
+                    f"paper buying power ${broker_context.remaining_buying_power:.2f}."
+                ),
+                plan=primary_plan,
+            )
+        ]
 
     if not execute:
-        seen_trade_symbols.add(planned.symbol)
-        return ExecutionItemResult(
-            ticker=planned.symbol,
-            outcome="dry_run",
-            reason="ready_to_submit",
-            detail=(
-                f"BUY {planned.qty} {planned.symbol} LIMIT @ ${planned.limit_price:.2f} "
-                f"(SL=${planned.stop_loss_price:.2f}, TP1=${planned.take_profit_price:.2f}, "
-                f"tif={planned.time_in_force})."
-            ),
-            plan=planned,
-        )
+        seen_trade_symbols.add(primary_plan.symbol)
+        return [
+            ExecutionItemResult(
+                ticker=plan.symbol,
+                outcome="dry_run",
+                reason="ready_to_submit",
+                detail=(
+                    f"BUY {plan.qty} {plan.symbol} LIMIT @ ${plan.limit_price:.2f} "
+                    f"(SL=${plan.stop_loss_price:.2f}, TP=${plan.take_profit_price:.2f}, "
+                    f"tif={plan.time_in_force})."
+                ),
+                plan=plan,
+            )
+            for plan in planned
+        ]
 
     assert broker is not None
-    return _submit_plan(
-        planned,
-        broker=broker,
-        broker_context=broker_context,
-        seen_trade_symbols=seen_trade_symbols,
-        snapshot_context=snapshot_context,
-    )
+    return [
+        _submit_plan(
+            plan,
+            broker=broker,
+            broker_context=broker_context,
+            seen_trade_symbols=seen_trade_symbols,
+            snapshot_context=snapshot_context,
+        )
+        for plan in planned
+    ]
 
 
 def _check_critic_gate(
@@ -369,10 +460,10 @@ def _check_duplicate_symbol(
     return None
 
 
-def _exceeds_buying_power(plan: BracketOrderPlan, remaining_buying_power: Decimal | None) -> bool:
+def _exceeds_notional_buying_power(notional_usd: Decimal, remaining_buying_power: Decimal | None) -> bool:
     if remaining_buying_power is None:
         return False
-    return plan.estimated_notional_usd > remaining_buying_power
+    return notional_usd > remaining_buying_power
 
 
 def _submit_plan(
@@ -532,7 +623,7 @@ def _render_item_lines(item: ExecutionItemResult) -> list[str]:
         f"  Bracket: entry_range=[${plan.entry_range[0]:.2f}, ${plan.entry_range[1]:.2f}] "
         f"| notional=${plan.estimated_notional_usd:.2f} | client_order_id={plan.client_order_id}"
     )
-    if plan.take_profit_2 is not None:
+    if plan.take_profit_2 is not None and plan.take_profit_price != plan.take_profit_2:
         lines.append(f"  Reference TP2 (not submitted): ${plan.take_profit_2:.2f}")
     if plan.time_stop_at is not None:
         lines.append(

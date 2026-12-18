@@ -27,6 +27,12 @@ RISK_FIELDS = (
     "position_size_eur",
     "risk_reward",
 )
+RISK_EQUALITY_FIELDS = (
+    *RISK_FIELDS,
+    "shares",
+    "position_size_usd",
+    "fx_usd_per_eur",
+)
 DATA_GATE_WARNINGS = {"security_inactive", *MISSING_DATA_WARNINGS}
 DECISION_RANK = {"no_trade": 0, "watchlist": 1, "trade": 2}
 
@@ -114,7 +120,7 @@ def check_risk_field_equality(
     agentic_response: AnalyzeResponse,
 ) -> list[InvariantViolation]:
     violations: list[InvariantViolation] = []
-    for field_name in RISK_FIELDS:
+    for field_name in RISK_EQUALITY_FIELDS:
         deterministic_value = getattr(deterministic_response, field_name)
         agentic_value = getattr(agentic_response, field_name)
         if agentic_value != deterministic_value:

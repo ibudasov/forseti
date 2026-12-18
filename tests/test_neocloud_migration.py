@@ -39,12 +39,20 @@ def test_alembic_single_head_and_neocloud_revision_chain() -> None:
     config = housekeeping._alembic_config("postgresql://unused/db")
     script = ScriptDirectory.from_config(config)
 
-    assert script.get_heads() == [REV_0018]
-    assert script.get_current_head() == REV_0018
+    heads = script.get_heads()
+    assert len(heads) == 1
+    assert script.get_current_head() == heads[0]
 
     revision = script.get_revision(REV_0018)
     assert revision is not None
     assert revision.down_revision == REV_0017
+
+    chain = [rev.revision for rev in script.walk_revisions(base="base", head=heads[0])]
+    assert REV_0018 in chain
+
+    sizing_revision = script.get_revision("0019_sizing_fx_and_precision")
+    assert sizing_revision is not None
+    assert sizing_revision.down_revision == REV_0018
 
 
 def test_neocloud_migration_upgrade_downgrade_and_constraint_enforcement() -> None:
@@ -57,7 +65,7 @@ def test_neocloud_migration_upgrade_downgrade_and_constraint_enforcement() -> No
             _assert_sector_rejected(engine, "CRWV", "neocloud")
             _insert_security(engine, "NVDA", "NVIDIA Corporation", "NASDAQ", "ai")
 
-            command.upgrade(config, "head")
+            command.upgrade(config, REV_0018)
             assert housekeeping._current_revision(database_url) == REV_0018
             _insert_security(engine, "CRWV", "CoreWeave, Inc.", "NASDAQ", "neocloud")
             _assert_sector_rejected(engine, "BAD1", "invalid_sector")
@@ -77,7 +85,7 @@ def test_neocloud_migration_upgrade_downgrade_and_constraint_enforcement() -> No
             assert housekeeping._current_revision(database_url) == REV_0017
             _assert_sector_rejected(engine, "CRWV", "neocloud")
 
-            command.upgrade(config, "head")
+            command.upgrade(config, REV_0018)
             assert housekeeping._current_revision(database_url) == REV_0018
             _insert_security(engine, "CRWV", "CoreWeave, Inc.", "NASDAQ", "neocloud")
         finally:

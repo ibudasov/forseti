@@ -17,6 +17,9 @@ class ScreeningItem(BaseModel):
     take_profit: Optional[Tuple[float, float]] = None
     risk_reward: Optional[float] = None
     position_size_eur: Optional[float] = None
+    shares: Optional[int] = None
+    position_size_usd: Optional[float] = None
+    fx_usd_per_eur: Optional[float] = None
     confidence: Optional[float] = Field(default=None, ge=0, le=1)
     warnings: list[str] = Field(default_factory=list)
     error: Optional[str] = None
@@ -38,5 +41,6 @@ class ScreeningResponse(BaseModel):
     no_trade_count: int
     items: list[ScreeningItem]
     summary: Optional[dict[str, int]] = None
+    fx_usd_per_eur: Optional[float] = None
 
     model_config = ConfigDict(extra="allow")

@@ -316,6 +316,10 @@ class TestChecklist:
             lambda engine=None, as_of_date=None: SimpleNamespace(vix=Decimal("20")),
         )
         monkeypatch.setattr(
+            "app.services.analyzer.get_latest_eur_usd",
+            lambda engine=None, as_of_date=None: Decimal("1.10"),
+        )
+        monkeypatch.setattr(
             "app.services.analyzer.get_next_earnings_event",
             lambda symbol, on_or_after, engine=None: None,
         )
@@ -493,7 +497,7 @@ class TestRiskMath:
             security_id=1,
             bar_date=date(2026, 2, 28),
             open=Decimal("122.00"),
-            high=Decimal("134.00"),  # swing high
+            high=Decimal("141.00"),  # swing high >= 1.5x risk above entry_high
             low=Decimal("115.00"),  # swing low 20
             close=Decimal("122.00"),
             volume=1000,
@@ -509,6 +513,8 @@ class TestRiskMath:
         assert float(result.entry_low) == pytest.approx(119.56, abs=0.01)
         assert float(result.entry_high) == pytest.approx(124.44, abs=0.01)
         assert float(result.position_size_eur) == pytest.approx(1119.96, abs=0.01)
+        assert result.shares == 9
+        assert float(result.risk_reward) == pytest.approx(1.59, abs=0.01)
 
     def test_invalid_risk_geometry_downgrade(self):
         """Risk per share <= 0 should downgrade."""
@@ -563,3 +569,179 @@ class TestRiskMath:
         result = calculate_risk_levels(bars, risk_config)
         if hasattr(result, "reason"):
             assert result.reason == "risk_reward_below_min"
+
+    @staticmethod
+    def _sample_uptrend_bars(*, high_spike: Decimal = Decimal("141.00")) -> list[PriceBar]:
+        bars = []
+        for i in range(60):
+            close_val = Decimal("115.00") + (Decimal(i) * Decimal("0.1")) if i < 20 else Decimal("120.00")
+            bars.append(
+                PriceBar(
+                    security_id=1,
+                    bar_date=date(2026, 1, 1) + timedelta(days=i),
+                    open=close_val,
+                    high=close_val + Decimal("2"),
+                    low=close_val - Decimal("2"),
+                    close=close_val,
+                    volume=1000,
+                )
+            )
+        bars[-1] = PriceBar(
+            security_id=1,
+            bar_date=date(2026, 3, 1),
+            open=Decimal("122.00"),
+            high=high_spike,
+            low=Decimal("115.00"),
+            close=Decimal("122.00"),
+            volume=1000,
+        )
+        return bars
+
+    def test_max_position_size_and_phase1_risk_cap_and_zero_shares(self):
+        bars = self._sample_uptrend_bars()
+        # Tight-stop concentration clamped by max_position_size_eur
+        clamped = calculate_risk_levels(
+            bars,
+            RiskConfig(
+                capital_eur=Decimal("50000"),
+                risk_per_trade_pct=Decimal("0.02"),
+                max_position_size_eur=Decimal("500"),
+                max_risk_per_trade_eur=Decimal("1000"),
+                eur_usd=Decimal("1.10"),
+            ),
+        )
+        assert clamped is not None and not hasattr(clamped, "reason")
+        assert clamped.shares == 4
+        assert float(clamped.position_size_eur) <= 500.0
+
+        # PHASE1_MAX_RISK_EUR caps risk budget at 1000 EUR even on large account
+        capped_risk = calculate_risk_levels(
+            bars,
+            RiskConfig(
+                capital_eur=Decimal("200000"),
+                risk_per_trade_pct=Decimal("0.01"),
+                max_risk_per_trade_eur=Decimal("1000"),
+                eur_usd=Decimal("1.10"),
+            ),
+        )
+        assert capped_risk is not None and not hasattr(capped_risk, "reason")
+        # 1000 EUR * 1.10 = 1100 USD; entry_high=124.44, stop=114.00 => risk=10.44 => floor(1100/10.44)=105
+        assert capped_risk.shares == 105
+
+        # shares < 1 downgrades with position_size_zero
+        zero_shares = calculate_risk_levels(
+            bars,
+            RiskConfig(
+                capital_eur=Decimal("100"),
+                risk_per_trade_pct=Decimal("0.01"),
+                eur_usd=Decimal("1.10"),
+            ),
+        )
+        assert hasattr(zero_shares, "reason")
+        assert zero_shares.reason == "position_size_zero"
+
+    def test_fx_conversion_eur_bypass_and_fail_closed_precedence(self):
+        bars = self._sample_uptrend_bars()
+        usd_res = calculate_risk_levels(
+            bars,
+            RiskConfig(
+                capital_eur=Decimal("10000"),
+                risk_per_trade_pct=Decimal("0.01"),
+                currency="USD",
+                eur_usd=Decimal("1.10"),
+            ),
+        )
+        assert usd_res is not None and not hasattr(usd_res, "reason")
+        assert usd_res.shares == 10  # floor(110 / 10.44)
+        assert usd_res.position_size_usd == Decimal("1244.40")
+        assert usd_res.position_size_eur == Decimal("1131.27")
+        assert usd_res.fx_usd_per_eur == Decimal("1.10")
+
+        # EUR security bypasses FX at 1.0 even if eur_usd is None
+        eur_res = calculate_risk_levels(
+            bars,
+            RiskConfig(
+                capital_eur=Decimal("10000"),
+                risk_per_trade_pct=Decimal("0.01"),
+                currency="EUR",
+                eur_usd=None,
+            ),
+        )
+        assert eur_res is not None and not hasattr(eur_res, "reason")
+        assert eur_res.shares == 9
+        assert eur_res.position_size_usd is None
+        assert eur_res.fx_usd_per_eur == Decimal("1.0")
+
+        # Missing FX fails closed on USD security after geometry/R:R pass
+        missing_fx = calculate_risk_levels(
+            bars,
+            RiskConfig(
+                capital_eur=Decimal("10000"),
+                risk_per_trade_pct=Decimal("0.01"),
+                currency="USD",
+                eur_usd=None,
+            ),
+        )
+        assert hasattr(missing_fx, "reason")
+        assert missing_fx.reason == "missing_fx_rate"
+
+        # R:R check precedes missing_fx_rate
+        low_rr_bars = self._sample_uptrend_bars(high_spike=Decimal("134.00"))
+        low_rr = calculate_risk_levels(
+            low_rr_bars,
+            RiskConfig(
+                capital_eur=Decimal("10000"),
+                risk_per_trade_pct=Decimal("0.01"),
+                currency="USD",
+                eur_usd=None,
+            ),
+        )
+        assert hasattr(low_rr, "reason")
+        assert low_rr.reason == "risk_reward_below_min"
+
+    def test_entry_high_rr_and_r_multiple_tp1_policy(self):
+        # high=134.00 passes old close-based R:R but fails entry_high-anchored R:R
+        breakout_bars = self._sample_uptrend_bars(high_spike=Decimal("125.00"))
+        swing_res = calculate_risk_levels(
+            breakout_bars,
+            RiskConfig(
+                capital_eur=Decimal("10000"),
+                risk_per_trade_pct=Decimal("0.01"),
+                tp1_policy="swing_high_60",
+            ),
+        )
+        assert hasattr(swing_res, "reason")
+        assert swing_res.reason == "risk_reward_below_min"
+
+        # r_multiple unblocks uptrending breakouts near 60-day highs
+        r_mult_res = calculate_risk_levels(
+            breakout_bars,
+            RiskConfig(
+                capital_eur=Decimal("10000"),
+                risk_per_trade_pct=Decimal("0.01"),
+                tp1_policy="r_multiple",
+                tp1_r_multiple=Decimal("1.5"),
+                tp2_r_multiple=Decimal("2.0"),
+            ),
+        )
+        assert r_mult_res is not None and not hasattr(r_mult_res, "reason")
+        assert r_mult_res.risk_reward == Decimal("1.50")
+        assert r_mult_res.take_profit_1 > r_mult_res.entry_high
+        assert r_mult_res.stop_loss < r_mult_res.entry_high
+        planned_rr = (r_mult_res.take_profit_1 - r_mult_res.entry_high) / (
+            r_mult_res.entry_high - r_mult_res.stop_loss
+        )
+        assert planned_rr >= Decimal("1.5")
+
+        # Defense in depth: tp1_r_multiple < risk_reward_min downgrades cleanly
+        bad_r_mult = calculate_risk_levels(
+            breakout_bars,
+            RiskConfig(
+                capital_eur=Decimal("10000"),
+                risk_per_trade_pct=Decimal("0.01"),
+                tp1_policy="r_multiple",
+                tp1_r_multiple=Decimal("1.1"),
+            ),
+        )
+        assert hasattr(bad_r_mult, "reason")
+        assert bad_r_mult.reason == "risk_reward_below_min"
