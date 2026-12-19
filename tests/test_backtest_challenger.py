@@ -60,6 +60,7 @@ from scripts.paper_trading import __main__ as cli_main
 from scripts.paper_trading.automation import render_auto_markdown, run_screen_and_trade
 from scripts.paper_trading.forseti_client import ForsetiApiClient
 from scripts.paper_trading.models import redact_public_text, sanitize_snapshot_payload
+from scripts.paper_trading.models import PortfolioRiskConfig
 from scripts.paper_trading.planner import parse_forseti_payload
 from scripts.paper_trading.runner import execute_signals, render_execution_report
 
@@ -1075,3 +1076,376 @@ def test_render_reports_and_auto_markdown_scrub_nested_secrets(tmp_path: Path) -
         assert "PK1234567890ABCDEF" not in text_out
         assert "PA3999111222" not in text_out
         assert "123456789012" not in text_out
+
+
+def test_challenger_310_trade_snapshot_endpoint_and_paper_trading_parity(db_engine: Any) -> None:
+    dates = _xnys_sessions(date(2025, 1, 2), 215)
+    sig_idx = 205
+    sec = _seed_security(db_engine, "NVDA", SectorTag.ai)
+    assert sec.id is not None
+    bars = _make_signal_bars(dates, signal_idx=sig_idx, security_id=sec.id, spike_high=Decimal("140.00"))
+    bars[sig_idx + 1] = PriceBar(
+        security_id=sec.id,
+        bar_date=dates[sig_idx + 1],
+        open=Decimal("122.00"),
+        high=Decimal("125.00"),
+        low=Decimal("120.00"),
+        close=Decimal("123.00"),
+        volume=1_500_000,
+    )
+    upsert_price_bars(bars, engine=db_engine)
+    upsert_fundamental(_healthy_fundamental(sec.id, dates[0]), engine=db_engine)
+    upsert_macro_daily_rows([MacroDaily(obs_date=dates[0], vix=Decimal("16.50"))], engine=db_engine)
+    upsert_earnings_events(
+        [EarningsEvent(security_id=sec.id, report_date=dates[sig_idx] + timedelta(days=45), confirmed=True)],
+        engine=db_engine,
+    )
+    upsert_technical_features([_feature(sec.id, dates[sig_idx])], engine=db_engine)
+
+    local_settings = Settings(_env_file=None, APP_ENV="local", BACKTEST_REQUIRE_AUTH=False)
+    app.dependency_overrides[get_backtest_engine] = lambda: db_engine
+    app.dependency_overrides[get_analysis_engine] = lambda: db_engine
+    app.dependency_overrides[get_backtest_settings] = lambda: local_settings
+
+    try:
+        api_client = TestClient(app)
+
+        def forseti_transport_handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST" and request.url.path == "/backtests/trade-snapshots":
+                body = json.loads(request.content.decode("utf-8"))
+                resp = api_client.post("/backtests/trade-snapshots", json=body)
+                return httpx.Response(resp.status_code, json=resp.json())
+            if request.method == "GET" and request.url.path == "/universe":
+                resp = api_client.get("/universe")
+                return httpx.Response(resp.status_code, json=resp.json())
+            return httpx.Response(404)
+
+        class _ParityBroker:
+            def get_account(self) -> Any:
+                from scripts.paper_trading.models import PaperAccount
+
+                return PaperAccount(
+                    account_number="PA3PARITY",
+                    status="ACTIVE",
+                    currency="USD",
+                    buying_power=Decimal("50000"),
+                    cash=Decimal("50000"),
+                    equity=Decimal("50000"),
+                    portfolio_value=Decimal("50000"),
+                    last_equity=Decimal("50000"),
+                    trading_blocked=False,
+                    account_blocked=False,
+                )
+
+            def list_open_positions(self) -> list[Any]:
+                return []
+
+            def list_open_orders(self) -> list[Any]:
+                return []
+
+            def submit_bracket_order(self, plan: Any) -> Any:
+                from scripts.paper_trading.models import SubmittedOrder
+
+                return SubmittedOrder(
+                    order_id="ord-parity-1",
+                    client_order_id=plan.client_order_id,
+                    symbol=plan.symbol,
+                    status="accepted",
+                    qty=str(plan.qty),
+                )
+
+        signals = parse_forseti_payload(
+            {
+                "ticker": "NVDA",
+                "decision": "trade",
+                "entry_range": [120.0, 123.42],
+                "stop_loss": 117.70,
+                "take_profit": [140.0, 132.42],
+                "risk_reward": 3.0,
+                "position_size_eur": 617.10,
+                "confidence": 0.90,
+                "trace_id": "trace-310-parity-1",
+            }
+        )
+        risk_cfg = PortfolioRiskConfig(
+            max_portfolio_heat_pct=Decimal("0.06"),
+            max_positions_per_sector=2,
+            max_sector_heat_pct=Decimal("0.04"),
+            max_open_positions=6,
+            slot_ranking="risk_reward_x_confidence",
+            drawdown_throttle_pct=Decimal("0.05"),
+            drawdown_throttle_mode="scale_risk",
+            drawdown_risk_multiplier=Decimal("0.5"),
+        )
+        with ForsetiApiClient("https://forseti.local", transport=httpx.MockTransport(forseti_transport_handler)) as forseti:
+            exec_report = execute_signals(
+                signals,
+                broker=_ParityBroker(),
+                execute=True,
+                forseti=forseti,
+                as_of_date=dates[sig_idx + 1],
+                risk_config=risk_cfg,
+            )
+
+        assert exec_report.has_failures is False
+        item = exec_report.results[0]
+        assert item.outcome == "submitted"
+        assert item.backtest_warning is None
+        assert item.backtest_snapshot is not None
+        assert item.backtest_snapshot.portfolio_summary["total_trades"] >= 0
+
+        capped_run = api_client.post(
+            "/backtests/run",
+            json={
+                "mode": "portfolio",
+                "start_date": dates[sig_idx].isoformat(),
+                "as_of_date": dates[sig_idx + 1].isoformat(),
+                "strategy_config": {
+                    "max_portfolio_heat_pct": "0.06",
+                    "max_positions_per_sector": 2,
+                    "max_sector_heat_pct": "0.04",
+                    "max_open_positions": 6,
+                    "slot_ranking": "risk_reward_x_confidence",
+                    "drawdown_throttle_pct": "0.05",
+                    "drawdown_throttle_mode": "scale_risk",
+                    "drawdown_risk_multiplier": "0.5",
+                },
+            },
+        )
+        uncapped_run = api_client.post(
+            "/backtests/run",
+            json={
+                "mode": "portfolio",
+                "start_date": dates[sig_idx].isoformat(),
+                "as_of_date": dates[sig_idx + 1].isoformat(),
+                "strategy_config": {},
+            },
+        )
+        assert capped_run.status_code == 200
+        assert uncapped_run.status_code == 200
+        assert capped_run.json()["strategy_config_hash"] != uncapped_run.json()["strategy_config_hash"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_challenger_310_scale_risk_unfilled_preserves_pending_shares_and_ablation_costs() -> None:
+    dates = _xnys_sessions(date(2025, 1, 2), 215)
+    sig_idx = 205
+    sig_close = Decimal("121.00")
+    lim = (sig_close * Decimal("1.02")).quantize(Decimal("0.01"))
+
+    # 1. Verify scale_risk floor(1 * 0.5) == 0 leaves pending order unmutated until drawdown recovers
+    aaa_bars = _make_signal_bars(dates, signal_idx=sig_idx, security_id=1, spike_high=Decimal("145.00"))
+    aaa_bars[sig_idx - 5] = PriceBar(
+        security_id=1,
+        bar_date=dates[sig_idx - 5],
+        open=Decimal("110.00"),
+        high=Decimal("111.00"),
+        low=Decimal("108.00"),
+        close=Decimal("110.00"),
+        volume=1_500_000,
+    )
+    aaa_bars[sig_idx + 1] = PriceBar(
+        security_id=1,
+        bar_date=dates[sig_idx + 1],
+        open=lim,
+        high=lim + Decimal("0.20"),
+        low=lim - Decimal("12.50"),
+        close=lim - Decimal("12.00"),
+        volume=1_500_000,
+    )
+    aaa_bars[sig_idx + 2] = PriceBar(
+        security_id=1,
+        bar_date=dates[sig_idx + 2],
+        open=lim - Decimal("12.00"),
+        high=lim + Decimal("2.50"),
+        low=lim - Decimal("12.50"),
+        close=lim + Decimal("2.00"),
+        volume=1_500_000,
+    )
+    aaa_bars[sig_idx + 3] = PriceBar(
+        security_id=1,
+        bar_date=dates[sig_idx + 3],
+        open=lim + Decimal("2.00"),
+        high=lim + Decimal("2.50"),
+        low=lim,
+        close=lim + Decimal("2.20"),
+        volume=1_500_000,
+    )
+    aaa_tmd = _ticker_data(
+        ticker="AAA",
+        sector_tag="ai",
+        bars=aaa_bars,
+        features={dates[sig_idx]: _feature(1, dates[sig_idx])},
+        earnings=[EarningsEvent(security_id=1, report_date=dates[sig_idx] + timedelta(days=90), confirmed=True)],
+        fundamentals=[_healthy_fundamental(1, dates[0])],
+    )
+
+    one_bars = _make_signal_bars(dates, signal_idx=sig_idx, security_id=2, spike_high=Decimal("175.00"))
+    one_bars[sig_idx - 5] = PriceBar(
+        security_id=2,
+        bar_date=dates[sig_idx - 5],
+        open=Decimal("92.00"),
+        high=Decimal("93.00"),
+        low=Decimal("90.00"),
+        close=Decimal("92.00"),
+        volume=1_500_000,
+    )
+    one_bars[sig_idx + 1] = PriceBar(
+        security_id=2,
+        bar_date=dates[sig_idx + 1],
+        open=lim + Decimal("2.00"),
+        high=lim + Decimal("2.50"),
+        low=lim + Decimal("1.00"),
+        close=sig_close,
+        volume=1_500_000,
+    )
+    one_bars[sig_idx + 2] = PriceBar(
+        security_id=2,
+        bar_date=dates[sig_idx + 2],
+        open=lim,
+        high=lim + Decimal("0.50"),
+        low=lim - Decimal("0.50"),
+        close=sig_close,
+        volume=1_500_000,
+    )
+    one_bars[sig_idx + 3] = PriceBar(
+        security_id=2,
+        bar_date=dates[sig_idx + 3],
+        open=lim,
+        high=lim + Decimal("0.50"),
+        low=lim - Decimal("0.50"),
+        close=lim + Decimal("0.20"),
+        volume=1_500_000,
+    )
+    one_tmd = _ticker_data(
+        ticker="ONE",
+        sector_tag="defence",
+        bars=one_bars,
+        features={
+            dates[sig_idx]: _feature(2, dates[sig_idx]),
+            dates[sig_idx + 1]: _feature(2, dates[sig_idx + 1], rsi=Decimal("78.0")),
+            dates[sig_idx + 2]: _feature(2, dates[sig_idx + 2], rsi=Decimal("78.0")),
+        },
+        earnings=[EarningsEvent(security_id=2, report_date=dates[sig_idx] + timedelta(days=90), confirmed=True)],
+        fundamentals=[_healthy_fundamental(2, dates[0])],
+    )
+
+    ds = _dataset(
+        start_date=dates[sig_idx],
+        as_of_date=dates[sig_idx + 3],
+        tickers_data=[aaa_tmd, one_tmd],
+        macro_date=dates[0],
+    )
+    res = run_walk_forward_simulation(
+        ds,
+        BacktestStrategyConfig(
+            account_size_eur=Decimal("5000.00"),
+            risk_percentage=Decimal("0.01"),
+            drawdown_throttle_pct=Decimal("0.005"),
+            drawdown_throttle_mode="scale_risk",
+            drawdown_risk_multiplier=Decimal("0.5"),
+        ),
+    )
+    by_ticker = {t.ticker: t for t in res.trades}
+    assert by_ticker["ONE"].fill_date == dates[sig_idx + 3]
+    assert by_ticker["ONE"].shares == 1
+
+    # 2. Realistic-cost ablation: capped portfolio preserves <= EUR 1,000 phase-1 cap under correlated sector shock
+    ablation_tickers: list[TickerMarketData] = []
+    for sec_id, ticker, sector, spike in [
+        (1, "NVDA", "ai", Decimal("180.00")),
+        (2, "AMD", "ai", Decimal("178.00")),
+        (3, "PLTR", "ai", Decimal("176.00")),
+        (4, "MRVL", "ai", Decimal("175.00")),
+        (5, "LMT", "defence", Decimal("177.00")),
+    ]:
+        t_bars = _make_signal_bars(dates, signal_idx=sig_idx, security_id=sec_id, spike_high=spike)
+        t_bars[sig_idx - 5] = PriceBar(
+            security_id=sec_id,
+            bar_date=dates[sig_idx - 5],
+            open=Decimal("92.00"),
+            high=Decimal("93.00"),
+            low=Decimal("90.00"),
+            close=Decimal("92.00"),
+            volume=1_500_000,
+        )
+        t_bars[sig_idx + 1] = PriceBar(
+            security_id=sec_id,
+            bar_date=dates[sig_idx + 1],
+            open=lim,
+            high=lim + Decimal("0.50"),
+            low=lim - Decimal("0.50"),
+            close=lim,
+            volume=1_500_000,
+        )
+        if sector == "ai":
+            t_bars[sig_idx + 2] = PriceBar(
+                security_id=sec_id,
+                bar_date=dates[sig_idx + 2],
+                open=Decimal("95.00"),
+                high=Decimal("96.00"),
+                low=Decimal("89.00"),
+                close=Decimal("90.00"),
+                volume=1_500_000,
+            )
+        else:
+            t_bars[sig_idx + 2] = PriceBar(
+                security_id=sec_id,
+                bar_date=dates[sig_idx + 2],
+                open=lim,
+                high=lim + Decimal("1.50"),
+                low=lim - Decimal("0.50"),
+                close=lim + Decimal("1.00"),
+                volume=1_500_000,
+            )
+        ablation_tickers.append(
+            _ticker_data(
+                ticker=ticker,
+                sector_tag=sector,
+                bars=t_bars,
+                features={dates[sig_idx]: _feature(sec_id, dates[sig_idx])},
+                earnings=[EarningsEvent(security_id=sec_id, report_date=dates[sig_idx] + timedelta(days=90), confirmed=True)],
+                fundamentals=[_healthy_fundamental(sec_id, dates[0])],
+            )
+        )
+
+    ablation_ds = _dataset(
+        start_date=dates[sig_idx],
+        as_of_date=dates[sig_idx + 2],
+        tickers_data=ablation_tickers,
+        macro_date=dates[0],
+    )
+    cost_model = BacktestCostModel(
+        slippage_bps=Decimal("5"),
+        spread_bps=Decimal("5"),
+        fx_fee_bps=Decimal("10"),
+        commission_per_order_eur=Decimal("1.50"),
+    )
+    uncapped = run_walk_forward_simulation(
+        ablation_ds,
+        BacktestStrategyConfig(
+            account_size_eur=Decimal("20000.00"),
+            risk_percentage=Decimal("0.02"),
+            tp1_partial_exit_pct=Decimal("1.0"),
+            cost_model=cost_model,
+        ),
+    )
+    capped = run_walk_forward_simulation(
+        ablation_ds,
+        BacktestStrategyConfig(
+            account_size_eur=Decimal("20000.00"),
+            risk_percentage=Decimal("0.02"),
+            max_portfolio_heat_pct=Decimal("0.06"),
+            max_positions_per_sector=2,
+            max_open_positions=6,
+            slot_ranking="risk_reward_x_confidence",
+            tp1_partial_exit_pct=Decimal("1.0"),
+            cost_model=cost_model,
+        ),
+    )
+    assert sum(1 for t in uncapped.trades if t.sector_tag == "ai") == 4
+    assert sum(1 for t in capped.trades if t.sector_tag == "ai") <= 2
+    assert capped.metrics.max_drawdown_eur < uncapped.metrics.max_drawdown_eur
+    assert uncapped.metrics.exceeded_drawdown_cap is True
+    assert capped.metrics.exceeded_drawdown_cap is False

@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal, InvalidOperation
 import json
 import os
-import sys
 from pathlib import Path
+import sys
 from typing import Any, Sequence
 
 import httpx
@@ -29,20 +30,37 @@ from scripts.paper_trading.forseti_client import (
     ForsetiApiError,
 )
 from scripts.paper_trading.models import (
+    DrawdownThrottleMode,
     ExecutionReport,
+    PortfolioRiskConfig,
+    SlotRankingMode,
     TimeInForce,
     TradeSignal,
     sanitize_snapshot_payload,
 )
 from scripts.paper_trading.planner import SignalParseError, parse_forseti_payload
+from scripts.paper_trading.portfolio_risk import build_portfolio_risk_snapshot
 from scripts.paper_trading.runner import (
     default_pending_snapshot_dir,
     execute_signals,
     render_account_status,
     render_execution_report,
+    resolve_universe_sectors,
 )
 
 TIME_IN_FORCE_LOOKUP: dict[str, TimeInForce] = {"gtc": "gtc", "day": "day"}
+_DISABLED_CLI_TOKENS: frozenset[str] = frozenset({"", "none", "null", "off", "disabled"})
+_SLOT_RANKING_LOOKUP: dict[str, SlotRankingMode] = {
+    "risk_reward_x_confidence": "risk_reward_x_confidence",
+    "confidence_desc": "confidence_desc",
+    "risk_reward_desc": "risk_reward_desc",
+    "ticker_asc": "ticker_asc",
+    "input_order": "input_order",
+}
+_DRAWDOWN_MODE_LOOKUP: dict[str, DrawdownThrottleMode] = {
+    "scale_risk": "scale_risk",
+    "halt": "halt",
+}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -162,6 +180,71 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--max-heat-pct",
+        default=None,
+        help="Max portfolio open stop-risk ratio (0, 1] (default: $PAPER_MAX_PORTFOLIO_HEAT_PCT or 0.06; 'none' disables).",
+    )
+    parser.add_argument(
+        "--max-sector-positions",
+        default=None,
+        help="Max active slots per sector (>= 1) (default: $PAPER_MAX_POSITIONS_PER_SECTOR or 2; 'none' disables).",
+    )
+    parser.add_argument(
+        "--max-sector-heat-pct",
+        default=None,
+        help="Optional max portfolio heat ratio per sector (0, 1] (default: $PAPER_MAX_SECTOR_HEAT_PCT; 'none' disables).",
+    )
+    parser.add_argument(
+        "--max-open-positions",
+        default=None,
+        help="Max concurrent active positions/slots (>= 1) (default: $PAPER_MAX_OPEN_POSITIONS or 6; 'none' disables).",
+    )
+    parser.add_argument(
+        "--slot-ranking",
+        choices=("risk_reward_x_confidence", "confidence_desc", "risk_reward_desc", "ticker_asc", "input_order"),
+        default=None,
+        help="Deterministic candidate slot ranking strategy (default: $PAPER_SLOT_RANKING or risk_reward_x_confidence).",
+    )
+    parser.add_argument(
+        "--drawdown-throttle-pct",
+        default=None,
+        help="Drawdown ratio (0, 1) triggering throttle (default: $PAPER_DRAWDOWN_THROTTLE_PCT or 0.05; 'none' disables).",
+    )
+    parser.add_argument(
+        "--drawdown-throttle-usd",
+        default=None,
+        help="Absolute drawdown USD (> 0) triggering throttle (default: $PAPER_DRAWDOWN_THROTTLE_USD; 'none' disables).",
+    )
+    parser.add_argument(
+        "--drawdown-throttle-mode",
+        choices=("scale_risk", "halt"),
+        default=None,
+        help="Drawdown throttle behavior: scale_risk or halt (default: $PAPER_DRAWDOWN_THROTTLE_MODE or scale_risk).",
+    )
+    parser.add_argument(
+        "--drawdown-risk-multiplier",
+        default=None,
+        help=(
+            "Qty multiplier (0, 1] when drawdown throttle mode is scale_risk "
+            "(default: $PAPER_DRAWDOWN_RISK_MULTIPLIER or 0.5)."
+        ),
+    )
+    parser.add_argument(
+        "--peak-equity",
+        default=None,
+        help="Optional explicit peak equity USD (> 0) baseline (default: $PAPER_EQUITY_HWM_USD; 'none' disables).",
+    )
+    parser.add_argument(
+        "--hwm-file",
+        default=None,
+        help="Optional JSON file tracking equity high-water mark (default: $PAPER_EQUITY_HWM_FILE; 'none' disables).",
+    )
+    parser.add_argument(
+        "--no-portfolio-caps",
+        action="store_true",
+        help="Disable all portfolio heat/sector/position/drawdown caps and slot ranking.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="output_json",
@@ -195,7 +278,7 @@ def run_cli(args: argparse.Namespace) -> int:
         args.alpaca_url or os.getenv("ALPACA_PAPER_BASE_URL") or ALPACA_PAPER_BASE_URL
     )
     if args.status:
-        return _run_status(alpaca_url=alpaca_url, output_json=bool(args.output_json))
+        return _run_status(args=args, alpaca_url=alpaca_url, output_json=bool(args.output_json))
     if args.screen_and_analyze:
         return _run_screen_and_analyze(args, alpaca_url=alpaca_url)
 
@@ -215,6 +298,7 @@ def _resolve_pending_snapshot_dir(raw_dir: str | None) -> Path | None:
 
 
 def _run_signals_cli(args: argparse.Namespace, *, alpaca_url: str) -> int:
+    risk_config = _resolve_risk_config(args)
     broker = _build_optional_broker(
         alpaca_url=alpaca_url,
         execute=bool(args.execute),
@@ -232,6 +316,7 @@ def _run_signals_cli(args: argparse.Namespace, *, alpaca_url: str) -> int:
             forseti_url=forseti_url,
             bearer_token=bearer_token,
             pending_snapshot_dir=pending_snapshot_dir,
+            risk_config=risk_config,
         )
     finally:
         if broker is not None:
@@ -254,6 +339,7 @@ def _execute_with_optional_forseti(
     forseti_url: str,
     bearer_token: str | None,
     pending_snapshot_dir: Path | None,
+    risk_config: PortfolioRiskConfig,
 ) -> ExecutionReport:
     if args.input_file:
         signals = parse_forseti_payload(_read_json_input(args.input_file))
@@ -265,6 +351,7 @@ def _execute_with_optional_forseti(
                 time_in_force=time_in_force,
                 allow_duplicate=bool(args.allow_duplicate),
                 pending_snapshot_dir=pending_snapshot_dir,
+                risk_config=risk_config,
             )
         with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as client:
             return execute_signals(
@@ -275,6 +362,7 @@ def _execute_with_optional_forseti(
                 allow_duplicate=bool(args.allow_duplicate),
                 forseti=client,
                 pending_snapshot_dir=pending_snapshot_dir,
+                risk_config=risk_config,
             )
 
     with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as client:
@@ -285,8 +373,9 @@ def _execute_with_optional_forseti(
             execute=bool(args.execute),
             time_in_force=time_in_force,
             allow_duplicate=bool(args.allow_duplicate),
-            forseti=client if args.execute else None,
+            forseti=client,
             pending_snapshot_dir=pending_snapshot_dir,
+            risk_config=risk_config,
         )
 
 
@@ -302,6 +391,7 @@ def _fetch_forseti_signals(client: ForsetiApiClient, args: argparse.Namespace) -
 
 
 def _run_screen_and_analyze(args: argparse.Namespace, *, alpaca_url: str) -> int:
+    risk_config = _resolve_risk_config(args)
     forseti_url, bearer_token = _forseti_connection(args)
     pending_snapshot_dir = _resolve_pending_snapshot_dir(args.pending_snapshot_dir)
     broker = _build_optional_broker(
@@ -322,6 +412,7 @@ def _run_screen_and_analyze(args: argparse.Namespace, *, alpaca_url: str) -> int
                 require_clean_critic=not bool(args.allow_critic_penalty),
                 trading_days_only=bool(args.trading_days_only),
                 pending_snapshot_dir=pending_snapshot_dir,
+                risk_config=risk_config,
             )
     finally:
         if broker is not None:
@@ -430,7 +521,8 @@ def _emit_output(rendered: str, *, output_path: str | None) -> None:
     print(rendered, end="")
 
 
-def _run_status(*, alpaca_url: str, output_json: bool) -> int:
+def _run_status(*, args: argparse.Namespace, alpaca_url: str, output_json: bool) -> int:
+    risk_config = _resolve_risk_config(args)
     credentials = _load_alpaca_credentials(required=True)
     assert credentials is not None
     with AlpacaPaperClient(credentials, base_url=alpaca_url) as client:
@@ -438,16 +530,135 @@ def _run_status(*, alpaca_url: str, output_json: bool) -> int:
         positions = client.list_open_positions()
         orders = client.list_open_orders()
 
+    sector_map = _status_universe_sectors(args=args, has_open_exposure=bool(positions or orders))
+    portfolio_risk, _ = build_portfolio_risk_snapshot(
+        account=account,
+        positions=positions,
+        open_orders=orders,
+        config=risk_config,
+        sector_by_ticker=sector_map,
+    )
+
     if output_json:
         payload = {
             "account": account.to_dict(),
             "positions": [position.to_dict() for position in positions],
             "open_orders": [order.to_dict() for order in orders],
+            "portfolio_risk": sanitize_snapshot_payload(portfolio_risk.to_dict()),
         }
         print(json.dumps(payload, indent=2))
     else:
-        print(render_account_status(account, positions, orders), end="")
+        print(
+            render_account_status(
+                account,
+                positions,
+                orders,
+                portfolio_risk=portfolio_risk,
+                risk_config=risk_config,
+            ),
+            end="",
+        )
     return 0
+
+
+def _status_universe_sectors(*, args: argparse.Namespace, has_open_exposure: bool) -> dict[str, str]:
+    if not has_open_exposure:
+        return {}
+    configured_url = args.forseti_url or os.getenv("FORSETI_API_BASE_URL")
+    if not configured_url or not configured_url.strip():
+        return {}
+    bearer_token = os.getenv("FORSETI_API_BEARER_TOKEN") or os.getenv("FORSETI_API_ID_TOKEN")
+    try:
+        with ForsetiApiClient(configured_url, bearer_token=bearer_token, timeout_seconds=5.0) as client:
+            return resolve_universe_sectors(client)
+    except (ForsetiApiError, httpx.HTTPError, ValueError):
+        return {}
+
+
+def _resolve_risk_config(args: argparse.Namespace) -> PortfolioRiskConfig:
+    if getattr(args, "no_portfolio_caps", False):
+        return PortfolioRiskConfig.uncapped()
+    base = PortfolioRiskConfig.from_env()
+    slot_raw = getattr(args, "slot_ranking", None)
+    mode_raw = getattr(args, "drawdown_throttle_mode", None)
+    return PortfolioRiskConfig(
+        max_portfolio_heat_pct=_override_optional_decimal(
+            getattr(args, "max_heat_pct", None), base.max_portfolio_heat_pct, "--max-heat-pct"
+        ),
+        max_positions_per_sector=_override_optional_int(
+            getattr(args, "max_sector_positions", None), base.max_positions_per_sector, "--max-sector-positions"
+        ),
+        max_sector_heat_pct=_override_optional_decimal(
+            getattr(args, "max_sector_heat_pct", None), base.max_sector_heat_pct, "--max-sector-heat-pct"
+        ),
+        max_open_positions=_override_optional_int(
+            getattr(args, "max_open_positions", None), base.max_open_positions, "--max-open-positions"
+        ),
+        slot_ranking=_SLOT_RANKING_LOOKUP[slot_raw] if slot_raw is not None else base.slot_ranking,
+        drawdown_throttle_pct=_override_optional_decimal(
+            getattr(args, "drawdown_throttle_pct", None), base.drawdown_throttle_pct, "--drawdown-throttle-pct"
+        ),
+        drawdown_throttle_usd=_override_optional_decimal(
+            getattr(args, "drawdown_throttle_usd", None), base.drawdown_throttle_usd, "--drawdown-throttle-usd"
+        ),
+        drawdown_throttle_mode=(
+            _DRAWDOWN_MODE_LOOKUP[mode_raw] if mode_raw is not None else base.drawdown_throttle_mode
+        ),
+        drawdown_risk_multiplier=_override_required_decimal(
+            getattr(args, "drawdown_risk_multiplier", None),
+            base.drawdown_risk_multiplier,
+            "--drawdown-risk-multiplier",
+        ),
+        unbracketed_stop_fallback_pct=base.unbracketed_stop_fallback_pct,
+        phase1_drawdown_cap_eur=base.phase1_drawdown_cap_eur,
+        peak_equity_override_usd=_override_optional_decimal(
+            getattr(args, "peak_equity", None), base.peak_equity_override_usd, "--peak-equity"
+        ),
+        hwm_state_path=_override_optional_path(getattr(args, "hwm_file", None), base.hwm_state_path),
+    )
+
+
+def _override_optional_decimal(raw: str | None, fallback: Decimal | None, flag: str) -> Decimal | None:
+    if raw is None:
+        return fallback
+    cleaned = raw.strip()
+    if cleaned.lower() in _DISABLED_CLI_TOKENS:
+        return None
+    try:
+        parsed = Decimal(cleaned)
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"Invalid decimal for {flag}: {raw!r}") from exc
+    return parsed
+
+
+def _override_required_decimal(raw: str | None, fallback: Decimal, flag: str) -> Decimal:
+    if raw is None:
+        return fallback
+    try:
+        return Decimal(raw.strip())
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"Invalid decimal for {flag}: {raw!r}") from exc
+
+
+def _override_optional_int(raw: str | None, fallback: int | None, flag: str) -> int | None:
+    if raw is None:
+        return fallback
+    cleaned = raw.strip()
+    if cleaned.lower() in _DISABLED_CLI_TOKENS:
+        return None
+    try:
+        return int(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"Invalid integer for {flag}: {raw!r}") from exc
+
+
+def _override_optional_path(raw: str | None, fallback: Path | None) -> Path | None:
+    if raw is None:
+        return fallback
+    cleaned = raw.strip()
+    if cleaned.lower() in _DISABLED_CLI_TOKENS:
+        return None
+    return Path(cleaned)
 
 
 def _expand_tickers(raw_entries: Sequence[str]) -> list[str]:

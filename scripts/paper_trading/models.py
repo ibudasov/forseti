@@ -5,6 +5,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import os
+from pathlib import Path
 import re
 from typing import Any, Literal
 
@@ -12,6 +14,26 @@ AccountMode = Literal["paper", "live"]
 TimeInForce = Literal["gtc", "day"]
 Decision = Literal["trade", "watchlist", "no_trade"]
 ExecutionOutcome = Literal["dry_run", "submitted", "skipped", "rejected", "failed"]
+SlotRankingMode = Literal[
+    "risk_reward_x_confidence",
+    "confidence_desc",
+    "risk_reward_desc",
+    "ticker_asc",
+    "input_order",
+]
+DrawdownThrottleMode = Literal["scale_risk", "halt"]
+
+VALID_SLOT_RANKINGS: frozenset[str] = frozenset(
+    {
+        "risk_reward_x_confidence",
+        "confidence_desc",
+        "risk_reward_desc",
+        "ticker_asc",
+        "input_order",
+    }
+)
+VALID_DRAWDOWN_MODES: frozenset[str] = frozenset({"scale_risk", "halt"})
+_DISABLED_ENV_TOKENS: frozenset[str] = frozenset({"", "none", "null", "off", "disabled"})
 
 _URL_RE = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'<>\\]+")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -157,6 +179,226 @@ class CriticSummary:
 
 
 @dataclass(frozen=True)
+class PortfolioRiskConfig:
+    """Deterministic portfolio-level heat, sector, position, ranking, and drawdown rules."""
+
+    max_portfolio_heat_pct: Decimal | None = Decimal("0.06")
+    max_positions_per_sector: int | None = 2
+    max_sector_heat_pct: Decimal | None = None
+    max_open_positions: int | None = 6
+    slot_ranking: SlotRankingMode = "risk_reward_x_confidence"
+    drawdown_throttle_pct: Decimal | None = Decimal("0.05")
+    drawdown_throttle_usd: Decimal | None = None
+    drawdown_throttle_mode: DrawdownThrottleMode = "scale_risk"
+    drawdown_risk_multiplier: Decimal = Decimal("0.5")
+    unbracketed_stop_fallback_pct: Decimal = Decimal("0.15")
+    phase1_drawdown_cap_eur: Decimal = Decimal("1000.00")
+    peak_equity_override_usd: Decimal | None = None
+    hwm_state_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        _validate_portfolio_risk_config(self)
+
+    @property
+    def has_active_governance(self) -> bool:
+        """Return True when any portfolio cap, ranking, drawdown throttle, or HWM tracking is active."""
+        return any(
+            (
+                self.max_portfolio_heat_pct is not None,
+                self.max_positions_per_sector is not None,
+                self.max_sector_heat_pct is not None,
+                self.max_open_positions is not None,
+                self.slot_ranking != "input_order",
+                self.drawdown_throttle_pct is not None,
+                self.drawdown_throttle_usd is not None,
+                self.peak_equity_override_usd is not None,
+                self.hwm_state_path is not None,
+            )
+        )
+
+    @classmethod
+    def uncapped(cls) -> PortfolioRiskConfig:
+        """Return a permissive config preserving legacy input-order uncapped execution."""
+        return cls(
+            max_portfolio_heat_pct=None,
+            max_positions_per_sector=None,
+            max_sector_heat_pct=None,
+            max_open_positions=None,
+            slot_ranking="input_order",
+            drawdown_throttle_pct=None,
+            drawdown_throttle_usd=None,
+            drawdown_throttle_mode="halt",
+            drawdown_risk_multiplier=Decimal("0.5"),
+            unbracketed_stop_fallback_pct=Decimal("0.15"),
+            phase1_drawdown_cap_eur=Decimal("1000.00"),
+            peak_equity_override_usd=None,
+            hwm_state_path=None,
+        )
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> PortfolioRiskConfig:
+        """Build PortfolioRiskConfig from PAPER_* environment variables with safe defaults."""
+        source = os.environ if env is None else env
+        return cls(
+            max_portfolio_heat_pct=_env_optional_decimal(
+                source, "PAPER_MAX_PORTFOLIO_HEAT_PCT", default=Decimal("0.06")
+            ),
+            max_positions_per_sector=_env_optional_int(
+                source, "PAPER_MAX_POSITIONS_PER_SECTOR", default=2
+            ),
+            max_sector_heat_pct=_env_optional_decimal(
+                source, "PAPER_MAX_SECTOR_HEAT_PCT", default=None
+            ),
+            max_open_positions=_env_optional_int(
+                source, "PAPER_MAX_OPEN_POSITIONS", default=6
+            ),
+            slot_ranking=_env_slot_ranking(source),
+            drawdown_throttle_pct=_env_optional_decimal(
+                source, "PAPER_DRAWDOWN_THROTTLE_PCT", default=Decimal("0.05")
+            ),
+            drawdown_throttle_usd=_env_optional_decimal(
+                source, "PAPER_DRAWDOWN_THROTTLE_USD", default=None
+            ),
+            drawdown_throttle_mode=_env_drawdown_mode(source),
+            drawdown_risk_multiplier=_env_required_decimal(
+                source, "PAPER_DRAWDOWN_RISK_MULTIPLIER", default=Decimal("0.5")
+            ),
+            unbracketed_stop_fallback_pct=_env_required_decimal(
+                source, "PAPER_UNBRACKETED_STOP_FALLBACK_PCT", default=Decimal("0.15")
+            ),
+            phase1_drawdown_cap_eur=_env_required_decimal(
+                source, "PAPER_PHASE1_DRAWDOWN_CAP_EUR", default=Decimal("1000.00")
+            ),
+            peak_equity_override_usd=_env_optional_decimal(
+                source, "PAPER_EQUITY_HWM_USD", default=None
+            ),
+            hwm_state_path=_env_optional_path(source, "PAPER_EQUITY_HWM_FILE"),
+        )
+
+
+def _validate_portfolio_risk_config(config: PortfolioRiskConfig) -> None:
+    _validate_optional_unit_decimal(config.max_portfolio_heat_pct, "max_portfolio_heat_pct", inclusive_one=True)
+    _validate_optional_unit_decimal(config.max_sector_heat_pct, "max_sector_heat_pct", inclusive_one=True)
+    _validate_optional_unit_decimal(config.drawdown_throttle_pct, "drawdown_throttle_pct", inclusive_one=False)
+    _validate_optional_unit_decimal(config.drawdown_risk_multiplier, "drawdown_risk_multiplier", inclusive_one=True)
+    _validate_optional_unit_decimal(
+        config.unbracketed_stop_fallback_pct, "unbracketed_stop_fallback_pct", inclusive_one=True
+    )
+    _validate_optional_positive_int(config.max_positions_per_sector, "max_positions_per_sector")
+    _validate_optional_positive_int(config.max_open_positions, "max_open_positions")
+    _validate_optional_positive_decimal(config.drawdown_throttle_usd, "drawdown_throttle_usd")
+    _validate_optional_positive_decimal(config.phase1_drawdown_cap_eur, "phase1_drawdown_cap_eur")
+    _validate_optional_positive_decimal(config.peak_equity_override_usd, "peak_equity_override_usd")
+    if config.slot_ranking not in VALID_SLOT_RANKINGS:
+        raise ValueError(f"Unsupported slot_ranking: {config.slot_ranking!r}")
+    if config.drawdown_throttle_mode not in VALID_DRAWDOWN_MODES:
+        raise ValueError(f"Unsupported drawdown_throttle_mode: {config.drawdown_throttle_mode!r}")
+
+
+def _validate_optional_unit_decimal(value: Decimal | None, name: str, *, inclusive_one: bool) -> None:
+    if value is None:
+        return
+    upper_ok = value <= Decimal("1") if inclusive_one else value < Decimal("1")
+    if not value.is_finite() or value <= Decimal("0") or not upper_ok:
+        bound = "(0, 1]" if inclusive_one else "(0, 1)"
+        raise ValueError(f"{name} must be within {bound}; got {value!r}.")
+
+
+def _validate_optional_positive_int(value: int | None, name: str) -> None:
+    if value is None:
+        return
+    if isinstance(value, bool) or value < 1:
+        raise ValueError(f"{name} must be >= 1; got {value!r}.")
+
+
+def _validate_optional_positive_decimal(value: Decimal | None, name: str) -> None:
+    if value is None:
+        return
+    if not value.is_finite() or value <= Decimal("0"):
+        raise ValueError(f"{name} must be > 0; got {value!r}.")
+
+
+def _parse_decimal_str(raw: str, name: str) -> Decimal:
+    try:
+        parsed = Decimal(raw)
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"Invalid decimal for {name}: {raw!r}") from exc
+    if not parsed.is_finite():
+        raise ValueError(f"{name} must be finite; got {raw!r}")
+    return parsed
+
+
+def _env_optional_decimal(env: Mapping[str, str], name: str, *, default: Decimal | None) -> Decimal | None:
+    raw = env.get(name)
+    if raw is None:
+        return default
+    cleaned = raw.strip()
+    if cleaned.lower() in _DISABLED_ENV_TOKENS:
+        return None
+    return _parse_decimal_str(cleaned, name)
+
+
+def _env_required_decimal(env: Mapping[str, str], name: str, *, default: Decimal) -> Decimal:
+    raw = env.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return _parse_decimal_str(raw.strip(), name)
+
+
+def _env_optional_int(env: Mapping[str, str], name: str, *, default: int | None) -> int | None:
+    raw = env.get(name)
+    if raw is None:
+        return default
+    cleaned = raw.strip()
+    if cleaned.lower() in _DISABLED_ENV_TOKENS:
+        return None
+    try:
+        return int(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"Invalid integer for {name}: {cleaned!r}") from exc
+
+
+def _env_optional_path(env: Mapping[str, str], name: str) -> Path | None:
+    raw = env.get(name)
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if cleaned.lower() in _DISABLED_ENV_TOKENS:
+        return None
+    return Path(cleaned)
+
+
+def _env_slot_ranking(env: Mapping[str, str]) -> SlotRankingMode:
+    raw = env.get("PAPER_SLOT_RANKING")
+    if raw is None or not raw.strip():
+        return "risk_reward_x_confidence"
+    cleaned = raw.strip()
+    if cleaned == "risk_reward_x_confidence":
+        return "risk_reward_x_confidence"
+    if cleaned == "confidence_desc":
+        return "confidence_desc"
+    if cleaned == "risk_reward_desc":
+        return "risk_reward_desc"
+    if cleaned == "ticker_asc":
+        return "ticker_asc"
+    if cleaned == "input_order":
+        return "input_order"
+    raise ValueError(f"Unsupported PAPER_SLOT_RANKING: {cleaned!r}")
+
+
+def _env_drawdown_mode(env: Mapping[str, str]) -> DrawdownThrottleMode:
+    raw = env.get("PAPER_DRAWDOWN_THROTTLE_MODE")
+    if raw is None or not raw.strip():
+        return "scale_risk"
+    cleaned = raw.strip()
+    if cleaned == "scale_risk":
+        return "scale_risk"
+    if cleaned == "halt":
+        return "halt"
+    raise ValueError(f"Unsupported PAPER_DRAWDOWN_THROTTLE_MODE: {cleaned!r}")
+
+
+@dataclass(frozen=True)
 class TradeSignal:
     """Normalized recommendation extracted from Forseti POST /analyze or GET /screening."""
 
@@ -182,6 +424,7 @@ class TradeSignal:
     technical_signal: str | None = None
     synthesizer_fallback: bool | None = None
     estimated_cost_usd: Decimal | None = None
+    ranking_score: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -262,6 +505,7 @@ class PaperAccount:
     portfolio_value: Decimal
     trading_blocked: bool
     account_blocked: bool
+    last_equity: Decimal | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -272,6 +516,7 @@ class PaperAccount:
             "cash": f"{self.cash:.2f}",
             "equity": f"{self.equity:.2f}",
             "portfolio_value": f"{self.portfolio_value:.2f}",
+            "last_equity": f"{self.last_equity:.2f}" if self.last_equity is not None else None,
             "trading_blocked": self.trading_blocked,
             "account_blocked": self.account_blocked,
         }
@@ -302,6 +547,34 @@ class PaperPosition:
 
 
 @dataclass(frozen=True)
+class PaperOrderLeg:
+    """Nested leg (e.g., protective stop or take-profit) inside an Alpaca open order."""
+
+    order_id: str
+    symbol: str
+    side: str
+    order_type: str
+    qty: str
+    status: str
+    filled_qty: str = "0"
+    limit_price: str | None = None
+    stop_price: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "order_id": self.order_id,
+            "symbol": self.symbol,
+            "side": self.side,
+            "type": self.order_type,
+            "qty": self.qty,
+            "filled_qty": self.filled_qty,
+            "status": self.status,
+            "limit_price": self.limit_price,
+            "stop_price": self.stop_price,
+        }
+
+
+@dataclass(frozen=True)
 class PaperOrder:
     """Open order in the Alpaca Paper Trading account."""
 
@@ -315,6 +588,9 @@ class PaperOrder:
     time_in_force: str
     limit_price: str | None = None
     stop_price: str | None = None
+    filled_qty: str = "0"
+    order_class: str | None = None
+    legs: tuple[PaperOrderLeg, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -324,10 +600,81 @@ class PaperOrder:
             "side": self.side,
             "type": self.order_type,
             "qty": self.qty,
+            "filled_qty": self.filled_qty,
+            "order_class": self.order_class,
             "status": self.status,
             "time_in_force": self.time_in_force,
             "limit_price": self.limit_price,
             "stop_price": self.stop_price,
+            "legs": [leg.to_dict() for leg in self.legs],
+        }
+
+
+@dataclass(frozen=True)
+class SectorRiskSummary:
+    """Redacted per-sector position, order, slot, and heat exposure summary."""
+
+    sector_tag: str
+    open_positions: int
+    open_entry_orders: int
+    active_slots: int
+    heat_usd: Decimal
+    heat_pct: Decimal
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "sector_tag": self.sector_tag,
+            "open_positions": self.open_positions,
+            "open_entry_orders": self.open_entry_orders,
+            "active_slots": self.active_slots,
+            "heat_usd": f"{self.heat_usd:.2f}",
+            "heat_pct": format_decimal(self.heat_pct, max_decimals=6),
+        }
+
+
+@dataclass(frozen=True)
+class PortfolioRiskSnapshot:
+    """Redacted live broker-backed portfolio heat, sector, and drawdown snapshot."""
+
+    equity_usd: Decimal
+    peak_equity_usd: Decimal
+    drawdown_usd: Decimal
+    drawdown_pct: Decimal
+    drawdown_throttle_active: bool
+    drawdown_throttle_mode: str
+    phase1_drawdown_cap_eur: Decimal
+    exceeds_phase1_cap: bool
+    open_positions_count: int
+    open_entry_orders_count: int
+    active_slots_count: int
+    open_positions_heat_usd: Decimal
+    open_orders_heat_usd: Decimal
+    total_heat_usd: Decimal
+    total_heat_pct: Decimal
+    unbracketed_positions: tuple[str, ...] = ()
+    unbracketed_orders: tuple[str, ...] = ()
+    by_sector: dict[str, SectorRiskSummary] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "equity_usd": f"{self.equity_usd:.2f}",
+            "peak_equity_usd": f"{self.peak_equity_usd:.2f}",
+            "drawdown_usd": f"{self.drawdown_usd:.2f}",
+            "drawdown_pct": format_decimal(self.drawdown_pct, max_decimals=6),
+            "drawdown_throttle_active": self.drawdown_throttle_active,
+            "drawdown_throttle_mode": self.drawdown_throttle_mode,
+            "phase1_drawdown_cap_eur": f"{self.phase1_drawdown_cap_eur:.2f}",
+            "exceeds_phase1_cap": self.exceeds_phase1_cap,
+            "open_positions_count": self.open_positions_count,
+            "open_entry_orders_count": self.open_entry_orders_count,
+            "active_slots_count": self.active_slots_count,
+            "open_positions_heat_usd": f"{self.open_positions_heat_usd:.2f}",
+            "open_orders_heat_usd": f"{self.open_orders_heat_usd:.2f}",
+            "total_heat_usd": f"{self.total_heat_usd:.2f}",
+            "total_heat_pct": format_decimal(self.total_heat_pct, max_decimals=6),
+            "unbracketed_positions": list(self.unbracketed_positions),
+            "unbracketed_orders": list(self.unbracketed_orders),
+            "by_sector": {sector: summary.to_dict() for sector, summary in sorted(self.by_sector.items())},
         }
 
 
@@ -492,6 +839,9 @@ class ExecutionItemResult:
     backtest_snapshot: TradeBacktestSnapshotSummary | None = None
     backtest_warning: str | None = None
     pending_snapshot_path: str | None = None
+    drawdown_throttle_applied: bool = False
+    ranking_score: Decimal | None = None
+    incremental_heat_usd: Decimal | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -504,6 +854,9 @@ class ExecutionItemResult:
             "backtest_snapshot": self.backtest_snapshot.to_dict() if self.backtest_snapshot is not None else None,
             "backtest_warning": self.backtest_warning,
             "pending_snapshot_path": self.pending_snapshot_path,
+            "drawdown_throttle_applied": self.drawdown_throttle_applied,
+            "ranking_score": format_decimal(self.ranking_score) if self.ranking_score is not None else None,
+            "incremental_heat_usd": f"{self.incremental_heat_usd:.2f}" if self.incremental_heat_usd is not None else None,
         }
 
 
@@ -515,24 +868,34 @@ class ExecutionReport:
     broker_checked: bool
     results: tuple[ExecutionItemResult, ...] = field(default_factory=tuple)
     notes: tuple[str, ...] = field(default_factory=tuple)
+    portfolio_risk_before: PortfolioRiskSnapshot | None = None
+    portfolio_risk_after: PortfolioRiskSnapshot | None = None
 
     @property
     def has_failures(self) -> bool:
         return any(item.outcome == "failed" for item in self.results)
 
     def to_dict(self) -> dict[str, Any]:
-        counts = {
+        counts: dict[str, int] = {
             "total": len(self.results),
-            "dry_run": sum(1 for item in self.results if item.outcome == "dry_run"),
-            "submitted": sum(1 for item in self.results if item.outcome == "submitted"),
-            "skipped": sum(1 for item in self.results if item.outcome == "skipped"),
-            "rejected": sum(1 for item in self.results if item.outcome == "rejected"),
-            "failed": sum(1 for item in self.results if item.outcome == "failed"),
+            "dry_run": 0,
+            "submitted": 0,
+            "skipped": 0,
+            "rejected": 0,
+            "failed": 0,
         }
+        for item in self.results:
+            counts[item.outcome] += 1
         return {
             "mode": self.mode,
             "broker_checked": self.broker_checked,
             "summary": counts,
+            "portfolio_risk_before": (
+                self.portfolio_risk_before.to_dict() if self.portfolio_risk_before is not None else None
+            ),
+            "portfolio_risk_after": (
+                self.portfolio_risk_after.to_dict() if self.portfolio_risk_after is not None else None
+            ),
             "notes": list(self.notes),
             "results": [item.to_dict() for item in self.results],
         }
@@ -623,6 +986,8 @@ class AutoRunReport:
     execution_report: ExecutionReport | None = None
     account_after: AccountSnapshot | None = None
     notes: tuple[str, ...] = ()
+    portfolio_risk_before: PortfolioRiskSnapshot | None = None
+    portfolio_risk_after: PortfolioRiskSnapshot | None = None
 
     @property
     def has_failures(self) -> bool:
@@ -641,22 +1006,38 @@ class AutoRunReport:
             "screening": self.screening.to_dict() if self.screening is not None else None,
             "analyzed": [_signal_to_dict(signal) for signal in self.analyzed_signals],
             "execution": self.execution_report.to_dict() if self.execution_report is not None else None,
+            "portfolio_risk_before": (
+                self.portfolio_risk_before.to_dict() if self.portfolio_risk_before is not None else None
+            ),
+            "portfolio_risk_after": (
+                self.portfolio_risk_after.to_dict() if self.portfolio_risk_after is not None else None
+            ),
             "account_after": self.account_after.to_dict() if self.account_after is not None else None,
             "notes": list(self.notes),
         }
 
 
+def _opt_str(value: Any) -> str | None:
+    return str(value) if value is not None else None
+
+
+def _opt_pair_str(pair: tuple[Decimal, Decimal] | None) -> list[str] | None:
+    return [str(pair[0]), str(pair[1])] if pair is not None else None
+
+
 def _signal_to_dict(signal: TradeSignal) -> dict[str, Any]:
     return {
         "ticker": signal.ticker,
+        "sector_tag": signal.sector_tag,
         "status": signal.status,
         "decision": signal.decision,
-        "entry_range": [str(signal.entry_range[0]), str(signal.entry_range[1])] if signal.entry_range else None,
-        "stop_loss": str(signal.stop_loss) if signal.stop_loss is not None else None,
-        "take_profit": [str(signal.take_profit[0]), str(signal.take_profit[1])] if signal.take_profit else None,
-        "risk_reward": str(signal.risk_reward) if signal.risk_reward is not None else None,
-        "position_size_eur": str(signal.position_size_eur) if signal.position_size_eur is not None else None,
-        "confidence": str(signal.confidence) if signal.confidence is not None else None,
+        "entry_range": _opt_pair_str(signal.entry_range),
+        "stop_loss": _opt_str(signal.stop_loss),
+        "take_profit": _opt_pair_str(signal.take_profit),
+        "risk_reward": _opt_str(signal.risk_reward),
+        "position_size_eur": _opt_str(signal.position_size_eur),
+        "confidence": _opt_str(signal.confidence),
+        "ranking_score": _opt_str(signal.ranking_score),
         "time_stop_at": signal.time_stop_at.isoformat() if signal.time_stop_at is not None else None,
         "trace_id": signal.trace_id,
         "warnings": list(signal.warnings),

@@ -1,6 +1,7 @@
 """Execution orchestrator and output formatters for paper trading runs."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -23,16 +24,31 @@ from scripts.paper_trading.models import (
     PaperAccount,
     PaperOrder,
     PaperPosition,
+    PortfolioRiskConfig,
+    PortfolioRiskSnapshot,
     SkippedSignal,
     SubmittedOrder,
     TimeInForce,
     TradeBacktestSnapshotSummary,
     TradeSignal,
     format_backtest_metrics_brief,
+    format_decimal,
     redact_public_text,
     sanitize_snapshot_payload,
 )
 from scripts.paper_trading.planner import build_order_plan
+from scripts.paper_trading.portfolio_risk import (
+    PortfolioAllocationTracker,
+    SlotCandidate,
+    build_portfolio_risk_snapshot,
+    compute_candidate_ranking_score,
+    compute_plan_heat_usd,
+    evaluate_portfolio_slot,
+    load_hwm_state,
+    rank_trade_candidates,
+    save_hwm_state,
+    to_backtest_strategy_config_dict,
+)
 
 DEFAULT_PENDING_SNAPSHOT_DIR = "/tmp/forseti-pending-snapshots"
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -69,6 +85,7 @@ class _BrokerContext:
     open_positions: set[str]
     open_orders: set[str]
     remaining_buying_power: Decimal | None
+    risk_snapshot: PortfolioRiskSnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +95,86 @@ class _BacktestSnapshotContext:
     as_of_date: date | None
     pending_snapshot_dir: Path | None
     notes: list[str]
+    strategy_config: Mapping[str, Any] | None = None
+
+
+class _SectorResolver:
+    """Lazy sector resolver: explicit mapping -> signal.sector_tag -> GET /universe -> 'unknown'."""
+
+    def __init__(
+        self,
+        explicit_sectors: Mapping[str, str] | None,
+        *,
+        signal_sectors: Mapping[str, str] | None = None,
+        forseti: Any = None,
+    ) -> None:
+        self._explicit: dict[str, str] = {
+            str(k).strip().upper(): str(v).strip()
+            for k, v in (explicit_sectors or {}).items()
+            if str(k).strip() and str(v).strip()
+        }
+        self._signal_sectors: dict[str, str] = {
+            str(k).strip().upper(): str(v).strip()
+            for k, v in (signal_sectors or {}).items()
+            if str(k).strip() and str(v).strip()
+        }
+        self._forseti = forseti
+        self._universe_cache: dict[str, str] | None = None
+
+    def known_sectors(self) -> dict[str, str]:
+        merged = dict(self._universe_cache or {})
+        merged.update(self._signal_sectors)
+        merged.update(self._explicit)
+        return merged
+
+    def prefetch_for_symbols(self, symbols: set[str]) -> None:
+        unresolved = {
+            sym.upper()
+            for sym in symbols
+            if sym.upper() not in self._explicit and sym.upper() not in self._signal_sectors
+        }
+        if not unresolved or self._universe_cache is not None:
+            return
+        self._load_universe_once()
+
+    def resolve(self, symbol: str, *, signal_sector: str | None = None) -> str:
+        upper = symbol.upper()
+        if upper in self._explicit:
+            return self._explicit[upper]
+        if signal_sector and signal_sector.strip():
+            return signal_sector.strip()
+        if upper in self._signal_sectors:
+            return self._signal_sectors[upper]
+        if self._universe_cache is None:
+            self._load_universe_once()
+        return (self._universe_cache or {}).get(upper, "unknown")
+
+    def _load_universe_once(self) -> None:
+        self._universe_cache = resolve_universe_sectors(self._forseti)
+
+
+def resolve_universe_sectors(forseti: Any) -> dict[str, str]:
+    """Fetch ticker -> sector_tag mapping via ForsetiApiClient.list_universe(), degrading safely."""
+    if forseti is None or not hasattr(forseti, "list_universe"):
+        return {}
+    try:
+        payload = forseti.list_universe()
+    except (ForsetiApiError, httpx.HTTPError, ValueError, TypeError):
+        return {}
+    if not isinstance(payload, Mapping):
+        return {}
+    items = payload.get("items")
+    if not isinstance(items, list):
+        return {}
+    sectors: dict[str, str] = {}
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        raw_ticker = item.get("ticker")
+        raw_sector = item.get("sector_tag")
+        if raw_ticker and raw_sector:
+            sectors[str(raw_ticker).strip().upper()] = str(raw_sector).strip()
+    return sectors
 
 
 def execute_signals(
@@ -93,6 +190,8 @@ def execute_signals(
     account_mode: AccountMode = "paper",
     as_of_date: date | None = None,
     pending_snapshot_dir: Path | None = None,
+    risk_config: PortfolioRiskConfig | None = None,
+    sector_by_ticker: Mapping[str, str] | None = None,
 ) -> ExecutionReport:
     """Plan and optionally submit Alpaca Paper bracket orders for parsed Forseti signals."""
     if account_mode not in ("paper", "live"):
@@ -103,40 +202,71 @@ def execute_signals(
             "are required when --execute is enabled."
         )
 
+    resolved_config = risk_config if risk_config is not None else PortfolioRiskConfig.uncapped()
     notes: list[str] = []
-    broker_context = _load_broker_context(broker, execute=execute, notes=notes)
+    signal_sectors = {
+        sig.ticker.upper(): sig.sector_tag.strip()
+        for sig in signals
+        if sig.sector_tag and sig.sector_tag.strip()
+    }
+    sector_resolver = _SectorResolver(sector_by_ticker, signal_sectors=signal_sectors, forseti=forseti)
+    broker_context = _load_broker_context(
+        broker,
+        execute=execute,
+        risk_config=resolved_config,
+        sector_resolver=sector_resolver,
+        notes=notes,
+    )
     snapshot_context = _BacktestSnapshotContext(
         forseti=forseti,
         account_mode=account_mode,
         as_of_date=as_of_date,
         pending_snapshot_dir=pending_snapshot_dir,
         notes=notes,
+        strategy_config=to_backtest_strategy_config_dict(resolved_config),
     )
     suffix = _resolve_duplicate_suffix(allow_duplicate, duplicate_suffix)
-    seen_trade_symbols: set[str] = set()
-    results: list[ExecutionItemResult] = []
+    tracker = PortfolioAllocationTracker.from_snapshot(broker_context.risk_snapshot, config=resolved_config)
 
-    for index, signal in enumerate(signals, start=1):
-        item_suffix = f"{suffix}-{index}" if suffix is not None else None
-        item_result = _process_signal(
-            signal,
+    if resolved_config.slot_ranking == "input_order":
+        results = _execute_input_order(
+            signals,
             broker=broker,
             broker_context=broker_context,
-            seen_trade_symbols=seen_trade_symbols,
+            tracker=tracker,
+            risk_config=resolved_config,
+            sector_resolver=sector_resolver,
             execute=execute,
             time_in_force=time_in_force,
             allow_duplicate=allow_duplicate,
-            id_suffix=item_suffix,
+            suffix=suffix,
             require_clean_critic=require_clean_critic,
             snapshot_context=snapshot_context,
         )
-        results.append(item_result)
+    else:
+        results = _execute_ranked_slots(
+            signals,
+            broker=broker,
+            broker_context=broker_context,
+            tracker=tracker,
+            risk_config=resolved_config,
+            sector_resolver=sector_resolver,
+            execute=execute,
+            time_in_force=time_in_force,
+            allow_duplicate=allow_duplicate,
+            suffix=suffix,
+            require_clean_critic=require_clean_critic,
+            snapshot_context=snapshot_context,
+        )
 
+    risk_after = tracker.to_snapshot() if resolved_config.has_active_governance else None
     return ExecutionReport(
         mode="execute" if execute else "dry_run",
         broker_checked=broker_context.checked,
         results=tuple(results),
         notes=tuple(notes),
+        portfolio_risk_before=broker_context.risk_snapshot,
+        portfolio_risk_after=risk_after,
     )
 
 
@@ -145,8 +275,11 @@ def render_execution_report(report: ExecutionReport) -> str:
     lines = [
         f"Mode: {report.mode} | Broker duplicate check: {'yes' if report.broker_checked else 'skipped'}",
     ]
-    for note in report.notes:
-        lines.append(f"Note: {note}")
+    if report.portfolio_risk_before is not None:
+        lines.extend(render_portfolio_risk_lines(report.portfolio_risk_before, title="Portfolio Risk (Before)"))
+    if report.portfolio_risk_after is not None:
+        lines.extend(render_portfolio_risk_lines(report.portfolio_risk_after, title="Portfolio Risk (After)"))
+    lines.extend(f"Note: {note}" for note in report.notes)
 
     if not report.results:
         lines.append("No Forseti signals to evaluate.")
@@ -154,20 +287,80 @@ def render_execution_report(report: ExecutionReport) -> str:
 
     for item in report.results:
         lines.extend(_render_item_lines(item))
-
     lines.extend(_render_backtest_snapshots_lines(report.results))
-
-    if report.mode == "dry_run" and any(item.outcome == "dry_run" for item in report.results):
-        lines.append("Dry-run only: pass --execute to submit these bracket orders to Alpaca Paper Trading.")
-    if report.mode == "execute" and any(item.outcome == "submitted" for item in report.results):
-        lines.append("Submitted orders appear automatically in TradingView when connected to your Alpaca Paper account.")
+    lines.extend(_render_execution_footer(report))
     return redact_public_text("\n".join(lines) + "\n")
+
+
+def _render_execution_footer(report: ExecutionReport) -> list[str]:
+    if report.mode == "dry_run" and any(item.outcome == "dry_run" for item in report.results):
+        return ["Dry-run only: pass --execute to submit these bracket orders to Alpaca Paper Trading."]
+    if report.mode == "execute" and any(item.outcome == "submitted" for item in report.results):
+        return ["Submitted orders appear automatically in TradingView when connected to your Alpaca Paper account."]
+    return []
+
+
+def render_portfolio_risk_lines(
+    snapshot: PortfolioRiskSnapshot,
+    *,
+    title: str = "Portfolio Risk",
+    config: PortfolioRiskConfig | None = None,
+) -> list[str]:
+    """Render a redacted text summary of a PortfolioRiskSnapshot (no account_number or URLs)."""
+    heat_cap_label = (
+        f" / cap {format_decimal(config.max_portfolio_heat_pct * Decimal('100'))}%"
+        if config is not None and config.max_portfolio_heat_pct is not None
+        else ""
+    )
+    pos_cap_label = (
+        f" / max {config.max_open_positions}"
+        if config is not None and config.max_open_positions is not None
+        else ""
+    )
+    throttle_label = (
+        f"ACTIVE ({snapshot.drawdown_throttle_mode})"
+        if snapshot.drawdown_throttle_active
+        else "inactive"
+    )
+    heat_pct_text = format_decimal(snapshot.total_heat_pct * Decimal("100"))
+    lines = [
+        f"{title}:",
+        (
+            f"  Equity: ${snapshot.equity_usd:.2f} | Peak: ${snapshot.peak_equity_usd:.2f} | "
+            f"Drawdown: ${snapshot.drawdown_usd:.2f} ({format_decimal(snapshot.drawdown_pct * Decimal('100'))}%) | "
+            f"Throttle: {throttle_label}"
+        ),
+        (
+            f"  Heat: ${snapshot.total_heat_usd:.2f} ({heat_pct_text}%{heat_cap_label}) | "
+            f"Slots: {snapshot.active_slots_count}{pos_cap_label} "
+            f"(positions={snapshot.open_positions_count}, open_entry_orders={snapshot.open_entry_orders_count})"
+        ),
+    ]
+    if snapshot.exceeds_phase1_cap:
+        lines.append(
+            f"  Advisory: exceeds Phase-1 €{snapshot.phase1_drawdown_cap_eur:.2f} cap "
+            f"(drawdown=${snapshot.drawdown_usd:.2f}, total_heat=${snapshot.total_heat_usd:.2f})."
+        )
+    if snapshot.unbracketed_positions:
+        lines.append(f"  Unbracketed positions (fallback stop): {', '.join(snapshot.unbracketed_positions)}")
+    if snapshot.unbracketed_orders:
+        lines.append(f"  Unbracketed entry orders (fallback stop): {', '.join(snapshot.unbracketed_orders)}")
+    for sector, summary in sorted(snapshot.by_sector.items()):
+        lines.append(
+            f"  Sector [{sector}]: slots={summary.active_slots} "
+            f"(pos={summary.open_positions}, ord={summary.open_entry_orders}) "
+            f"heat=${summary.heat_usd:.2f} ({format_decimal(summary.heat_pct * Decimal('100'))}%)"
+        )
+    return lines
 
 
 def render_account_status(
     account: PaperAccount,
     positions: Sequence[PaperPosition],
     orders: Sequence[PaperOrder],
+    *,
+    portfolio_risk: PortfolioRiskSnapshot | None = None,
+    risk_config: PortfolioRiskConfig | None = None,
 ) -> str:
     """Render a human-readable snapshot of Alpaca Paper account balances, positions, and open orders."""
     lines = [
@@ -197,6 +390,8 @@ def render_account_status(
             f"  {order.symbol}: {order.side.upper()} {order.qty} {order.order_type} "
             f"{price_note}tif={order.time_in_force} status={order.status} id={order.order_id}"
         )
+    if portfolio_risk is not None:
+        lines.extend(render_portfolio_risk_lines(portfolio_risk, title="Portfolio Risk", config=risk_config))
     return "\n".join(lines) + "\n"
 
 
@@ -204,27 +399,92 @@ def _load_broker_context(
     broker: PaperBroker | None,
     *,
     execute: bool,
+    risk_config: PortfolioRiskConfig,
+    sector_resolver: _SectorResolver,
     notes: list[str],
 ) -> _BrokerContext:
     if broker is None:
         notes.append("Alpaca credentials not configured (or --skip-broker-check used); duplicate broker checks skipped.")
+        if risk_config.has_active_governance:
+            notes.append(
+                "Broker equity unavailable; equity-denominated heat/drawdown checks skipped "
+                "while slot ranking and count caps remain active."
+            )
         return _BrokerContext(checked=False, open_positions=set(), open_orders=set(), remaining_buying_power=None)
 
-    open_positions = {position.symbol for position in broker.list_open_positions() if position.qty != 0}
-    open_orders = {order.symbol for order in broker.list_open_orders()}
-    remaining_buying_power: Decimal | None = None
-
+    account = broker.get_account()
     if execute:
-        account = broker.get_account()
         _ensure_account_tradable(account)
-        remaining_buying_power = account.buying_power
+    else:
+        _warn_if_account_inactive(account, notes=notes)
+
+    positions = broker.list_open_positions()
+    orders = broker.list_open_orders()
+    open_positions = {position.symbol.upper() for position in positions if position.qty != 0}
+    open_orders = {order.symbol.upper() for order in orders}
+    remaining_buying_power = account.buying_power if execute else None
+
+    risk_snapshot = (
+        _build_initial_risk_snapshot(
+            account=account,
+            positions=positions,
+            orders=orders,
+            open_symbols=open_positions | open_orders,
+            execute=execute,
+            risk_config=risk_config,
+            sector_resolver=sector_resolver,
+            notes=notes,
+        )
+        if risk_config.has_active_governance
+        else None
+    )
 
     return _BrokerContext(
         checked=True,
         open_positions=open_positions,
         open_orders=open_orders,
         remaining_buying_power=remaining_buying_power,
+        risk_snapshot=risk_snapshot,
     )
+
+
+def _build_initial_risk_snapshot(
+    *,
+    account: PaperAccount,
+    positions: Sequence[PaperPosition],
+    orders: Sequence[PaperOrder],
+    open_symbols: set[str],
+    execute: bool,
+    risk_config: PortfolioRiskConfig,
+    sector_resolver: _SectorResolver,
+    notes: list[str],
+) -> PortfolioRiskSnapshot:
+    stored_hwm = load_hwm_state(risk_config.hwm_state_path) if risk_config.hwm_state_path is not None else None
+    sector_resolver.prefetch_for_symbols(open_symbols)
+    risk_snapshot, risk_notes = build_portfolio_risk_snapshot(
+        account=account,
+        positions=positions,
+        open_orders=orders,
+        config=risk_config,
+        sector_by_ticker=sector_resolver.known_sectors(),
+        stored_hwm=stored_hwm,
+    )
+    notes.extend(risk_notes)
+    if risk_snapshot.exceeds_phase1_cap:
+        notes.append(
+            f"Phase-1 €{risk_snapshot.phase1_drawdown_cap_eur:.2f} cap advisory: "
+            f"drawdown=${risk_snapshot.drawdown_usd:.2f}, total_heat=${risk_snapshot.total_heat_usd:.2f}."
+        )
+    if execute and risk_config.hwm_state_path is not None and risk_snapshot.peak_equity_usd > 0:
+        save_hwm_state(risk_config.hwm_state_path, risk_snapshot.peak_equity_usd)
+    return risk_snapshot
+
+
+def _warn_if_account_inactive(account: PaperAccount, *, notes: list[str]) -> None:
+    if account.status.upper() != "ACTIVE":
+        notes.append(f"Warning: Alpaca Paper account status is '{account.status}', expected 'ACTIVE'.")
+    if account.account_blocked or account.trading_blocked:
+        notes.append("Warning: Alpaca Paper account is currently blocked from trading.")
 
 
 def _ensure_account_tradable(account: PaperAccount) -> None:
@@ -242,19 +502,125 @@ def _resolve_duplicate_suffix(allow_duplicate: bool, duplicate_suffix: str | Non
     return datetime.now(timezone.utc).strftime("dup%Y%m%dT%H%M%SZ")
 
 
-def _process_signal(
-    signal: TradeSignal,
+def _execute_input_order(
+    signals: Sequence[TradeSignal],
     *,
     broker: PaperBroker | None,
     broker_context: _BrokerContext,
-    seen_trade_symbols: set[str],
+    tracker: PortfolioAllocationTracker,
+    risk_config: PortfolioRiskConfig,
+    sector_resolver: _SectorResolver,
     execute: bool,
     time_in_force: TimeInForce,
     allow_duplicate: bool,
+    suffix: str | None,
+    require_clean_critic: bool,
+    snapshot_context: _BacktestSnapshotContext,
+) -> list[ExecutionItemResult]:
+    seen_trade_symbols: set[str] = set()
+    results: list[ExecutionItemResult] = []
+    for index, signal in enumerate(signals, start=1):
+        item_suffix = f"{suffix}-{index}" if suffix is not None else None
+        planned_or_skip = _prepare_candidate(
+            signal,
+            index=index,
+            broker_context=broker_context,
+            seen_trade_symbols=seen_trade_symbols,
+            time_in_force=time_in_force,
+            allow_duplicate=allow_duplicate,
+            id_suffix=item_suffix,
+            require_clean_critic=require_clean_critic,
+            risk_config=risk_config,
+            sector_resolver=sector_resolver,
+        )
+        if isinstance(planned_or_skip, ExecutionItemResult):
+            results.append(planned_or_skip)
+            continue
+        if not allow_duplicate:
+            seen_trade_symbols.add(planned_or_skip.plan.symbol)
+        results.append(
+            _execute_admitted_slot(
+                planned_or_skip,
+                broker=broker,
+                broker_context=broker_context,
+                tracker=tracker,
+                risk_config=risk_config,
+                execute=execute,
+                snapshot_context=snapshot_context,
+            )
+        )
+    return results
+
+
+def _execute_ranked_slots(
+    signals: Sequence[TradeSignal],
+    *,
+    broker: PaperBroker | None,
+    broker_context: _BrokerContext,
+    tracker: PortfolioAllocationTracker,
+    risk_config: PortfolioRiskConfig,
+    sector_resolver: _SectorResolver,
+    execute: bool,
+    time_in_force: TimeInForce,
+    allow_duplicate: bool,
+    suffix: str | None,
+    require_clean_critic: bool,
+    snapshot_context: _BacktestSnapshotContext,
+) -> list[ExecutionItemResult]:
+    seen_trade_symbols: set[str] = set()
+    pre_slot_results: list[ExecutionItemResult] = []
+    eligible: list[SlotCandidate] = []
+
+    for index, signal in enumerate(signals, start=1):
+        item_suffix = f"{suffix}-{index}" if suffix is not None else None
+        prepared = _prepare_candidate(
+            signal,
+            index=index,
+            broker_context=broker_context,
+            seen_trade_symbols=seen_trade_symbols,
+            time_in_force=time_in_force,
+            allow_duplicate=allow_duplicate,
+            id_suffix=item_suffix,
+            require_clean_critic=require_clean_critic,
+            risk_config=risk_config,
+            sector_resolver=sector_resolver,
+        )
+        if isinstance(prepared, ExecutionItemResult):
+            pre_slot_results.append(prepared)
+            continue
+        if not allow_duplicate:
+            seen_trade_symbols.add(prepared.plan.symbol)
+        eligible.append(prepared)
+
+    ranked = rank_trade_candidates(eligible, risk_config.slot_ranking)
+    ranked_results = [
+        _execute_admitted_slot(
+            candidate,
+            broker=broker,
+            broker_context=broker_context,
+            tracker=tracker,
+            risk_config=risk_config,
+            execute=execute,
+            snapshot_context=snapshot_context,
+        )
+        for candidate in ranked
+    ]
+    return [*ranked_results, *pre_slot_results]
+
+
+def _prepare_candidate(
+    signal: TradeSignal,
+    *,
+    index: int,
+    broker_context: _BrokerContext,
+    seen_trade_symbols: set[str],
+    time_in_force: TimeInForce,
+    allow_duplicate: bool,
     id_suffix: str | None,
-    require_clean_critic: bool = False,
-    snapshot_context: _BacktestSnapshotContext | None = None,
-) -> ExecutionItemResult:
+    require_clean_critic: bool,
+    risk_config: PortfolioRiskConfig,
+    sector_resolver: _SectorResolver,
+) -> SlotCandidate | ExecutionItemResult:
     planned = build_order_plan(signal, time_in_force=time_in_force, id_suffix=id_suffix)
     if isinstance(planned, SkippedSignal):
         outcome: ExecutionOutcome = "rejected" if planned.is_error else "skipped"
@@ -278,40 +644,110 @@ def _process_signal(
     if duplicate_skip is not None:
         return duplicate_skip
 
-    if _exceeds_buying_power(planned, broker_context.remaining_buying_power):
+    sector = (
+        sector_resolver.resolve(planned.symbol, signal_sector=signal.sector_tag)
+        if risk_config.has_active_governance
+        else (signal.sector_tag or "unknown")
+    )
+    score = (
+        compute_candidate_ranking_score(signal, planned, risk_config.slot_ranking)
+        if risk_config.has_active_governance
+        else None
+    )
+    return SlotCandidate(
+        index=index,
+        signal=signal,
+        plan=planned,
+        sector_tag=sector,
+        ranking_score=score if score is not None else Decimal("0"),
+    )
+
+
+def _execute_admitted_slot(
+    candidate: SlotCandidate,
+    *,
+    broker: PaperBroker | None,
+    broker_context: _BrokerContext,
+    tracker: PortfolioAllocationTracker,
+    risk_config: PortfolioRiskConfig,
+    execute: bool,
+    snapshot_context: _BacktestSnapshotContext,
+) -> ExecutionItemResult:
+    has_governance = risk_config.has_active_governance
+    ranking_score = candidate.ranking_score if has_governance else None
+    if has_governance:
+        slot_decision = evaluate_portfolio_slot(candidate, tracker=tracker, config=risk_config)
+        effective_plan = slot_decision.plan
+        drawdown_applied = slot_decision.drawdown_throttle_applied
+        candidate_heat: Decimal | None = slot_decision.candidate_heat_usd
+        if not slot_decision.admitted:
+            return ExecutionItemResult(
+                ticker=effective_plan.symbol,
+                outcome="skipped",
+                reason=slot_decision.skip_reason or "portfolio_cap_reached",
+                detail=slot_decision.skip_detail or "Skipped by portfolio risk gate.",
+                plan=effective_plan,
+                drawdown_throttle_applied=drawdown_applied,
+                ranking_score=ranking_score,
+                incremental_heat_usd=candidate_heat,
+            )
+    else:
+        effective_plan = candidate.plan
+        drawdown_applied = False
+        candidate_heat = None
+
+    if _exceeds_buying_power(effective_plan, broker_context.remaining_buying_power):
         return ExecutionItemResult(
-            ticker=planned.symbol,
+            ticker=effective_plan.symbol,
             outcome="rejected",
             reason="insufficient_buying_power",
             detail=(
-                f"Estimated order notional ${planned.estimated_notional_usd:.2f} exceeds remaining "
+                f"Estimated order notional ${effective_plan.estimated_notional_usd:.2f} exceeds remaining "
                 f"paper buying power ${broker_context.remaining_buying_power:.2f}."
             ),
-            plan=planned,
+            plan=effective_plan,
+            drawdown_throttle_applied=drawdown_applied,
+            ranking_score=ranking_score,
+            incremental_heat_usd=candidate_heat,
         )
 
     if not execute:
-        seen_trade_symbols.add(planned.symbol)
+        if has_governance:
+            tracker.record_accepted(
+                sector_tag=candidate.sector_tag,
+                candidate_heat_usd=candidate_heat if candidate_heat is not None else compute_plan_heat_usd(effective_plan),
+            )
         return ExecutionItemResult(
-            ticker=planned.symbol,
+            ticker=effective_plan.symbol,
             outcome="dry_run",
             reason="ready_to_submit",
             detail=(
-                f"BUY {planned.qty} {planned.symbol} LIMIT @ ${planned.limit_price:.2f} "
-                f"(SL=${planned.stop_loss_price:.2f}, TP1=${planned.take_profit_price:.2f}, "
-                f"tif={planned.time_in_force})."
+                f"BUY {effective_plan.qty} {effective_plan.symbol} LIMIT @ ${effective_plan.limit_price:.2f} "
+                f"(SL=${effective_plan.stop_loss_price:.2f}, TP1=${effective_plan.take_profit_price:.2f}, "
+                f"tif={effective_plan.time_in_force})."
             ),
-            plan=planned,
+            plan=effective_plan,
+            drawdown_throttle_applied=drawdown_applied,
+            ranking_score=ranking_score,
+            incremental_heat_usd=candidate_heat,
         )
 
     assert broker is not None
-    return _submit_plan(
-        planned,
+    result = _submit_plan(
+        effective_plan,
         broker=broker,
         broker_context=broker_context,
-        seen_trade_symbols=seen_trade_symbols,
         snapshot_context=snapshot_context,
+        drawdown_throttle_applied=drawdown_applied,
+        ranking_score=ranking_score,
+        incremental_heat_usd=candidate_heat,
     )
+    if result.outcome == "submitted" and has_governance:
+        tracker.record_accepted(
+            sector_tag=candidate.sector_tag,
+            candidate_heat_usd=candidate_heat if candidate_heat is not None else compute_plan_heat_usd(effective_plan),
+        )
+    return result
 
 
 def _check_critic_gate(
@@ -380,8 +816,10 @@ def _submit_plan(
     *,
     broker: PaperBroker,
     broker_context: _BrokerContext,
-    seen_trade_symbols: set[str],
     snapshot_context: _BacktestSnapshotContext | None = None,
+    drawdown_throttle_applied: bool = False,
+    ranking_score: Decimal | None = None,
+    incremental_heat_usd: Decimal | None = None,
 ) -> ExecutionItemResult:
     try:
         submitted = broker.submit_bracket_order(plan)
@@ -392,9 +830,11 @@ def _submit_plan(
             reason="broker_order_rejected",
             detail=str(exc),
             plan=plan,
+            drawdown_throttle_applied=drawdown_throttle_applied,
+            ranking_score=ranking_score,
+            incremental_heat_usd=incremental_heat_usd,
         )
 
-    seen_trade_symbols.add(plan.symbol)
     if broker_context.remaining_buying_power is not None:
         broker_context.remaining_buying_power -= plan.estimated_notional_usd
 
@@ -417,6 +857,9 @@ def _submit_plan(
         backtest_snapshot=backtest_snapshot,
         backtest_warning=backtest_warning,
         pending_snapshot_path=pending_path,
+        drawdown_throttle_applied=drawdown_throttle_applied,
+        ranking_score=ranking_score,
+        incremental_heat_usd=incremental_heat_usd,
     )
 
 
@@ -426,6 +869,7 @@ def build_trade_snapshot_request(
     submitted: SubmittedOrder,
     account_mode: AccountMode,
     as_of_date: date | None,
+    strategy_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a redacted TradeBacktestSnapshotRequest payload from an accepted broker order."""
     client_order_id = submitted.client_order_id or plan.client_order_id
@@ -441,6 +885,8 @@ def build_trade_snapshot_request(
         "order_plan": plan.to_summary_dict(),
         "submitted_at": datetime.now(timezone.utc).isoformat(),
     }
+    if strategy_config is not None:
+        raw_payload["strategy_config"] = dict(strategy_config)
     return dict(sanitize_snapshot_payload(raw_payload))
 
 
@@ -458,6 +904,7 @@ def _persist_order_backtest_snapshot(
         submitted=submitted,
         account_mode=snapshot_context.account_mode,
         as_of_date=snapshot_context.as_of_date,
+        strategy_config=snapshot_context.strategy_config,
     )
     client_order_id = str(request_payload["client_order_id"])
     try:

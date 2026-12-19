@@ -77,6 +77,13 @@ class ForsetiApiClient:
             raise ForsetiApiError("GET /screening returned a non-object JSON payload.")
         return payload
 
+    def list_universe(self) -> dict[str, Any]:
+        """Call GET /universe and return the parsed JSON response."""
+        payload = self._request_json("GET", "/universe")
+        if not isinstance(payload, dict):
+            raise ForsetiApiError("GET /universe returned a non-object JSON payload.")
+        return payload
+
     def persist_trade_snapshot(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Call POST /backtests/trade-snapshots to persist a trade-time backtest snapshot."""
         response_payload = self._request_json("POST", "/backtests/trade-snapshots", json_body=payload)

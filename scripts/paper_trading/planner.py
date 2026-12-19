@@ -193,6 +193,57 @@ def build_order_plan(
     )
 
 
+def scale_order_plan(
+    plan: BracketOrderPlan,
+    *,
+    multiplier: Decimal,
+    id_suffix: str = "dd",
+) -> BracketOrderPlan | None:
+    """Scale a BracketOrderPlan's share count by multiplier, returning None if < 1 whole share."""
+    if plan.qty < 1 or multiplier <= 0:
+        return None
+    scaled_qty = int((Decimal(plan.qty) * multiplier).to_integral_value(rounding=ROUND_FLOOR))
+    if scaled_qty < 1:
+        return None
+
+    scaled_position_size: Decimal | None = None
+    if plan.position_size_eur is not None:
+        scaled_position_size = (
+            plan.position_size_eur * Decimal(scaled_qty) / Decimal(plan.qty)
+        ).quantize(PRICE_PRECISION, rounding=ROUND_HALF_UP)
+
+    clean_suffix = _sanitize_order_id_segment(id_suffix)
+    suffix_token = f"-{clean_suffix}" if clean_suffix else ""
+    new_client_order_id = _append_scaled_order_id_suffix(plan.client_order_id, suffix_token)
+
+    return BracketOrderPlan(
+        symbol=plan.symbol,
+        qty=scaled_qty,
+        limit_price=plan.limit_price,
+        stop_loss_price=plan.stop_loss_price,
+        take_profit_price=plan.take_profit_price,
+        time_in_force=plan.time_in_force,
+        client_order_id=new_client_order_id,
+        entry_range=plan.entry_range,
+        take_profit_2=plan.take_profit_2,
+        position_size_eur=scaled_position_size,
+        time_stop_at=plan.time_stop_at,
+        trace_id=plan.trace_id,
+        warnings=plan.warnings,
+    )
+
+
+def _append_scaled_order_id_suffix(client_order_id: str, suffix_token: str) -> str:
+    if not suffix_token or client_order_id.endswith(suffix_token):
+        return client_order_id[:MAX_CLIENT_ORDER_ID_LENGTH]
+    if len(client_order_id) + len(suffix_token) <= MAX_CLIENT_ORDER_ID_LENGTH:
+        return f"{client_order_id}{suffix_token}"
+    digest = hashlib.sha256(client_order_id.encode("utf-8")).hexdigest()[:8]
+    tail = f"-{digest}{suffix_token}"
+    max_prefix = MAX_CLIENT_ORDER_ID_LENGTH - len(tail)
+    return f"{client_order_id[:max_prefix]}{tail}"
+
+
 def compute_whole_shares(position_size_eur: Decimal, limit_price: Decimal) -> int:
     """Derive whole share quantity from Forseti's position_size_eur and entry_high limit price."""
     if position_size_eur <= 0 or limit_price <= 0:
@@ -246,6 +297,11 @@ def _parse_signal_item(raw: Any, *, generated_at: str | None) -> TradeSignal:
     raw_synthesizer = trace_payload.get("synthesizer_effect")
     synthesizer_payload: dict[str, Any] = raw_synthesizer if isinstance(raw_synthesizer, dict) else {}
     critic_raw = raw.get("critic_effect") or trace_payload.get("critic_effect")
+    raw_ranking_score = (
+        raw.get("ranking_score")
+        if raw.get("ranking_score") is not None
+        else raw.get("cross_sectional_score")
+    )
     return TradeSignal(
         ticker=ticker,
         decision=decision,
@@ -269,6 +325,7 @@ def _parse_signal_item(raw: Any, *, generated_at: str | None) -> TradeSignal:
         technical_signal=_extract_overall_signal(raw.get("technical_agent_effect")),
         synthesizer_fallback=_parse_optional_bool(synthesizer_payload.get("fallback_used")),
         estimated_cost_usd=_parse_lenient_decimal(trace_payload.get("estimated_cost_usd")),
+        ranking_score=_parse_lenient_decimal(raw_ranking_score),
     )
 
 

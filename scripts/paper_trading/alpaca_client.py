@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import urlparse
 
@@ -12,6 +12,7 @@ from scripts.paper_trading.models import (
     BracketOrderPlan,
     PaperAccount,
     PaperOrder,
+    PaperOrderLeg,
     PaperPosition,
     SubmittedOrder,
 )
@@ -128,6 +129,7 @@ class AlpacaPaperClient:
             portfolio_value=Decimal(str(payload.get("portfolio_value", "0"))),
             trading_blocked=bool(payload.get("trading_blocked", False)),
             account_blocked=bool(payload.get("account_blocked", False)),
+            last_equity=_optional_decimal(payload.get("last_equity")),
         )
 
     def list_open_positions(self) -> list[PaperPosition]:
@@ -155,18 +157,7 @@ class AlpacaPaperClient:
         if not isinstance(payload, list):
             raise AlpacaApiError("GET /v2/orders returned a non-list JSON payload.")
         return [
-            PaperOrder(
-                order_id=str(item.get("id", "")),
-                client_order_id=str(item.get("client_order_id", "")),
-                symbol=str(item["symbol"]).upper(),
-                side=str(item.get("side", "")),
-                order_type=str(item.get("type", "")),
-                qty=str(item.get("qty", "0")),
-                status=str(item.get("status", "")),
-                time_in_force=str(item.get("time_in_force", "")),
-                limit_price=_optional_str(item.get("limit_price")),
-                stop_price=_optional_str(item.get("stop_price")),
-            )
+            _parse_open_order(item)
             for item in payload
             if isinstance(item, dict) and item.get("symbol")
         ]
@@ -237,3 +228,55 @@ def _optional_str(value: Any) -> str | None:
         return None
     text = str(value).strip()
     return text if text else None
+
+
+def _optional_decimal(value: Any) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+def _parse_open_order(item: dict[str, Any]) -> PaperOrder:
+    return PaperOrder(
+        order_id=str(item.get("id", "")),
+        client_order_id=str(item.get("client_order_id", "")),
+        symbol=str(item["symbol"]).upper(),
+        side=str(item.get("side", "")),
+        order_type=str(item.get("type", "")),
+        qty=str(item.get("qty") or "0"),
+        status=str(item.get("status", "")),
+        time_in_force=str(item.get("time_in_force", "")),
+        limit_price=_optional_str(item.get("limit_price")),
+        stop_price=_optional_str(item.get("stop_price")),
+        filled_qty=str(item.get("filled_qty") or "0"),
+        order_class=_optional_str(item.get("order_class")),
+        legs=_parse_order_legs(item.get("legs"), fallback_symbol=str(item["symbol"]).upper()),
+    )
+
+
+def _parse_order_legs(raw_legs: Any, *, fallback_symbol: str) -> tuple[PaperOrderLeg, ...]:
+    if not isinstance(raw_legs, list):
+        return ()
+    legs: list[PaperOrderLeg] = []
+    for raw in raw_legs:
+        if not isinstance(raw, dict):
+            continue
+        symbol = str(raw.get("symbol") or fallback_symbol).upper()
+        legs.append(
+            PaperOrderLeg(
+                order_id=str(raw.get("id", "")),
+                symbol=symbol,
+                side=str(raw.get("side", "")),
+                order_type=str(raw.get("type", "")),
+                qty=str(raw.get("qty") or ""),
+                status=str(raw.get("status", "")),
+                filled_qty=str(raw.get("filled_qty") or "0"),
+                limit_price=_optional_str(raw.get("limit_price")),
+                stop_price=_optional_str(raw.get("stop_price")),
+            )
+        )
+    return tuple(legs)

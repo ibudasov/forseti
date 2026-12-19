@@ -61,8 +61,48 @@ Default `time_in_force` is `gtc` (configurable via `tif=day` / `--time-in-force 
 - **Buying-power check:** On `--execute`, verifies the paper account is `ACTIVE`
   and unblocked, and checks estimated notional cost against remaining buying
   power across a batch.
+- **Portfolio risk governance (`#310`):** Before admitting new trades, builds a
+  live broker-backed `PortfolioRiskSnapshot` from `GET /v2/account`,
+  `GET /v2/positions`, `GET /v2/orders?status=open&nested=true`, and
+  `Security.sector_tag` (`GET /screening` or lazy `GET /universe`), enforcing
+  portfolio heat, sector, position-count, and drawdown-throttle caps after
+  deterministic slot ranking.
 
-## 4. Usage (Docker Compose)
+## 4. Portfolio Risk Engine (`#310`)
+
+`scripts/paper_trading` enforces deterministic portfolio-level risk controls by
+default in CLI runs and `run_screen_and_trade`:
+
+| Env Var | CLI Override | Default | Description |
+| --- | --- | --- | --- |
+| `PAPER_MAX_PORTFOLIO_HEAT_PCT` | `--max-heat-pct` | `0.06` | Max total open stop-risk (`total_heat_usd / equity`). Set `none` or `""` to disable. |
+| `PAPER_MAX_POSITIONS_PER_SECTOR` | `--max-sector-positions` | `2` | Max active slots (open positions + open entry orders) per `SectorTag`. Set `none` or `""` to disable. |
+| `PAPER_MAX_SECTOR_HEAT_PCT` | `--max-sector-heat-pct` | *(unset)* | Optional max portfolio heat ratio `(0, 1]` per sector. |
+| `PAPER_MAX_OPEN_POSITIONS` | `--max-open-positions` | `6` | Max concurrent active portfolio slots. Set `none` or `""` to disable. |
+| `PAPER_SLOT_RANKING` | `--slot-ranking` | `risk_reward_x_confidence` | Candidate ranking mode (`risk_reward_x_confidence`, `confidence_desc`, `risk_reward_desc`, `ticker_asc`, `input_order`). |
+| `PAPER_DRAWDOWN_THROTTLE_PCT` | `--drawdown-throttle-pct` | `0.05` | Drawdown ratio `(0, 1)` from peak equity activating throttle. |
+| `PAPER_DRAWDOWN_THROTTLE_USD` | `--drawdown-throttle-usd` | *(unset)* | Optional absolute drawdown USD (`> 0`) threshold. |
+| `PAPER_DRAWDOWN_THROTTLE_MODE` | `--drawdown-throttle-mode` | `scale_risk` | `scale_risk` scales planned `qty` by `PAPER_DRAWDOWN_RISK_MULTIPLIER`; `halt` skips new entries. |
+| `PAPER_DRAWDOWN_RISK_MULTIPLIER` | `--drawdown-risk-multiplier` | `0.5` | Whole-share multiplier `(0, 1]` under `scale_risk`. |
+| `PAPER_UNBRACKETED_STOP_FALLBACK_PCT` | *(env)* | `0.15` | Conservative fallback risk fraction when an open position or entry order lacks a protective stop leg. |
+| `PAPER_PHASE1_DRAWDOWN_CAP_EUR` | *(env)* | `1000.00` | Phase-1 risk benchmark forwarded to `strategy_config` and surfaced as `exceeds_phase1_cap` advisory. |
+| `PAPER_EQUITY_HWM_USD` | `--peak-equity` | *(unset)* | Optional explicit peak equity USD baseline (recommended on stateless CI runners). |
+| `PAPER_EQUITY_HWM_FILE` | `--hwm-file` | *(unset)* | Optional redacted JSON high-water-mark file (read-only in `--status`/dry-run; atomic `os.replace` on `--execute`). |
+
+Pass `--no-portfolio-caps` to disable all caps and slot ranking for an ad-hoc run.
+
+### Slot Ranking & Machine-Readable Skip Reasons
+
+1. Pre-slot checks (`build_order_plan`, Critic gate, broker/batch duplicate checks) run first in original input order.
+2. Remaining `trade` candidates are ranked deterministically (`ranking_score` when supplied, else `risk_reward * confidence`, tie-broken by `-risk_reward`, `-confidence`, `ticker` ascending).
+3. Each ranked slot is evaluated against:
+   - Drawdown throttle (`drawdown_throttle_active`)
+   - Concurrent slot cap (`max_open_positions_reached`)
+   - Per-sector count & heat caps (`sector_cap_reached`)
+   - Total portfolio stop-risk heat cap (`portfolio_heat_cap_reached`)
+   - Remaining buying power (`insufficient_buying_power`)
+
+## 5. Usage (Docker Compose)
 
 Preview (dry-run) from a running local API (`make up`):
 
@@ -102,7 +142,7 @@ make paper-status
 make paper-status json=1
 ```
 
-## 5. Automated Two-Stage Screening & GitHub Actions Schedule
+## 6. Automated Two-Stage Screening & GitHub Actions Schedule
 
 To run the full two-stage loop (`GET /screening?verbose=true` ->
 `POST /analyze?include_trace=true` on deterministic `trade` candidates ->
