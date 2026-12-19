@@ -106,6 +106,13 @@ class ForsetiApiClient:
             raise ForsetiApiError("GET /screening returned a non-object JSON payload.")
         return payload
 
+    def list_universe(self) -> dict[str, Any]:
+        """Call GET /universe and return the parsed JSON response."""
+        payload = self._request_json("GET", "/universe")
+        if not isinstance(payload, dict):
+            raise ForsetiApiError("GET /universe returned a non-object JSON payload.")
+        return payload
+
     def get_latest_macro(self) -> MacroSnapshot | None:
         """Call GET /macro/latest and return a MacroSnapshot, or None on 404 / null eur_usd."""
         try:

@@ -1,6 +1,7 @@
 """Automated two-stage cloud screening -> enforced analysis -> Alpaca Paper Trading workflow."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -24,6 +25,8 @@ from scripts.paper_trading.models import (
     LifecycleReport,
     PaperOrder,
     PaperPosition,
+    PortfolioRiskConfig,
+    PortfolioRiskSnapshot,
     ScreeningSummary,
     SubmittedOrder,
     TimeInForce,
@@ -37,7 +40,13 @@ from scripts.paper_trading.planner import (
     extract_screening_summary,
     parse_forseti_payload,
 )
-from scripts.paper_trading.runner import ForsetiBacktestClient, PaperBroker, execute_signals
+from scripts.paper_trading.portfolio_risk import build_portfolio_risk_snapshot, load_hwm_state, save_hwm_state
+from scripts.paper_trading.runner import (
+    ForsetiBacktestClient,
+    PaperBroker,
+    execute_signals,
+    resolve_universe_sectors,
+)
 
 ET_ZONE = ZoneInfo("America/New_York")
 
@@ -156,6 +165,8 @@ def run_screen_and_trade(
     account_mode: AccountMode = "paper",
     as_of_date: date | None = None,
     pending_snapshot_dir: Path | None = None,
+    risk_config: PortfolioRiskConfig | None = None,
+    sector_by_ticker: Mapping[str, str] | None = None,
     split_tp2: bool = False,
     tp1_partial_exit_pct: Decimal = Decimal("0.5"),
     trailing_stop_policy: Literal["none", "breakeven_after_tp1"] = "none",
@@ -169,6 +180,7 @@ def run_screen_and_trade(
     timestamp = now_utc or datetime.now(timezone.utc)
     trading_date_et = timestamp.astimezone(ET_ZONE).date()
     mode: Literal["dry_run", "execute"] = "execute" if execute else "dry_run"
+    resolved_config = risk_config if risk_config is not None else PortfolioRiskConfig.from_env()
 
     if trading_days_only and not trading_day_checker(trading_date_et):
         return DetailedAutoRunReport(
@@ -203,10 +215,19 @@ def run_screen_and_trade(
         notes=notes,
     )
     screening = extract_screening_summary(screening_payload)
+    merged_sectors = _merge_screening_sectors(screening_payload, sector_by_ticker=sector_by_ticker)
 
     if not screening.trade_candidates:
         notes.append("No deterministic trade candidates from /screening; skipped /analyze and order submission.")
         account_after = _capture_account_snapshot(broker, notes)
+        risk_snapshot = _capture_zero_candidate_risk_snapshot(
+            broker=broker,
+            forseti=forseti,
+            execute=execute,
+            config=resolved_config,
+            sector_by_ticker=merged_sectors,
+            notes=notes,
+        )
         attribution = _build_attribution_safely(
             broker=broker,
             account_after=account_after,
@@ -223,6 +244,8 @@ def run_screen_and_trade(
             screening=screening,
             account_after=account_after,
             notes=tuple(notes),
+            portfolio_risk_before=risk_snapshot,
+            portfolio_risk_after=risk_snapshot,
             lifecycle_report=lifecycle_report,
             attribution=attribution,
         )
@@ -245,6 +268,8 @@ def run_screen_and_trade(
         account_mode=account_mode,
         as_of_date=as_of_date,
         pending_snapshot_dir=pending_snapshot_dir,
+        risk_config=resolved_config,
+        sector_by_ticker=merged_sectors,
         split_tp2=split_tp2,
         tp1_partial_exit_pct=tp1_partial_exit_pct,
     )
@@ -267,6 +292,8 @@ def run_screen_and_trade(
         execution_report=execution_report,
         account_after=account_after,
         notes=tuple(notes),
+        portfolio_risk_before=execution_report.portfolio_risk_before,
+        portfolio_risk_after=execution_report.portfolio_risk_after,
         lifecycle_report=lifecycle_report,
         attribution=attribution,
     )
@@ -286,32 +313,179 @@ def render_auto_markdown(report: AutoRunReport) -> str:
         lines.extend(["", f"> Skipped (`{report.skip_reason}`): XNYS market closed on `{report.trading_date_et}`."])
         return redact_public_text("\n".join(lines) + "\n")
 
+    lines.extend(_render_auto_sections(report))
+    return redact_public_text("\n".join(lines) + "\n")
+
+
+def _render_auto_sections(report: AutoRunReport) -> list[str]:
+    lines: list[str] = []
     lifecycle_report: LifecycleReport | None = getattr(report, "lifecycle_report", None)
     if lifecycle_report is not None:
         lines.extend(_render_lifecycle_markdown(lifecycle_report))
-
     if report.screening is not None:
         lines.extend(_render_screening_markdown(report.screening))
     if report.analyzed_signals:
         lines.extend(_render_analysis_markdown(report.analyzed_signals))
+    lines.extend(_render_report_portfolio_risk_section(report))
     if report.execution_report is not None:
         lines.extend(_render_execution_markdown(report.execution_report.results))
         lines.extend(_render_backtest_snapshots_markdown(report.execution_report.results))
     if report.account_after is not None:
         lines.extend(_render_account_markdown(report.account_after))
-
     attribution: AttributionSummary | None = getattr(report, "attribution", None)
     if attribution is not None:
         lines.extend(_render_attribution_markdown(attribution))
-
-    all_notes = [
-        *(report.execution_report.notes if report.execution_report is not None else ()),
-        *report.notes,
-    ]
+    all_notes = _collect_auto_notes(report)
     if all_notes:
         lines.extend(["", "### Notes", *[f"- {note}" for note in all_notes]])
+    return lines
 
-    return redact_public_text("\n".join(lines) + "\n")
+
+def _render_report_portfolio_risk_section(report: AutoRunReport) -> list[str]:
+    risk_before = report.portfolio_risk_before
+    risk_after = report.portfolio_risk_after
+    if report.execution_report is not None:
+        risk_before = risk_before or report.execution_report.portfolio_risk_before
+        risk_after = risk_after or report.execution_report.portfolio_risk_after
+    if risk_before is None and risk_after is None:
+        return []
+    return _render_portfolio_risk_markdown(risk_before=risk_before, risk_after=risk_after)
+
+
+def _collect_auto_notes(report: AutoRunReport) -> list[str]:
+    exec_notes = report.execution_report.notes if report.execution_report is not None else ()
+    return [*exec_notes, *report.notes]
+
+
+def _merge_screening_sectors(
+    screening_payload: Mapping[str, Any],
+    *,
+    sector_by_ticker: Mapping[str, str] | None,
+) -> dict[str, str]:
+    merged: dict[str, str] = {}
+    for sig in parse_forseti_payload(screening_payload):
+        if sig.sector_tag:
+            merged[sig.ticker] = sig.sector_tag
+    if sector_by_ticker:
+        for ticker, sector in sector_by_ticker.items():
+            if ticker.strip() and sector.strip():
+                merged[ticker.strip().upper()] = sector.strip()
+    return merged
+
+
+def _capture_zero_candidate_risk_snapshot(
+    *,
+    broker: PaperBroker | None,
+    forseti: ForsetiReader,
+    execute: bool,
+    config: PortfolioRiskConfig,
+    sector_by_ticker: Mapping[str, str],
+    notes: list[str],
+) -> PortfolioRiskSnapshot | None:
+    if broker is None or not config.has_active_governance:
+        return None
+    try:
+        account = broker.get_account()
+        positions = broker.list_open_positions()
+        orders = broker.list_open_orders()
+    except (AlpacaApiError, httpx.HTTPError):
+        return None
+
+    sectors = _resolve_zero_candidate_sectors(forseti, positions=positions, orders=orders, initial=sector_by_ticker)
+    stored_hwm = load_hwm_state(config.hwm_state_path) if config.hwm_state_path is not None else None
+    snapshot, risk_notes = build_portfolio_risk_snapshot(
+        account=account,
+        positions=positions,
+        open_orders=orders,
+        config=config,
+        sector_by_ticker=sectors,
+        stored_hwm=stored_hwm,
+    )
+    notes.extend(risk_notes)
+    if execute and config.hwm_state_path is not None and snapshot.peak_equity_usd > 0:
+        save_hwm_state(config.hwm_state_path, snapshot.peak_equity_usd)
+    return snapshot
+
+
+def _resolve_zero_candidate_sectors(
+    forseti: ForsetiReader,
+    *,
+    positions: Sequence[Any],
+    orders: Sequence[Any],
+    initial: Mapping[str, str],
+) -> dict[str, str]:
+    sectors = dict(initial)
+    active_symbols = {p.symbol.upper() for p in positions if p.qty != 0}
+    for order in orders:
+        active_symbols.add(order.symbol.upper())
+    if any(sym not in sectors for sym in active_symbols):
+        for sym, sec in resolve_universe_sectors(forseti).items():
+            sectors.setdefault(sym, sec)
+    return sectors
+
+
+def _render_portfolio_risk_markdown(
+    *,
+    risk_before: PortfolioRiskSnapshot | None,
+    risk_after: PortfolioRiskSnapshot | None,
+) -> list[str]:
+    primary = risk_after or risk_before
+    if primary is None:
+        return []
+    throttle_text = f"ACTIVE (`{primary.drawdown_throttle_mode}`)" if primary.drawdown_throttle_active else "inactive"
+    lines = [
+        "",
+        "### Portfolio Risk",
+        (
+            f"- **Equity:** `${primary.equity_usd:.2f}` | **Peak:** `${primary.peak_equity_usd:.2f}` | "
+            f"**Drawdown:** `${primary.drawdown_usd:.2f}` (`{format_decimal(primary.drawdown_pct * Decimal('100'))}%`) | "
+            f"**Throttle:** {throttle_text}"
+        ),
+        (
+            f"- **Total Heat:** `${primary.total_heat_usd:.2f}` "
+            f"(`{format_decimal(primary.total_heat_pct * Decimal('100'))}%`) | "
+            f"**Active Slots:** `{primary.active_slots_count}` "
+            f"(positions=`{primary.open_positions_count}`, open_entry_orders=`{primary.open_entry_orders_count}`)"
+        ),
+    ]
+    if risk_before is not None and risk_after is not None and risk_before != risk_after:
+        lines.append(
+            f"- **Pre-Batch Heat / Slots:** `${risk_before.total_heat_usd:.2f}` "
+            f"(`{format_decimal(risk_before.total_heat_pct * Decimal('100'))}%`) / `{risk_before.active_slots_count}`"
+        )
+    if primary.exceeds_phase1_cap:
+        lines.append(
+            f"- **Phase-1 €{primary.phase1_drawdown_cap_eur:.2f} Cap Advisory:** "
+            f"exceeds_phase1_cap=`true` (drawdown=`${primary.drawdown_usd:.2f}`, total_heat=`${primary.total_heat_usd:.2f}`)"
+        )
+    if primary.unbracketed_positions:
+        lines.append(
+            "- **Unbracketed Positions (fallback stop applied):** "
+            + ", ".join(f"`{sym}`" for sym in primary.unbracketed_positions)
+        )
+    if primary.unbracketed_orders:
+        lines.append(
+            "- **Unbracketed Entry Orders (fallback stop applied):** "
+            + ", ".join(f"`{sym}`" for sym in primary.unbracketed_orders)
+        )
+    if primary.by_sector:
+        lines.extend(_render_sector_risk_table(primary))
+    return lines
+
+
+def _render_sector_risk_table(snapshot: PortfolioRiskSnapshot) -> list[str]:
+    lines = [
+        "",
+        "| Sector | Open Positions | Open Entry Orders | Active Slots | Heat (USD) | Heat (%) |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for sector, summary in sorted(snapshot.by_sector.items()):
+        lines.append(
+            f"| `{sector}` | `{summary.open_positions}` | `{summary.open_entry_orders}` | "
+            f"`{summary.active_slots}` | `${summary.heat_usd:.2f}` | "
+            f"`{format_decimal(summary.heat_pct * Decimal('100'))}%` |"
+        )
+    return lines
 
 
 def _fetch_snapshots_safely(
@@ -761,6 +935,8 @@ def _render_execution_markdown(results: Sequence[ExecutionItemResult]) -> list[s
     ]
     for item in results:
         detail = item.detail
+        if item.drawdown_throttle_applied:
+            detail = f"{detail} (drawdown-scaled)"
         if item.plan is not None and item.outcome == "skipped":
             detail = (
                 f"{detail} Planned: BUY {item.plan.qty} @ ${item.plan.limit_price:.2f} "

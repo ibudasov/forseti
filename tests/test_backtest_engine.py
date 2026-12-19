@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from decimal import Decimal
 import socket
-from typing import Optional
+from typing import Any, Optional
 
 import pytest
 from pydantic import ValidationError
@@ -1240,6 +1240,597 @@ def test_resolve_fundamental_as_of_partial_observation_parity():
     assert resolved.debt_to_equity == Decimal("0.25")
     assert resolved.eps_trend == Decimal("0.12")
     assert resolved.margins is None
+
+
+def _make_310_contender_ticker(
+    *,
+    ticker: str,
+    sec_id: int,
+    sector_tag: str,
+    dates: list[date],
+    signal_idx: int,
+    spike_high: Decimal,
+    swing_low: Decimal | None = None,
+    omit_earnings: bool = False,
+    t1_bar: PriceBar | None = None,
+    t2_bar: PriceBar | None = None,
+    t3_bar: PriceBar | None = None,
+) -> TickerMarketData:
+    bars = _seed_signal_bars_with_high_tp1(
+        dates,
+        signal_idx=signal_idx,
+        security_id=sec_id,
+        spike_high=spike_high,
+    )
+    if swing_low is not None:
+        bars[signal_idx - 5] = PriceBar(
+            security_id=sec_id,
+            bar_date=dates[signal_idx - 5],
+            open=swing_low + Decimal("2.00"),
+            high=swing_low + Decimal("3.00"),
+            low=swing_low,
+            close=swing_low + Decimal("2.00"),
+            volume=1_500_000,
+        )
+    if t1_bar is not None:
+        bars[signal_idx + 1] = t1_bar
+    if t2_bar is not None:
+        bars[signal_idx + 2] = t2_bar
+    if t3_bar is not None:
+        bars[signal_idx + 3] = t3_bar
+
+    sig_close = Decimal(str(bars[signal_idx].close))
+    earnings = (
+        []
+        if omit_earnings
+        else [EarningsEvent(security_id=sec_id, report_date=dates[signal_idx] + timedelta(days=90), confirmed=True)]
+    )
+    return _make_ticker_data(
+        ticker=ticker,
+        sector_tag=sector_tag,
+        bars=bars,
+        features={dates[signal_idx]: _force_signal_feature(sec_id, dates[signal_idx], sig_close)},
+        earnings=earnings,
+        fundamentals=[_make_healthy_fundamental(sec_id, dates[0])],
+    )
+
+
+def _peak_sector_concurrent_positions(trades: list[Any], sector_tag: str) -> int:
+    events: list[tuple[date, int]] = []
+    for trade in trades:
+        if trade.sector_tag != sector_tag:
+            continue
+        events.append((trade.fill_date, 1))
+        if trade.exit_date is not None:
+            events.append((trade.exit_date, -1))
+    # Sort opens before closes on same date to measure peak concurrent intraday/close overlap
+    events.sort(key=lambda item: (item[0], -item[1]))
+    active = 0
+    peak = 0
+    for _, delta in events:
+        active += delta
+        peak = max(peak, active)
+    return peak
+
+
+def test_310_schema_validation_and_config_hash_parity():
+    base = BacktestStrategyConfig()
+    extended = BacktestStrategyConfig(
+        slot_ranking="risk_reward_x_confidence",
+        max_sector_heat_pct=Decimal("0.04"),
+        drawdown_throttle_pct=Decimal("0.05"),
+        drawdown_throttle_mode="scale_risk",
+        drawdown_risk_multiplier=Decimal("0.5"),
+    )
+    assert extended.slot_ranking == "risk_reward_x_confidence"
+    assert compute_strategy_config_hash(base) != compute_strategy_config_hash(extended)
+
+    for bad_kwargs in (
+        {"max_sector_heat_pct": Decimal("0")},
+        {"max_sector_heat_pct": Decimal("1.1")},
+        {"drawdown_throttle_pct": Decimal("0")},
+        {"drawdown_throttle_pct": Decimal("1.0")},
+        {"drawdown_risk_multiplier": Decimal("0")},
+        {"drawdown_risk_multiplier": Decimal("1.1")},
+        {"drawdown_throttle_mode": "invalid"},
+    ):
+        with pytest.raises(ValidationError):
+            BacktestStrategyConfig(**bad_kwargs)
+
+
+def test_310_risk_reward_x_confidence_ranking_and_sector_heat_cap():
+    dates = _weekday_dates(date(2025, 1, 2), 215)
+    signal_idx = 205
+    sig_close = Decimal("121.00")
+    limit_px = (sig_close * Decimal("1.02")).quantize(Decimal("0.01"))
+
+    def fill_bar(sec_id: int, bar_date: date) -> PriceBar:
+        return PriceBar(
+            security_id=sec_id,
+            bar_date=bar_date,
+            open=limit_px,
+            high=limit_px + Decimal("0.50"),
+            low=limit_px - Decimal("0.50"),
+            close=limit_px + Decimal("0.20"),
+            volume=1_500_000,
+        )
+
+    # BBB (ai, omit_earnings -> lower conf, huge spike_high=160 -> much higher R:R * conf)
+    # CCC (ai, with earnings -> higher conf, lower spike_high=136 -> lower R:R * conf)
+    # DDD (defence, with earnings, spike_high=140)
+    bbb = _make_310_contender_ticker(
+        ticker="BBB",
+        sec_id=1,
+        sector_tag="ai",
+        dates=dates,
+        signal_idx=signal_idx,
+        spike_high=Decimal("160.00"),
+        omit_earnings=True,
+        t1_bar=fill_bar(1, dates[signal_idx + 1]),
+    )
+    ccc = _make_310_contender_ticker(
+        ticker="CCC",
+        sec_id=2,
+        sector_tag="ai",
+        dates=dates,
+        signal_idx=signal_idx,
+        spike_high=Decimal("136.00"),
+        omit_earnings=False,
+        t1_bar=fill_bar(2, dates[signal_idx + 1]),
+    )
+    ddd = _make_310_contender_ticker(
+        ticker="DDD",
+        sec_id=3,
+        sector_tag="defence",
+        dates=dates,
+        signal_idx=signal_idx,
+        spike_high=Decimal("140.00"),
+        omit_earnings=True,
+        t1_bar=fill_bar(3, dates[signal_idx + 1]),
+    )
+    dataset = _make_dataset(
+        start_date=dates[signal_idx],
+        as_of_date=dates[signal_idx + 1],
+        tickers_data=[bbb, ccc, ddd],
+    )
+
+    conf_only = run_walk_forward_simulation(
+        dataset,
+        BacktestStrategyConfig(
+            account_size_eur=Decimal("25000.00"),
+            risk_percentage=Decimal("0.02"),
+            max_open_positions=1,
+            slot_ranking="confidence_desc",
+        ),
+    )
+    assert [trade.ticker for trade in conf_only.trades] == ["CCC"]
+
+    rr_x_conf = run_walk_forward_simulation(
+        dataset,
+        BacktestStrategyConfig(
+            account_size_eur=Decimal("25000.00"),
+            risk_percentage=Decimal("0.02"),
+            max_open_positions=1,
+            slot_ranking="risk_reward_x_confidence",
+        ),
+    )
+    assert [trade.ticker for trade in rr_x_conf.trades] == ["BBB"]
+
+    # max_portfolio_heat_pct=0.15 allows all 3 (~9.22% total), so CCC is skipped strictly by max_sector_heat_pct=0.04
+    sector_heat_res = run_walk_forward_simulation(
+        dataset,
+        BacktestStrategyConfig(
+            account_size_eur=Decimal("25000.00"),
+            risk_percentage=Decimal("0.03"),
+            max_portfolio_heat_pct=Decimal("0.15"),
+            max_sector_heat_pct=Decimal("0.04"),
+            max_positions_per_sector=3,
+            slot_ranking="risk_reward_x_confidence",
+        ),
+    )
+    assert sorted(trade.ticker for trade in sector_heat_res.trades) == ["BBB", "DDD"]
+
+
+def test_310_drawdown_throttle_pct_halt_vs_scale_risk():
+    dates = _weekday_dates(date(2025, 1, 2), 215)
+    signal_idx = 205
+    sig_close = Decimal("121.00")
+    limit_px = (sig_close * Decimal("1.02")).quantize(Decimal("0.01"))
+
+    # AAA fills on t+1, drops on t+1 close causing >= 1% portfolio drawdown, then recovers on t+2
+    aaa = _make_310_contender_ticker(
+        ticker="AAA",
+        sec_id=1,
+        sector_tag="ai",
+        dates=dates,
+        signal_idx=signal_idx,
+        spike_high=Decimal("175.00"),
+        swing_low=Decimal("90.00"),
+        t1_bar=PriceBar(
+            security_id=1,
+            bar_date=dates[signal_idx + 1],
+            open=limit_px,
+            high=limit_px + Decimal("0.20"),
+            low=limit_px - Decimal("11.00"),
+            close=limit_px - Decimal("10.00"),
+            volume=1_500_000,
+        ),
+        t2_bar=PriceBar(
+            security_id=1,
+            bar_date=dates[signal_idx + 2],
+            open=limit_px - Decimal("10.00"),
+            high=limit_px + Decimal("2.50"),
+            low=limit_px - Decimal("10.50"),
+            close=limit_px + Decimal("2.00"),
+            volume=1_500_000,
+        ),
+        t3_bar=PriceBar(
+            security_id=1,
+            bar_date=dates[signal_idx + 3],
+            open=limit_px + Decimal("2.00"),
+            high=limit_px + Decimal("2.50"),
+            low=limit_px,
+            close=limit_px + Decimal("2.20"),
+            volume=1_500_000,
+        ),
+    )
+
+    # BBB misses on t+1 (low > limit_px), eligible on t+2 (under drawdown!) and t+3 (recovered)
+    bbb_bars = _seed_signal_bars_with_high_tp1(dates, signal_idx=signal_idx, security_id=2, spike_high=Decimal("175.00"))
+    bbb_bars[signal_idx - 5] = PriceBar(
+        security_id=2,
+        bar_date=dates[signal_idx - 5],
+        open=Decimal("92.00"),
+        high=Decimal("93.00"),
+        low=Decimal("90.00"),
+        close=Decimal("92.00"),
+        volume=1_500_000,
+    )
+    bbb_bars[signal_idx + 1] = PriceBar(
+        security_id=2,
+        bar_date=dates[signal_idx + 1],
+        open=limit_px + Decimal("2.00"),
+        high=limit_px + Decimal("2.50"),
+        low=limit_px + Decimal("1.00"),
+        close=sig_close,
+        volume=1_500_000,
+    )
+    bbb_bars[signal_idx + 2] = PriceBar(
+        security_id=2,
+        bar_date=dates[signal_idx + 2],
+        open=limit_px,
+        high=limit_px + Decimal("0.50"),
+        low=limit_px - Decimal("0.50"),
+        close=sig_close,
+        volume=1_500_000,
+    )
+    bbb_bars[signal_idx + 3] = PriceBar(
+        security_id=2,
+        bar_date=dates[signal_idx + 3],
+        open=limit_px,
+        high=limit_px + Decimal("0.50"),
+        low=limit_px - Decimal("0.50"),
+        close=limit_px + Decimal("0.20"),
+        volume=1_500_000,
+    )
+    bbb = _make_ticker_data(
+        ticker="BBB",
+        sector_tag="defence",
+        bars=bbb_bars,
+        features={
+            dates[signal_idx]: _force_signal_feature(2, dates[signal_idx], sig_close),
+            dates[signal_idx + 1]: TechnicalFeature(
+                security_id=2,
+                as_of_date=dates[signal_idx + 1],
+                rsi_14=Decimal("78.0000"),
+                sma_50=sig_close - Decimal("5.00"),
+                sma_200=sig_close - Decimal("10.00"),
+                volume_trend=Decimal("1.5000"),
+            ),
+            dates[signal_idx + 2]: TechnicalFeature(
+                security_id=2,
+                as_of_date=dates[signal_idx + 2],
+                rsi_14=Decimal("78.0000"),
+                sma_50=sig_close - Decimal("5.00"),
+                sma_200=sig_close - Decimal("10.00"),
+                volume_trend=Decimal("1.5000"),
+            ),
+        },
+        earnings=[EarningsEvent(security_id=2, report_date=dates[signal_idx] + timedelta(days=90), confirmed=True)],
+        fundamentals=[_make_healthy_fundamental(2, dates[0])],
+    )
+
+    dataset = _make_dataset(
+        start_date=dates[signal_idx],
+        as_of_date=dates[signal_idx + 3],
+        tickers_data=[aaa, bbb],
+    )
+
+    halt_res = run_walk_forward_simulation(
+        dataset,
+        BacktestStrategyConfig(
+            account_size_eur=Decimal("25000.00"),
+            risk_percentage=Decimal("0.04"),
+            drawdown_throttle_pct=Decimal("0.01"),
+            drawdown_throttle_mode="halt",
+        ),
+    )
+    halt_by_ticker = {trade.ticker: trade for trade in halt_res.trades}
+    assert halt_by_ticker["BBB"].fill_date == dates[signal_idx + 3]
+
+    scale_res = run_walk_forward_simulation(
+        dataset,
+        BacktestStrategyConfig(
+            account_size_eur=Decimal("25000.00"),
+            risk_percentage=Decimal("0.04"),
+            drawdown_throttle_pct=Decimal("0.01"),
+            drawdown_throttle_mode="scale_risk",
+            drawdown_risk_multiplier=Decimal("0.5"),
+        ),
+    )
+    scale_by_ticker = {trade.ticker: trade for trade in scale_res.trades}
+    assert scale_by_ticker["BBB"].fill_date == dates[signal_idx + 2]
+    assert scale_by_ticker["BBB"].shares == halt_by_ticker["BBB"].shares // 2
+
+
+def test_310_portfolio_ablation_capped_vs_uncapped_drawdown_and_sector_concentration():
+    dates = _weekday_dates(date(2025, 1, 2), 215)
+    signal_idx = 205
+    sig_close = Decimal("121.00")
+    limit_px = (sig_close * Decimal("1.02")).quantize(Decimal("0.01"))
+    swing_low = Decimal("90.00")
+
+    tickers_data: list[TickerMarketData] = []
+    # 4 correlated AI tickers stop out together on t+2; 2 defence tickers hold and hit TP1 on t+3
+    ai_specs = [
+        ("NVDA", 1, Decimal("186.00")),
+        ("AMD", 2, Decimal("184.00")),
+        ("PLTR", 3, Decimal("181.00")),
+        ("MRVL", 4, Decimal("179.00")),
+    ]
+    for ticker, sec_id, spike_high in ai_specs:
+        tickers_data.append(
+            _make_310_contender_ticker(
+                ticker=ticker,
+                sec_id=sec_id,
+                sector_tag="ai",
+                dates=dates,
+                signal_idx=signal_idx,
+                spike_high=spike_high,
+                swing_low=swing_low,
+                t1_bar=PriceBar(
+                    security_id=sec_id,
+                    bar_date=dates[signal_idx + 1],
+                    open=limit_px,
+                    high=limit_px + Decimal("0.50"),
+                    low=limit_px - Decimal("0.50"),
+                    close=limit_px,
+                    volume=1_500_000,
+                ),
+                t2_bar=PriceBar(
+                    security_id=sec_id,
+                    bar_date=dates[signal_idx + 2],
+                    open=limit_px - Decimal("1.00"),
+                    high=limit_px,
+                    low=swing_low - Decimal("1.00"),
+                    close=swing_low,
+                    volume=1_500_000,
+                ),
+                t3_bar=PriceBar(
+                    security_id=sec_id,
+                    bar_date=dates[signal_idx + 3],
+                    open=swing_low,
+                    high=swing_low + Decimal("2.00"),
+                    low=swing_low - Decimal("1.00"),
+                    close=swing_low + Decimal("1.00"),
+                    volume=1_500_000,
+                ),
+            )
+        )
+
+    for ticker, sec_id, spike_high in [("LMT", 5, Decimal("183.00")), ("NOC", 6, Decimal("180.00"))]:
+        tickers_data.append(
+            _make_310_contender_ticker(
+                ticker=ticker,
+                sec_id=sec_id,
+                sector_tag="defence",
+                dates=dates,
+                signal_idx=signal_idx,
+                spike_high=spike_high,
+                swing_low=swing_low,
+                t1_bar=PriceBar(
+                    security_id=sec_id,
+                    bar_date=dates[signal_idx + 1],
+                    open=limit_px,
+                    high=limit_px + Decimal("0.50"),
+                    low=limit_px - Decimal("0.50"),
+                    close=limit_px,
+                    volume=1_500_000,
+                ),
+                t2_bar=PriceBar(
+                    security_id=sec_id,
+                    bar_date=dates[signal_idx + 2],
+                    open=limit_px,
+                    high=limit_px + Decimal("2.00"),
+                    low=limit_px - Decimal("0.50"),
+                    close=limit_px + Decimal("1.50"),
+                    volume=1_500_000,
+                ),
+                t3_bar=PriceBar(
+                    security_id=sec_id,
+                    bar_date=dates[signal_idx + 3],
+                    open=spike_high,
+                    high=spike_high + Decimal("2.00"),
+                    low=spike_high - Decimal("1.00"),
+                    close=spike_high + Decimal("1.00"),
+                    volume=1_500_000,
+                ),
+            )
+        )
+
+    dataset = _make_dataset(
+        start_date=dates[signal_idx],
+        as_of_date=dates[signal_idx + 3],
+        tickers_data=tickers_data,
+    )
+
+    uncapped = run_walk_forward_simulation(
+        dataset,
+        BacktestStrategyConfig(
+            account_size_eur=Decimal("20000.00"),
+            risk_percentage=Decimal("0.02"),
+            phase1_max_drawdown_cap_eur=Decimal("1000.00"),
+            slot_ranking="ticker_asc",
+            tp1_partial_exit_pct=Decimal("1.0"),
+        ),
+    )
+    capped = run_walk_forward_simulation(
+        dataset,
+        BacktestStrategyConfig(
+            account_size_eur=Decimal("20000.00"),
+            risk_percentage=Decimal("0.02"),
+            phase1_max_drawdown_cap_eur=Decimal("1000.00"),
+            max_portfolio_heat_pct=Decimal("0.06"),
+            max_positions_per_sector=2,
+            max_open_positions=6,
+            slot_ranking="risk_reward_x_confidence",
+            tp1_partial_exit_pct=Decimal("1.0"),
+        ),
+    )
+
+    uncapped_ai_peak = _peak_sector_concurrent_positions(uncapped.trades, "ai")
+    capped_ai_peak = _peak_sector_concurrent_positions(capped.trades, "ai")
+    assert uncapped_ai_peak == 4
+    assert capped_ai_peak <= 2
+    assert capped_ai_peak < uncapped_ai_peak
+    assert capped.metrics.max_drawdown_eur < uncapped.metrics.max_drawdown_eur
+    assert uncapped.metrics.exceeded_drawdown_cap is True
+    assert capped.metrics.exceeded_drawdown_cap is False
+    assert capped.metrics.phase1_drawdown_cap_eur == Decimal("1000.0000")
+
+
+def _make_flat_anchor_bars(
+    dates: list[date],
+    *,
+    security_id: int,
+    signal_idx: int,
+    anchor_close: Decimal,
+    spike_high: Decimal,
+    swing_low: Decimal,
+) -> list[PriceBar]:
+    bars: list[PriceBar] = []
+    start_close = anchor_close - (Decimal("0.10") * Decimal(signal_idx))
+    for idx, bar_date in enumerate(dates):
+        close = start_close + (Decimal("0.10") * Decimal(idx))
+        high = close + Decimal("0.80")
+        low = close - Decimal("0.80")
+        open_px = close - Decimal("0.20")
+        if idx == signal_idx - 10:
+            high = spike_high
+        if idx == signal_idx - 5:
+            low = swing_low
+        if idx == signal_idx:
+            open_px = anchor_close - Decimal("0.50")
+            close = anchor_close
+            high = anchor_close + Decimal("0.50")
+            low = anchor_close - Decimal("0.50")
+        vol = 1_000_000 if idx < signal_idx - 19 else 1_500_000
+        bars.append(
+            PriceBar(
+                security_id=security_id,
+                bar_date=bar_date,
+                open=open_px,
+                high=high,
+                low=low,
+                close=close,
+                volume=vol,
+            )
+        )
+    return bars
+
+
+def test_310_gap_down_fill_uses_entry_price_for_intraday_heat_equity():
+    dates = _weekday_dates(date(2025, 1, 2), 215)
+    signal_idx = 205
+
+    # AAA closes at 100 on t, gaps down to open=50 on t+1 (50 shares, stop=40 -> 500 EUR risk, true equity 10,000)
+    aaa_bars = _make_flat_anchor_bars(
+        dates,
+        security_id=1,
+        signal_idx=signal_idx,
+        anchor_close=Decimal("100.00"),
+        spike_high=Decimal("200.00"),
+        swing_low=Decimal("40.00"),
+    )
+    aaa_bars[signal_idx + 1] = PriceBar(
+        security_id=1,
+        bar_date=dates[signal_idx + 1],
+        open=Decimal("50.00"),
+        high=Decimal("52.00"),
+        low=Decimal("48.00"),
+        close=Decimal("51.00"),
+        volume=1_500_000,
+    )
+    aaa_tmd = _make_ticker_data(
+        ticker="AAA",
+        sector_tag="ai",
+        bars=aaa_bars,
+        features={dates[signal_idx]: _force_signal_feature(1, dates[signal_idx], Decimal("100.00"))},
+        earnings=[EarningsEvent(security_id=1, report_date=dates[signal_idx] + timedelta(days=90), confirmed=True)],
+        fundamentals=[_make_healthy_fundamental(1, dates[0])],
+    )
+
+    # BBB closes at 500 on t, opens at 500 on t+1 (10 shares via max_position_size_eur=5100, stop=485 -> 150 EUR risk).
+    # Combined risk = 500 + 150 = 650 EUR > 6% of true 10,000 EUR equity (600 EUR), whereas phantom valuation at
+    # AAA's prior close (100) would inflate intraday equity to 12,500 EUR (6% = 750 EUR) and wrongly admit BBB.
+    bbb_bars = _make_flat_anchor_bars(
+        dates,
+        security_id=2,
+        signal_idx=signal_idx,
+        anchor_close=Decimal("500.00"),
+        spike_high=Decimal("535.00"),
+        swing_low=Decimal("485.00"),
+    )
+    bbb_bars[signal_idx + 1] = PriceBar(
+        security_id=2,
+        bar_date=dates[signal_idx + 1],
+        open=Decimal("500.00"),
+        high=Decimal("505.00"),
+        low=Decimal("498.00"),
+        close=Decimal("502.00"),
+        volume=1_500_000,
+    )
+    bbb_tmd = _make_ticker_data(
+        ticker="BBB",
+        sector_tag="defence",
+        bars=bbb_bars,
+        features={dates[signal_idx]: _force_signal_feature(2, dates[signal_idx], Decimal("500.00"))},
+        earnings=[EarningsEvent(security_id=2, report_date=dates[signal_idx] + timedelta(days=90), confirmed=True)],
+        fundamentals=[_make_healthy_fundamental(2, dates[0])],
+    )
+
+    dataset = _make_dataset(
+        start_date=dates[signal_idx],
+        as_of_date=dates[signal_idx + 1],
+        tickers_data=[aaa_tmd, bbb_tmd],
+    )
+    res = run_walk_forward_simulation(
+        dataset,
+        BacktestStrategyConfig(
+            account_size_eur=Decimal("10000.00"),
+            risk_percentage=Decimal("0.31"),
+            max_position_size_eur=Decimal("5100.00"),
+            max_portfolio_heat_pct=Decimal("0.06"),
+            slot_ranking="ticker_asc",
+            cost_model=BacktestCostModel(
+                slippage_bps=Decimal("0"),
+                spread_bps=Decimal("0"),
+                fx_fee_bps=Decimal("0"),
+                commission_per_order_eur=Decimal("0"),
+            ),
+        ),
+    )
+    assert [trade.ticker for trade in res.trades] == ["AAA"]
 
 
 def test_simulator_r_multiple_and_fx_parity_with_risk_engine():

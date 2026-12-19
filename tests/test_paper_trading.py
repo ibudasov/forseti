@@ -40,7 +40,12 @@ from scripts.paper_trading import (
     validate_paper_base_url,
 )
 from scripts.paper_trading import __main__ as cli_main
-from scripts.paper_trading.planner import compute_whole_shares
+from scripts.paper_trading.models import (
+    PortfolioRiskConfig,
+    PortfolioRiskSnapshot,
+    SectorRiskSummary,
+)
+from scripts.paper_trading.planner import MAX_CLIENT_ORDER_ID_LENGTH, compute_whole_shares
 from scripts.paper_trading.runner import execute_signals, render_account_status, render_execution_report
 
 
@@ -128,6 +133,9 @@ class FakeBroker:
         self,
         *,
         buying_power: str = "100000.00",
+        equity: str | None = None,
+        portfolio_value: str | None = None,
+        last_equity: str | None = None,
         status: str = "ACTIVE",
         trading_blocked: bool = False,
         account_blocked: bool = False,
@@ -135,14 +143,17 @@ class FakeBroker:
         orders: list[PaperOrder] | None = None,
         fail_symbols: set[str] | None = None,
     ) -> None:
+        resolved_equity = Decimal(equity) if equity is not None else Decimal(buying_power)
+        resolved_pv = Decimal(portfolio_value) if portfolio_value is not None else resolved_equity
         self.account = PaperAccount(
             account_number="PA3PAPER001",
             status=status,
             currency="USD",
             buying_power=Decimal(buying_power),
             cash=Decimal(buying_power),
-            equity=Decimal(buying_power),
-            portfolio_value=Decimal(buying_power),
+            equity=resolved_equity,
+            portfolio_value=resolved_pv,
+            last_equity=Decimal(last_equity) if last_equity is not None else None,
             trading_blocked=trading_blocked,
             account_blocked=account_blocked,
         )
@@ -558,6 +569,7 @@ def test_cli_dry_run_from_input_file_and_stdin_without_credentials(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ):
+    _clear_paper_risk_env(monkeypatch)
     monkeypatch.delenv("ALPACA_PAPER_API_KEY", raising=False)
     monkeypatch.delenv("ALPACA_PAPER_API_SECRET", raising=False)
     monkeypatch.delenv("ALPACA_PAPER_BASE_URL", raising=False)
@@ -585,13 +597,23 @@ def test_cli_ticker_execute_and_status_with_mocked_clients(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ):
+    _clear_paper_risk_env(monkeypatch)
     monkeypatch.setenv("ALPACA_PAPER_API_KEY", "PK-NEVER-PRINT-KEY")
     monkeypatch.setenv("ALPACA_PAPER_API_SECRET", "NEVER-PRINT-SECRET")
     monkeypatch.setenv("FORSETI_API_BEARER_TOKEN", "NEVER-PRINT-BEARER")
 
-    forseti_transport = httpx.MockTransport(
-        lambda req: httpx.Response(200, json=_sample_trade_response(ticker=json.loads(req.content)["ticker"]))
-    )
+    def forseti_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/analyze":
+            payload = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(200, json=_sample_trade_response(ticker=payload["ticker"]))
+        if request.method == "GET" and request.url.path == "/universe":
+            return httpx.Response(
+                200,
+                json={"universe_size": 1, "items": [{"ticker": "NVDA", "sector_tag": "ai"}]},
+            )
+        return httpx.Response(404)
+
+    forseti_transport = httpx.MockTransport(forseti_handler)
     alpaca_orders: list[dict[str, Any]] = []
 
     def alpaca_handler(request: httpx.Request) -> httpx.Response:
@@ -650,6 +672,7 @@ def test_cli_ticker_execute_and_status_with_mocked_clients(
         assert secret not in captured.out
         assert secret not in captured.err
 
+    monkeypatch.delenv("FORSETI_API_BASE_URL", raising=False)
     status_exit = cli_main.main(["--status", "--json"])
     status_captured = capsys.readouterr()
     assert status_exit == 0
@@ -657,6 +680,8 @@ def test_cli_ticker_execute_and_status_with_mocked_clients(
     assert "account_number" not in status_json["account"]
     assert "PA3CLI" not in status_captured.out
     assert status_json["account"]["status"] == "ACTIVE"
+    assert "portfolio_risk" in status_json
+    assert "PA3CLI" not in json.dumps(status_json["portfolio_risk"])
     assert "attribution" in status_json
     assert "PK-NEVER-PRINT-KEY" not in status_captured.out
 
@@ -666,6 +691,7 @@ def test_cli_rejects_live_alpaca_url_and_missing_execute_credentials(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ):
+    _clear_paper_risk_env(monkeypatch)
     monkeypatch.delenv("ALPACA_PAPER_API_KEY", raising=False)
     monkeypatch.delenv("ALPACA_PAPER_API_SECRET", raising=False)
     monkeypatch.delenv("ALPACA_PAPER_BASE_URL", raising=False)
@@ -1082,6 +1108,7 @@ def test_cli_screen_and_analyze_supports_id_token_and_markdown_output(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ):
+    _clear_paper_risk_env(monkeypatch)
     monkeypatch.setenv("FORSETI_API_BASE_URL", "https://forseti-api-private.a.run.app")
     monkeypatch.delenv("FORSETI_API_BEARER_TOKEN", raising=False)
     monkeypatch.setenv("FORSETI_API_ID_TOKEN", "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJ0ZXN0In0.sig")
@@ -1551,6 +1578,7 @@ def test_cli_execute_persists_snapshots_and_redacts_json_and_replay_never_calls_
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ):
+    _clear_paper_risk_env(monkeypatch)
     monkeypatch.setenv("FORSETI_API_BASE_URL", "https://forseti-private.a.run.app")
     monkeypatch.setenv("FORSETI_API_ID_TOKEN", "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJ0ZXN0In0.sig")
     monkeypatch.setenv("ALPACA_PAPER_API_KEY", "PK1234567890ABCDEF")
@@ -1698,6 +1726,1065 @@ def test_makefile_and_ops_workflow_support_backtest_snapshots_and_replay():
 
     assert steps[-1]["name"] == "Remove runner-local captures"
     assert steps[-1]["run"].strip() == "rm -f paper-trade-report.md"
+
+
+# ---------------------------------------------------------------------------
+# Issue #310: Portfolio risk snapshot, caps, slot ranking, drawdown & HWM
+# ---------------------------------------------------------------------------
+
+_PAPER_RISK_ENV_VARS = (
+    "PAPER_MAX_PORTFOLIO_HEAT_PCT",
+    "PAPER_MAX_POSITIONS_PER_SECTOR",
+    "PAPER_MAX_SECTOR_HEAT_PCT",
+    "PAPER_MAX_OPEN_POSITIONS",
+    "PAPER_SLOT_RANKING",
+    "PAPER_DRAWDOWN_THROTTLE_PCT",
+    "PAPER_DRAWDOWN_THROTTLE_USD",
+    "PAPER_DRAWDOWN_THROTTLE_MODE",
+    "PAPER_DRAWDOWN_RISK_MULTIPLIER",
+    "PAPER_UNBRACKETED_STOP_FALLBACK_PCT",
+    "PAPER_PHASE1_DRAWDOWN_CAP_EUR",
+    "PAPER_EQUITY_HWM_USD",
+    "PAPER_EQUITY_HWM_FILE",
+)
+
+
+def _clear_paper_risk_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var_name in _PAPER_RISK_ENV_VARS:
+        monkeypatch.delenv(var_name, raising=False)
+
+
+def _make_trade_signal_dict(
+    *,
+    ticker: str,
+    sector_tag: str | None = "ai",
+    entry_high: float = 100.0,
+    stop_loss: float = 95.0,
+    take_profit_1: float = 115.0,
+    risk_reward: float = 2.0,
+    confidence: float = 0.80,
+    position_size_eur: float = 1000.0,
+    ranking_score: float | None = None,
+    cross_sectional_score: float | None = None,
+    trace_id: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "ticker": ticker,
+        "decision": "trade",
+        "entry_range": [round(entry_high - 1.0, 2), entry_high],
+        "stop_loss": stop_loss,
+        "take_profit": [take_profit_1, round(take_profit_1 + 5.0, 2)],
+        "risk_reward": risk_reward,
+        "position_size_eur": position_size_eur,
+        "confidence": confidence,
+        "warnings": [],
+        "trace_id": trace_id or f"trace-{ticker.lower()}",
+    }
+    if sector_tag is not None:
+        payload["sector_tag"] = sector_tag
+    if ranking_score is not None:
+        payload["ranking_score"] = ranking_score
+    if cross_sectional_score is not None:
+        payload["cross_sectional_score"] = cross_sectional_score
+    return payload
+
+
+def test_portfolio_risk_config_from_env_defaults_overrides_and_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _clear_paper_risk_env(monkeypatch)
+    defaults = PortfolioRiskConfig.from_env()
+    assert defaults.max_portfolio_heat_pct == Decimal("0.06")
+    assert defaults.max_positions_per_sector == 2
+    assert defaults.max_sector_heat_pct is None
+    assert defaults.max_open_positions == 6
+    assert defaults.slot_ranking == "risk_reward_x_confidence"
+    assert defaults.drawdown_throttle_pct == Decimal("0.05")
+    assert defaults.drawdown_throttle_usd is None
+    assert defaults.drawdown_throttle_mode == "scale_risk"
+    assert defaults.drawdown_risk_multiplier == Decimal("0.5")
+    assert defaults.unbracketed_stop_fallback_pct == Decimal("0.15")
+    assert defaults.phase1_drawdown_cap_eur == Decimal("1000.00")
+    assert defaults.peak_equity_override_usd is None
+    assert defaults.hwm_state_path is None
+
+    uncapped = PortfolioRiskConfig.uncapped()
+    assert uncapped.max_portfolio_heat_pct is None
+    assert uncapped.max_positions_per_sector is None
+    assert uncapped.max_open_positions is None
+    assert uncapped.slot_ranking == "input_order"
+    assert uncapped.drawdown_throttle_pct is None
+
+    hwm_file = tmp_path / "hwm.json"
+    monkeypatch.setenv("PAPER_MAX_PORTFOLIO_HEAT_PCT", "none")
+    monkeypatch.setenv("PAPER_MAX_POSITIONS_PER_SECTOR", "")
+    monkeypatch.setenv("PAPER_MAX_SECTOR_HEAT_PCT", "0.03")
+    monkeypatch.setenv("PAPER_MAX_OPEN_POSITIONS", "4")
+    monkeypatch.setenv("PAPER_SLOT_RANKING", "risk_reward_desc")
+    monkeypatch.setenv("PAPER_DRAWDOWN_THROTTLE_PCT", "none")
+    monkeypatch.setenv("PAPER_DRAWDOWN_THROTTLE_USD", "1500")
+    monkeypatch.setenv("PAPER_DRAWDOWN_THROTTLE_MODE", "halt")
+    monkeypatch.setenv("PAPER_DRAWDOWN_RISK_MULTIPLIER", "0.25")
+    monkeypatch.setenv("PAPER_UNBRACKETED_STOP_FALLBACK_PCT", "0.20")
+    monkeypatch.setenv("PAPER_PHASE1_DRAWDOWN_CAP_EUR", "1200")
+    monkeypatch.setenv("PAPER_EQUITY_HWM_USD", "105000")
+    monkeypatch.setenv("PAPER_EQUITY_HWM_FILE", str(hwm_file))
+
+    custom = PortfolioRiskConfig.from_env()
+    assert custom.max_portfolio_heat_pct is None
+    assert custom.max_positions_per_sector is None
+    assert custom.max_sector_heat_pct == Decimal("0.03")
+    assert custom.max_open_positions == 4
+    assert custom.slot_ranking == "risk_reward_desc"
+    assert custom.drawdown_throttle_pct is None
+    assert custom.drawdown_throttle_usd == Decimal("1500")
+    assert custom.drawdown_throttle_mode == "halt"
+    assert custom.drawdown_risk_multiplier == Decimal("0.25")
+    assert custom.unbracketed_stop_fallback_pct == Decimal("0.20")
+    assert custom.phase1_drawdown_cap_eur == Decimal("1200")
+    assert custom.peak_equity_override_usd == Decimal("105000")
+    assert custom.hwm_state_path == hwm_file
+
+    monkeypatch.setenv("PAPER_MAX_PORTFOLIO_HEAT_PCT", "1.5")
+    with pytest.raises(ValueError):
+        PortfolioRiskConfig.from_env()
+
+
+def test_alpaca_and_forseti_clients_parse_nested_legs_last_equity_and_universe():
+    def alpaca_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v2/account":
+            return httpx.Response(200, json={
+                "account_number": "PA3NESTED",
+                "status": "ACTIVE",
+                "currency": "USD",
+                "buying_power": "90000.00",
+                "cash": "90000.00",
+                "equity": "95000.00",
+                "portfolio_value": "95000.00",
+                "last_equity": "100000.00",
+                "trading_blocked": False,
+                "account_blocked": False,
+            })
+        if request.url.path == "/v2/orders":
+            assert request.url.params.get("nested") == "true"
+            return httpx.Response(200, json=[{
+                "id": "ord-parent-1",
+                "client_order_id": "forseti-nvda-1",
+                "symbol": "NVDA",
+                "side": "buy",
+                "type": "limit",
+                "qty": "10",
+                "filled_qty": "4",
+                "status": "partially_filled",
+                "time_in_force": "gtc",
+                "order_class": "bracket",
+                "limit_price": "100.00",
+                "legs": [
+                    {
+                        "id": "leg-tp",
+                        "symbol": "NVDA",
+                        "side": "sell",
+                        "type": "limit",
+                        "qty": "10",
+                        "filled_qty": "0",
+                        "status": "held",
+                        "limit_price": "120.00",
+                    },
+                    {
+                        "id": "leg-sl",
+                        "symbol": "NVDA",
+                        "side": "sell",
+                        "type": "stop",
+                        "qty": "10",
+                        "filled_qty": "0",
+                        "status": "held",
+                        "stop_price": "92.00",
+                    },
+                ],
+            }])
+        return httpx.Response(404)
+
+    creds = AlpacaCredentials(api_key="PK-TEST-KEY", api_secret="SECRET-TEST-VAL")
+    with AlpacaPaperClient(creds, transport=httpx.MockTransport(alpaca_handler)) as alpaca:
+        account = alpaca.get_account()
+        orders = alpaca.list_open_orders()
+
+    assert account.last_equity == Decimal("100000.00")
+    assert len(orders) == 1
+    assert orders[0].filled_qty == Decimal("4")
+    assert orders[0].order_class == "bracket"
+    assert len(orders[0].legs) == 2
+    assert orders[0].legs[1] == PaperOrder(
+        order_id="leg-sl",
+        client_order_id="",
+        symbol="NVDA",
+        side="sell",
+        order_type="stop",
+        qty="10",
+        status="held",
+        time_in_force="",
+        filled_qty=Decimal("0"),
+        limit_price=None,
+        stop_price="92.00",
+    )
+
+    def forseti_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/universe":
+            return httpx.Response(200, json={
+                "universe_size": 2,
+                "items": [
+                    {"ticker": "NVDA", "sector_tag": "ai"},
+                    {"ticker": "CRWV", "sector_tag": "neocloud"},
+                ],
+            })
+        return httpx.Response(404)
+
+    with ForsetiApiClient(
+        "https://forseti-secret.a.run.app",
+        transport=httpx.MockTransport(forseti_handler),
+    ) as forseti:
+        universe = forseti.list_universe()
+    assert universe["universe_size"] == 2
+
+    with ForsetiApiClient(
+        "https://forseti-secret.a.run.app",
+        transport=httpx.MockTransport(lambda _r: (_ for _ in ()).throw(httpx.ConnectError("down"))),
+    ) as broken_forseti:
+        with pytest.raises(ForsetiApiError) as exc_info:
+            broken_forseti.list_universe()
+    assert "forseti-secret.a.run.app" not in str(exc_info.value)
+
+
+def test_portfolio_risk_snapshot_accounts_partial_fills_shorts_non_limit_and_unbracketed_heat():
+    positions = [
+        # Long 10 shares, ref_price=max(100,105)=105; sell stop covers 6 @ 95 -> 6*10=60 + 4/10*1050*0.15=63 = 123
+        PaperPosition(
+            symbol="NVDA",
+            qty=Decimal("10"),
+            side="long",
+            avg_entry_price=Decimal("100.00"),
+            current_price=Decimal("105.00"),
+            market_value=Decimal("1050.00"),
+            unrealized_pl=Decimal("50.00"),
+        ),
+        # Short -10 shares, ref_price=min(100,95)=95; buy stop covers 4 @ 105 -> 4*10=40 + 6/10*950*0.15=85.5 = 125.5
+        PaperPosition(
+            symbol="TSLA",
+            qty=Decimal("-10"),
+            side="short",
+            avg_entry_price=Decimal("100.00"),
+            current_price=Decimal("95.00"),
+            market_value=Decimal("-950.00"),
+            unrealized_pl=Decimal("50.00"),
+        ),
+        # Unbracketed long: 2000 * 0.15 = 300 (must never be 0)
+        PaperPosition(
+            symbol="PLTR",
+            qty=Decimal("20"),
+            side="long",
+            avg_entry_price=Decimal("100.00"),
+            current_price=Decimal("100.00"),
+            market_value=Decimal("2000.00"),
+            unrealized_pl=Decimal("0.00"),
+        ),
+    ]
+    orders = [
+        # Partial protective sell stop for NVDA (covers 6 of 10)
+        PaperOrder(
+            order_id="sl-nvda",
+            client_order_id="sl-nvda-1",
+            symbol="NVDA",
+            side="sell",
+            order_type="stop",
+            qty="8",
+            filled_qty=Decimal("2"),
+            status="partially_filled",
+            time_in_force="gtc",
+            stop_price="95.00",
+        ),
+        # Partial protective buy stop for TSLA short (covers 4 of 10) - must NOT count as open entry order!
+        PaperOrder(
+            order_id="sl-tsla",
+            client_order_id="sl-tsla-1",
+            symbol="TSLA",
+            side="buy",
+            order_type="stop",
+            qty="4",
+            filled_qty=Decimal("0"),
+            status="new",
+            time_in_force="gtc",
+            stop_price="105.00",
+        ),
+        # Partially filled bracket entry buy: remaining_qty = 6, entry=100, stop=90 -> 6*10 = 60
+        PaperOrder(
+            order_id="ent-amd",
+            client_order_id="ent-amd-1",
+            symbol="AMD",
+            side="buy",
+            order_type="limit",
+            qty="10",
+            filled_qty=Decimal("4"),
+            status="partially_filled",
+            time_in_force="gtc",
+            order_class="bracket",
+            limit_price="100.00",
+            legs=(
+                PaperOrder(
+                    order_id="leg-sl-amd",
+                    client_order_id="",
+                    symbol="AMD",
+                    side="sell",
+                    order_type="stop",
+                    qty="10",
+                    filled_qty=Decimal("0"),
+                    status="held",
+                    time_in_force="gtc",
+                    stop_price="90.00",
+                ),
+            ),
+        ),
+        # Non-limit buy order (limit_price=None, stop_price=100, qty=5, unbracketed) -> 5*100*0.15 = 75
+        PaperOrder(
+            order_id="ent-rklb",
+            client_order_id="ent-rklb-1",
+            symbol="RKLB",
+            side="buy",
+            order_type="stop",
+            qty="5",
+            status="new",
+            time_in_force="day",
+            limit_price=None,
+            stop_price="100.00",
+        ),
+        # Unpriced market buy with no position reference -> equity(10000)*0.15 = 1500 + note
+        PaperOrder(
+            order_id="ent-mkt",
+            client_order_id="ent-mkt-1",
+            symbol="IONQ",
+            side="buy",
+            order_type="market",
+            qty="3",
+            status="new",
+            time_in_force="day",
+            limit_price=None,
+            stop_price=None,
+        ),
+    ]
+    broker = FakeBroker(buying_power="10000.00", equity="10000.00", positions=positions, orders=orders)
+    risk_cfg = PortfolioRiskConfig(
+        max_portfolio_heat_pct=Decimal("0.50"),
+        max_positions_per_sector=5,
+        max_open_positions=10,
+        unbracketed_stop_fallback_pct=Decimal("0.15"),
+    )
+    report = execute_signals(
+        [],
+        broker=broker,
+        execute=False,
+        risk_config=risk_cfg,
+        sector_by_ticker={
+            "NVDA": "ai",
+            "TSLA": "robotics",
+            "PLTR": "ai",
+            "AMD": "ai",
+            "RKLB": "space",
+            "IONQ": "quantum",
+        },
+    )
+
+    snap = report.portfolio_risk_before
+    assert isinstance(snap, PortfolioRiskSnapshot)
+    assert snap.open_positions_count == 3
+    assert snap.open_entry_orders_count == 3
+    assert snap.active_slots_count == 6
+    assert snap.open_positions_heat_usd == Decimal("548.50")
+    assert snap.open_orders_heat_usd == Decimal("1635.00")
+    assert snap.total_heat_usd == Decimal("2183.50")
+    assert snap.exceeds_phase1_cap is True
+    assert set(snap.unbracketed_positions) == {"NVDA", "TSLA", "PLTR"}
+    assert set(snap.unbracketed_orders) == {"RKLB", "IONQ"}
+    assert any("unpriced_open_order:IONQ" in note for note in report.notes)
+    assert snap.by_sector["ai"] == SectorRiskSummary(
+        sector_tag="ai",
+        open_positions=2,
+        open_entry_orders=1,
+        active_slots=3,
+        heat_usd=Decimal("483.00"),
+        heat_pct=Decimal("0.0483"),
+    )
+    serialized = json.dumps(snap.to_dict())
+    assert "PA3PAPER001" not in serialized
+
+
+def test_portfolio_caps_skip_reasons_and_broker_failure_does_not_consume_slot():
+    open_positions = [
+        PaperPosition(
+            symbol="NVDA",
+            qty=Decimal("10"),
+            side="long",
+            avg_entry_price=Decimal("100.00"),
+            current_price=Decimal("100.00"),
+            market_value=Decimal("1000.00"),
+            unrealized_pl=Decimal("0.00"),
+        ),
+        PaperPosition(
+            symbol="MSFT",
+            qty=Decimal("10"),
+            side="long",
+            avg_entry_price=Decimal("100.00"),
+            current_price=Decimal("100.00"),
+            market_value=Decimal("1000.00"),
+            unrealized_pl=Decimal("0.00"),
+        ),
+    ]
+    open_orders = [
+        PaperOrder(
+            order_id="sl-nvda",
+            client_order_id="sl-nvda",
+            symbol="NVDA",
+            side="sell",
+            order_type="stop",
+            qty="10",
+            status="new",
+            time_in_force="gtc",
+            stop_price="95.00",
+        ),
+        PaperOrder(
+            order_id="sl-msft",
+            client_order_id="sl-msft",
+            symbol="MSFT",
+            side="sell",
+            order_type="stop",
+            qty="10",
+            status="new",
+            time_in_force="gtc",
+            stop_price="95.00",
+        ),
+    ]
+    # Existing heat: 50 + 50 = 100 USD on 10,000 equity (1.0%). AI slots = 2 (already at cap).
+    broker = FakeBroker(
+        buying_power="10000.00",
+        equity="10000.00",
+        positions=open_positions,
+        orders=open_orders,
+        fail_symbols={"FAILDEF"},
+    )
+    signals = parse_forseti_payload([
+        # AI sector already has 2 positions -> sector_cap_reached
+        _make_trade_signal_dict(
+            ticker="PLTR", sector_tag="ai", entry_high=100.0, stop_loss=95.0,
+            risk_reward=3.0, confidence=0.95, position_size_eur=1000.0,
+        ),
+        # Defence sector, fails broker submission -> must NOT consume max_open_positions slot!
+        _make_trade_signal_dict(
+            ticker="FAILDEF", sector_tag="defence", entry_high=100.0, stop_loss=95.0,
+            risk_reward=2.9, confidence=0.90, position_size_eur=500.0,
+        ),
+        # Defence sector, huge stop risk: 10 * (100 - 50) = 500 USD -> 100+500=600 > 300 cap -> portfolio_heat_cap_reached
+        _make_trade_signal_dict(
+            ticker="HUGEHEAT", sector_tag="defence", entry_high=100.0, stop_loss=50.0,
+            risk_reward=2.8, confidence=0.90, position_size_eur=1000.0,
+        ),
+        # Nuclear sector, small stop risk: 5 * (100 - 90) = 50 USD -> fits! Admitted to slot 3.
+        _make_trade_signal_dict(
+            ticker="CCJ", sector_tag="nuclear", entry_high=100.0, stop_loss=90.0,
+            risk_reward=2.5, confidence=0.85, position_size_eur=500.0,
+        ),
+        # Space sector -> max_open_positions=3 reached!
+        _make_trade_signal_dict(
+            ticker="RKLB", sector_tag="space", entry_high=100.0, stop_loss=95.0,
+            risk_reward=2.0, confidence=0.80, position_size_eur=500.0,
+        ),
+    ])
+    cfg = PortfolioRiskConfig(
+        max_portfolio_heat_pct=Decimal("0.03"),
+        max_positions_per_sector=2,
+        max_open_positions=3,
+        slot_ranking="risk_reward_x_confidence",
+    )
+    report = execute_signals(
+        signals,
+        broker=broker,
+        execute=True,
+        risk_config=cfg,
+        sector_by_ticker={"NVDA": "ai", "MSFT": "ai"},
+    )
+
+    by_ticker = {item.ticker: item for item in report.results}
+    assert by_ticker["PLTR"].outcome == "skipped"
+    assert by_ticker["PLTR"].reason == "sector_cap_reached"
+    assert by_ticker["FAILDEF"].outcome == "failed"
+    assert by_ticker["FAILDEF"].reason == "broker_order_rejected"
+    assert by_ticker["HUGEHEAT"].outcome == "skipped"
+    assert by_ticker["HUGEHEAT"].reason == "portfolio_heat_cap_reached"
+    assert by_ticker["CCJ"].outcome == "submitted"
+    assert by_ticker["RKLB"].outcome == "skipped"
+    assert by_ticker["RKLB"].reason == "max_open_positions_reached"
+    assert [plan.symbol for plan in broker.submitted_plans] == ["CCJ"]
+    assert report.portfolio_risk_after is not None
+    assert report.portfolio_risk_after.active_slots_count == 3
+
+
+def test_sector_heat_cap_and_broker_none_vs_zero_equity_contracts():
+    # 1. max_sector_heat_pct skips sector-heavy candidate while admitting another sector
+    broker_sector = FakeBroker(buying_power="10000.00", equity="10000.00")
+    signals_sector = parse_forseti_payload([
+        # Heat = 10 * (100 - 80) = 200 USD (2.0%) -> fits <= 2.5%
+        _make_trade_signal_dict(
+            ticker="NVDA", sector_tag="ai", entry_high=100.0, stop_loss=80.0,
+            risk_reward=3.0, confidence=0.90, position_size_eur=1000.0,
+        ),
+        # Heat = 10 * (100 - 90) = 100 USD -> ai sector heat would be 3.0% > 2.5% -> sector_cap_reached
+        _make_trade_signal_dict(
+            ticker="AMD", sector_tag="ai", entry_high=100.0, stop_loss=90.0,
+            risk_reward=2.5, confidence=0.85, position_size_eur=1000.0,
+        ),
+        # Heat = 10 * (100 - 90) = 100 USD in defence -> admitted
+        _make_trade_signal_dict(
+            ticker="LMT", sector_tag="defence", entry_high=100.0, stop_loss=90.0,
+            risk_reward=2.0, confidence=0.80, position_size_eur=1000.0,
+        ),
+    ])
+    sec_cfg = PortfolioRiskConfig(
+        max_portfolio_heat_pct=Decimal("0.06"),
+        max_positions_per_sector=5,
+        max_sector_heat_pct=Decimal("0.025"),
+        max_open_positions=6,
+    )
+    sec_report = execute_signals(signals_sector, broker=broker_sector, execute=False, risk_config=sec_cfg)
+    sec_by_ticker = {item.ticker: item for item in sec_report.results}
+    assert sec_by_ticker["NVDA"].outcome == "dry_run"
+    assert sec_by_ticker["AMD"].outcome == "skipped"
+    assert sec_by_ticker["AMD"].reason == "sector_cap_reached"
+    assert sec_by_ticker["LMT"].outcome == "dry_run"
+
+    # 2. broker=None (broker_checked=False): equity unknown -> equity checks skipped with note,
+    #    while batch slot ranking + count caps still apply!
+    none_signals = parse_forseti_payload([
+        _make_trade_signal_dict(ticker="AAA", sector_tag="ai", risk_reward=1.6, confidence=0.60),
+        _make_trade_signal_dict(ticker="ZZZ", sector_tag="ai", risk_reward=3.5, confidence=0.95),
+        _make_trade_signal_dict(ticker="MMM", sector_tag="ai", risk_reward=2.5, confidence=0.80),
+    ])
+    none_cfg = PortfolioRiskConfig(
+        max_portfolio_heat_pct=Decimal("0.01"),
+        max_sector_heat_pct=Decimal("0.01"),
+        max_positions_per_sector=1,
+        max_open_positions=2,
+        drawdown_throttle_pct=Decimal("0.01"),
+        slot_ranking="risk_reward_x_confidence",
+    )
+    none_report = execute_signals(none_signals, broker=None, execute=False, risk_config=none_cfg)
+    assert none_report.broker_checked is False
+    assert none_report.portfolio_risk_before is None
+    assert any("equity" in note.lower() for note in none_report.notes)
+    none_by_ticker = {item.ticker: item for item in none_report.results}
+    assert none_by_ticker["ZZZ"].outcome == "dry_run"
+    assert none_by_ticker["MMM"].outcome == "skipped"
+    assert none_by_ticker["MMM"].reason == "sector_cap_reached"
+    assert none_by_ticker["AAA"].outcome == "skipped"
+    assert none_by_ticker["AAA"].reason == "sector_cap_reached"
+
+    # 3. broker_checked=True with equity <= 0 fails closed on heat checks
+    zero_broker = FakeBroker(buying_power="10000.00", equity="0.00", portfolio_value="0.00")
+    zero_report = execute_signals(
+        parse_forseti_payload(_make_trade_signal_dict(ticker="NVDA")),
+        broker=zero_broker,
+        execute=False,
+        risk_config=PortfolioRiskConfig(max_portfolio_heat_pct=Decimal("0.06")),
+    )
+    assert zero_report.results[0].outcome == "skipped"
+    assert zero_report.results[0].reason == "portfolio_heat_cap_reached"
+
+
+def test_drawdown_throttle_halt_vs_scale_risk_and_hwm_state_file(tmp_path: Path):
+    hwm_path = tmp_path / "hwm.json"
+    hwm_path.write_text(json.dumps({"peak_equity": "10000.00", "updated_at": "2026-12-01T00:00:00Z"}), encoding="utf-8")
+
+    # Drawdown = (10000 - 9400) / 10000 = 6% >= 5% trigger
+    broker = FakeBroker(buying_power="9400.00", equity="9400.00")
+    long_trace = "t" * 130
+    signals = parse_forseti_payload([
+        # qty=11 -> scaled floor(11 * 0.5) = 5 shares; post-scaled heat = 5*(100-90)=50 (fits <= 60 cap)
+        _make_trade_signal_dict(
+            ticker="NVDA", sector_tag="ai", entry_high=100.0, stop_loss=90.0,
+            risk_reward=3.0, confidence=0.90, position_size_eur=1100.0, trace_id=long_trace,
+        ),
+        # qty=1 -> scaled floor(1 * 0.5) = 0 -> skipped drawdown_throttle_active
+        _make_trade_signal_dict(
+            ticker="TINY", sector_tag="defence", entry_high=100.0, stop_loss=90.0,
+            risk_reward=2.0, confidence=0.80, position_size_eur=100.0,
+        ),
+    ])
+
+    scale_cfg = PortfolioRiskConfig(
+        max_portfolio_heat_pct=Decimal("0.0064"),  # 9400 * 0.0064 = 60.16 USD (unscaled NVDA 110 would fail!)
+        max_positions_per_sector=2,
+        max_open_positions=6,
+        drawdown_throttle_pct=Decimal("0.05"),
+        drawdown_throttle_mode="scale_risk",
+        drawdown_risk_multiplier=Decimal("0.5"),
+        hwm_state_path=hwm_path,
+    )
+
+    # Dry-run MUST NOT mutate hwm_path
+    before_text = hwm_path.read_text(encoding="utf-8")
+    dry_report = execute_signals(signals, broker=broker, execute=False, risk_config=scale_cfg)
+    assert hwm_path.read_text(encoding="utf-8") == before_text
+    assert dry_report.portfolio_risk_before is not None
+    assert dry_report.portfolio_risk_before.drawdown_throttle_active is True
+
+    dry_by_ticker = {item.ticker: item for item in dry_report.results}
+    assert dry_by_ticker["NVDA"].outcome == "dry_run"
+    assert dry_by_ticker["NVDA"].drawdown_throttle_applied is True
+    assert dry_by_ticker["NVDA"].plan is not None
+    assert dry_by_ticker["NVDA"].plan.qty == 5
+    assert dry_by_ticker["NVDA"].plan.client_order_id.endswith("-dd")
+    assert len(dry_by_ticker["NVDA"].plan.client_order_id) <= MAX_CLIENT_ORDER_ID_LENGTH
+    assert dry_by_ticker["TINY"].outcome == "skipped"
+    assert dry_by_ticker["TINY"].reason == "drawdown_throttle_active"
+
+    # Halt mode skips NVDA
+    halt_cfg = PortfolioRiskConfig(
+        drawdown_throttle_pct=Decimal("0.05"),
+        drawdown_throttle_mode="halt",
+        hwm_state_path=hwm_path,
+    )
+    halt_report = execute_signals(signals, broker=broker, execute=False, risk_config=halt_cfg)
+    assert all(item.outcome == "skipped" and item.reason == "drawdown_throttle_active" for item in halt_report.results)
+
+    # Execute mode updates HWM atomically when equity exceeds previous peak (redacted, no account_number)
+    higher_broker = FakeBroker(buying_power="11200.00", equity="11200.00")
+    exec_report = execute_signals(
+        parse_forseti_payload(_make_trade_signal_dict(ticker="NVDA", position_size_eur=500.0)),
+        broker=higher_broker,
+        execute=True,
+        risk_config=scale_cfg,
+    )
+    assert exec_report.results[0].outcome == "submitted"
+    updated_hwm = json.loads(hwm_path.read_text(encoding="utf-8"))
+    assert Decimal(updated_hwm["peak_equity"]) == Decimal("11200.00")
+    assert "PA3PAPER001" not in hwm_path.read_text(encoding="utf-8")
+
+    # Corrupt HWM JSON fails loudly with redacted ValueError
+    corrupt_hwm = tmp_path / "corrupt-hwm.json"
+    corrupt_hwm.write_text("{bad json", encoding="utf-8")
+    with pytest.raises(ValueError) as exc_info:
+        execute_signals(
+            signals,
+            broker=broker,
+            execute=False,
+            risk_config=PortfolioRiskConfig(hwm_state_path=corrupt_hwm),
+        )
+    assert "PA3PAPER001" not in str(exc_info.value)
+
+
+def test_deterministic_slot_ranking_5_candidates_2_slots_and_312_score():
+    broker = FakeBroker(buying_power="100000.00", equity="100000.00")
+    # 5 valid trade candidates in non-alphabetical / reverse order competing for 2 open slots:
+    # Winners by risk_reward * confidence:
+    #   ZETA: 3.0 * 0.90 = 2.70 (#1)
+    #   BETA: 2.5 * 0.80 = 2.00 (#2, beats DELTA 2.0*0.90=1.80? wait: tie-break test below)
+    #   DELTA: 2.0 * 0.85 = 1.70
+    #   GAMMA: 2.0 * 0.70 = 1.40
+    #   ALPHA: 1.5 * 0.80 = 1.20
+    # Plus an invalid/watchlist signal in the middle that goes to pre_slot_results without consuming slots.
+    raw_signals = [
+        _make_trade_signal_dict(ticker="ALPHA", sector_tag="ai", risk_reward=1.5, confidence=0.80),
+        {"ticker": "WATCH1", "decision": "watchlist", "confidence": 0.99, "warnings": []},
+        _make_trade_signal_dict(ticker="GAMMA", sector_tag="defence", risk_reward=2.0, confidence=0.70),
+        _make_trade_signal_dict(ticker="ZETA", sector_tag="nuclear", risk_reward=3.0, confidence=0.90),
+        _make_trade_signal_dict(ticker="DELTA", sector_tag="space", risk_reward=2.0, confidence=0.85),
+        _make_trade_signal_dict(ticker="BETA", sector_tag="quantum", risk_reward=2.5, confidence=0.80),
+    ]
+    cfg = PortfolioRiskConfig(
+        max_open_positions=2,
+        max_positions_per_sector=2,
+        max_portfolio_heat_pct=Decimal("0.50"),
+        slot_ranking="risk_reward_x_confidence",
+    )
+    report = execute_signals(parse_forseti_payload(raw_signals), broker=broker, execute=False, risk_config=cfg)
+
+    assert [item.ticker for item in report.results] == ["ZETA", "BETA", "DELTA", "GAMMA", "ALPHA", "WATCH1"]
+    assert [(item.ticker, item.outcome, item.reason) for item in report.results] == [
+        ("ZETA", "dry_run", "ready_to_submit"),
+        ("BETA", "dry_run", "ready_to_submit"),
+        ("DELTA", "skipped", "max_open_positions_reached"),
+        ("GAMMA", "skipped", "max_open_positions_reached"),
+        ("ALPHA", "skipped", "max_open_positions_reached"),
+        ("WATCH1", "skipped", "decision_watchlist"),
+    ]
+
+    # #312 ranking_score / cross_sectional_score precedence + deterministic tie-breakers (-rr, -conf, ticker asc)
+    ranked_312 = parse_forseti_payload([
+        _make_trade_signal_dict(ticker="AAA", sector_tag="ai", risk_reward=3.0, confidence=0.95, ranking_score=0.50),
+        _make_trade_signal_dict(
+            ticker="ZZZ", sector_tag="defence", risk_reward=1.6, confidence=0.60, cross_sectional_score=0.95
+        ),
+        _make_trade_signal_dict(ticker="CCC", sector_tag="space", risk_reward=2.5, confidence=0.70, ranking_score=0.80),
+        _make_trade_signal_dict(ticker="BBB", sector_tag="nuclear", risk_reward=2.5, confidence=0.70, ranking_score=0.80),
+    ])
+    report_312 = execute_signals(
+        ranked_312,
+        broker=broker,
+        execute=False,
+        risk_config=PortfolioRiskConfig(max_open_positions=3, slot_ranking="risk_reward_x_confidence"),
+    )
+    assert [item.ticker for item in report_312.results] == ["ZZZ", "BBB", "CCC", "AAA"]
+    assert [item.outcome for item in report_312.results] == ["dry_run", "dry_run", "dry_run", "skipped"]
+
+
+def test_lazy_universe_sector_lookup_graceful_fallback_and_snapshot_strategy_config_sync(tmp_path: Path):
+    universe_calls = 0
+    snapshot_payloads: list[dict[str, Any]] = []
+
+    def forseti_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal universe_calls
+        if request.method == "GET" and request.url.path == "/universe":
+            universe_calls += 1
+            return httpx.Response(200, json={
+                "universe_size": 2,
+                "items": [
+                    {"ticker": "NVDA", "sector_tag": "ai"},
+                    {"ticker": "AMD", "sector_tag": "ai"},
+                ],
+            })
+        if request.method == "POST" and request.url.path == "/backtests/trade-snapshots":
+            body = json.loads(request.content.decode("utf-8"))
+            snapshot_payloads.append(body)
+            return httpx.Response(
+                200,
+                json=_sample_snapshot_response(ticker=body["ticker"], client_order_id=body["client_order_id"]),
+            )
+        return httpx.Response(404)
+
+    # Open position MSFT has explicit override "ai"; NVDA & AMD have no sector_tag on signal -> resolved via GET /universe
+    existing_msft = PaperPosition(
+        symbol="MSFT",
+        qty=Decimal("5"),
+        side="long",
+        avg_entry_price=Decimal("100.00"),
+        current_price=Decimal("100.00"),
+        market_value=Decimal("500.00"),
+        unrealized_pl=Decimal("0.00"),
+    )
+    broker = FakeBroker(positions=[existing_msft])
+    signals = parse_forseti_payload([
+        _make_trade_signal_dict(ticker="NVDA", sector_tag=None, risk_reward=3.0, confidence=0.90),
+        _make_trade_signal_dict(ticker="AMD", sector_tag=None, risk_reward=2.0, confidence=0.80),
+    ])
+    risk_cfg = PortfolioRiskConfig(
+        max_portfolio_heat_pct=Decimal("0.06"),
+        max_positions_per_sector=2,
+        max_open_positions=6,
+        slot_ranking="risk_reward_x_confidence",
+        drawdown_throttle_pct=Decimal("0.05"),
+        drawdown_throttle_mode="scale_risk",
+    )
+
+    with ForsetiApiClient("https://forseti.local", transport=httpx.MockTransport(forseti_handler)) as forseti:
+        report = execute_signals(
+            signals,
+            broker=broker,
+            execute=True,
+            forseti=forseti,
+            risk_config=risk_cfg,
+            sector_by_ticker={"MSFT": "ai"},
+            pending_snapshot_dir=tmp_path,
+        )
+
+    assert universe_calls == 1
+    by_ticker = {item.ticker: item for item in report.results}
+    assert by_ticker["NVDA"].outcome == "submitted"
+    assert by_ticker["AMD"].outcome == "skipped"
+    assert by_ticker["AMD"].reason == "sector_cap_reached"
+    assert len(snapshot_payloads) == 1
+    synced_cfg = snapshot_payloads[0]["strategy_config"]
+    assert synced_cfg["slot_ranking"] == "risk_reward_x_confidence"
+    assert synced_cfg["max_positions_per_sector"] == 2
+    assert Decimal(synced_cfg["max_portfolio_heat_pct"]) == Decimal("0.06")
+
+    # Uncapped config omits strategy_config for backwards compatibility
+    snapshot_payloads.clear()
+    with ForsetiApiClient("https://forseti.local", transport=httpx.MockTransport(forseti_handler)) as forseti:
+        execute_signals(
+            parse_forseti_payload(_make_trade_signal_dict(ticker="CCJ", sector_tag="nuclear")),
+            broker=FakeBroker(),
+            execute=True,
+            forseti=forseti,
+            risk_config=PortfolioRiskConfig.uncapped(),
+            pending_snapshot_dir=tmp_path,
+        )
+    assert "strategy_config" not in snapshot_payloads[0]
+
+    # Graceful degradation when GET /universe returns 404
+    def failing_universe_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"detail": "not_found"})
+
+    with ForsetiApiClient("https://forseti.local", transport=httpx.MockTransport(failing_universe_handler)) as no_uni:
+        fallback_report = execute_signals(
+            parse_forseti_payload(_make_trade_signal_dict(ticker="CCJ", sector_tag=None)),
+            broker=FakeBroker(),
+            execute=False,
+            forseti=no_uni,
+            risk_config=risk_cfg,
+        )
+    assert fallback_report.results[0].outcome == "dry_run"
+    assert fallback_report.portfolio_risk_before is not None
+    assert fallback_report.portfolio_risk_after is not None
+    assert "unknown" in fallback_report.portfolio_risk_after.by_sector
+
+
+def test_run_screen_and_trade_and_cli_portfolio_risk_rendering_and_redaction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    _clear_paper_risk_env(monkeypatch)
+    screening = {
+        "generated_at": "2026-12-09T00:15:00Z",
+        "engine_version": "v1.rules.0",
+        "items": [
+            {"ticker": "AAA", "sector_tag": "ai", "status": "ok", "decision": "trade"},
+            {"ticker": "BBB", "sector_tag": "ai", "status": "ok", "decision": "trade"},
+            {"ticker": "CCC", "sector_tag": "ai", "status": "ok", "decision": "trade"},
+            {"ticker": "DDD", "sector_tag": "defence", "status": "ok", "decision": "trade"},
+        ],
+    }
+    forseti = FakeForsetiReader(
+        screening_payload=screening,
+        analyze_by_ticker={
+            "AAA": _make_trade_signal_dict(ticker="AAA", sector_tag="ai", risk_reward=1.6, confidence=0.70),
+            "BBB": _make_trade_signal_dict(ticker="BBB", sector_tag="ai", risk_reward=3.2, confidence=0.90),
+            "CCC": _make_trade_signal_dict(ticker="CCC", sector_tag="ai", risk_reward=2.4, confidence=0.85),
+            "DDD": _make_trade_signal_dict(ticker="DDD", sector_tag="defence", risk_reward=2.2, confidence=0.80),
+        },
+    )
+    unbracketed_pos = PaperPosition(
+        symbol="NVDA",
+        qty=Decimal("10"),
+        side="long",
+        avg_entry_price=Decimal("200.00"),
+        current_price=Decimal("200.00"),
+        market_value=Decimal("2000.00"),
+        unrealized_pl=Decimal("0.00"),
+    )
+    broker = FakeBroker(
+        buying_power="10000.00",
+        equity="9400.00",
+        last_equity="10000.00",
+        positions=[unbracketed_pos],
+    )
+    cfg = PortfolioRiskConfig(
+        max_portfolio_heat_pct=Decimal("0.06"),
+        max_positions_per_sector=2,
+        max_open_positions=6,
+        slot_ranking="risk_reward_x_confidence",
+        drawdown_throttle_pct=Decimal("0.05"),
+        drawdown_throttle_mode="scale_risk",
+        phase1_drawdown_cap_eur=Decimal("500.00"),
+    )
+    auto_report = run_screen_and_trade(
+        forseti=forseti,
+        broker=broker,
+        execute=False,
+        risk_config=cfg,
+        sector_by_ticker={"NVDA": "nuclear"},
+    )
+    assert auto_report.execution_report is not None
+    assert auto_report.execution_report.portfolio_risk_before is not None
+    assert auto_report.execution_report.portfolio_risk_after is not None
+
+    md = render_auto_markdown(auto_report)
+    assert "Portfolio Risk" in md
+    assert "sector_cap_reached" in md
+    assert "unbracketed" in md.lower()
+    assert "PA3PAPER001" not in md
+
+    # CLI flags test with input file and --no-portfolio-caps vs explicit caps
+    monkeypatch.delenv("ALPACA_PAPER_API_KEY", raising=False)
+    monkeypatch.delenv("ALPACA_PAPER_API_SECRET", raising=False)
+    input_file = tmp_path / "batch.json"
+    input_file.write_text(
+        json.dumps([
+            _make_trade_signal_dict(ticker="AAA", sector_tag="ai", risk_reward=1.6, confidence=0.70),
+            _make_trade_signal_dict(ticker="ZZZ", sector_tag="ai", risk_reward=3.0, confidence=0.90),
+            _make_trade_signal_dict(ticker="MMM", sector_tag="ai", risk_reward=2.5, confidence=0.80),
+        ]),
+        encoding="utf-8",
+    )
+    rc_capped = cli_main.main([
+        "--input-file", str(input_file),
+        "--skip-broker-check",
+        "--max-sector-positions", "1",
+        "--max-open-positions", "2",
+        "--slot-ranking", "risk_reward_x_confidence",
+        "--json",
+    ])
+    assert rc_capped == 0
+    capped_out = json.loads(capsys.readouterr().out)
+    assert capped_out["results"][0]["ticker"] == "ZZZ"
+    assert capped_out["results"][0]["outcome"] == "dry_run"
+    assert capped_out["results"][1]["reason"] == "sector_cap_reached"
+
+    rc_uncapped = cli_main.main([
+        "--input-file", str(input_file),
+        "--skip-broker-check",
+        "--no-portfolio-caps",
+        "--json",
+    ])
+    assert rc_uncapped == 0
+    uncapped_out = json.loads(capsys.readouterr().out)
+    assert uncapped_out["summary"]["dry_run"] == 3
+    assert [item["ticker"] for item in uncapped_out["results"]] == ["AAA", "ZZZ", "MMM"]
+
+
+def test_bug1_unfilled_bracket_held_stop_leg_does_not_mask_unbracketed_position():
+    unbracketed_pos = PaperPosition(
+        symbol="NVDA",
+        qty=Decimal("10"),
+        side="long",
+        avg_entry_price=Decimal("100.00"),
+        current_price=Decimal("100.00"),
+        market_value=Decimal("1000.00"),
+        unrealized_pl=Decimal("0.00"),
+    )
+    unfilled_bracket = PaperOrder(
+        order_id="ord-new-nvda",
+        client_order_id="forseti-nvda-new",
+        symbol="NVDA",
+        side="buy",
+        order_type="limit",
+        qty="10",
+        filled_qty=Decimal("0"),
+        status="new",
+        time_in_force="gtc",
+        order_class="bracket",
+        limit_price="100.00",
+        legs=(
+            PaperOrder(
+                order_id="leg-sl-held",
+                client_order_id="",
+                symbol="NVDA",
+                side="sell",
+                order_type="stop",
+                qty="10",
+                filled_qty=Decimal("0"),
+                status="held",
+                time_in_force="gtc",
+                stop_price="99.00",
+            ),
+        ),
+    )
+    broker = FakeBroker(
+        buying_power="10000.00",
+        equity="10000.00",
+        positions=[unbracketed_pos],
+        orders=[unfilled_bracket],
+    )
+    report = execute_signals(
+        [],
+        broker=broker,
+        execute=False,
+        risk_config=PortfolioRiskConfig(unbracketed_stop_fallback_pct=Decimal("0.15")),
+        sector_by_ticker={"NVDA": "ai"},
+    )
+    assert report.portfolio_risk_before is not None
+    assert report.portfolio_risk_before.unbracketed_positions == ("NVDA",)
+    assert report.portfolio_risk_before.open_positions_heat_usd == Decimal("150.00")
+    assert report.portfolio_risk_before.open_orders_heat_usd == Decimal("10.00")
+
+
+def test_bug2_filled_stop_leg_does_not_protect_partially_filled_entry_order():
+    partial_order = PaperOrder(
+        order_id="ord-part-nvda",
+        client_order_id="forseti-nvda-part",
+        symbol="NVDA",
+        side="buy",
+        order_type="limit",
+        qty="10",
+        filled_qty=Decimal("5"),
+        status="partially_filled",
+        time_in_force="gtc",
+        order_class="bracket",
+        limit_price="100.00",
+        legs=(
+            PaperOrder(
+                order_id="leg-sl-filled",
+                client_order_id="",
+                symbol="NVDA",
+                side="sell",
+                order_type="stop",
+                qty="5",
+                filled_qty=Decimal("5"),
+                status="filled",
+                time_in_force="gtc",
+                stop_price="90.00",
+            ),
+        ),
+    )
+    broker = FakeBroker(buying_power="10000.00", equity="10000.00", orders=[partial_order])
+    report = execute_signals(
+        [],
+        broker=broker,
+        execute=False,
+        risk_config=PortfolioRiskConfig(unbracketed_stop_fallback_pct=Decimal("0.15")),
+        sector_by_ticker={"NVDA": "ai"},
+    )
+    assert report.portfolio_risk_before is not None
+    assert report.portfolio_risk_before.unbracketed_orders == ("NVDA",)
+    assert report.portfolio_risk_before.open_orders_heat_usd == Decimal("75.00")
+
+
+def test_bug3_signal_sector_tag_classifies_existing_position_without_forseti():
+    existing_nvda = PaperPosition(
+        symbol="NVDA",
+        qty=Decimal("5"),
+        side="long",
+        avg_entry_price=Decimal("100.00"),
+        current_price=Decimal("100.00"),
+        market_value=Decimal("500.00"),
+        unrealized_pl=Decimal("0.00"),
+    )
+    broker = FakeBroker(buying_power="10000.00", equity="10000.00", positions=[existing_nvda])
+    signals = parse_forseti_payload([
+        _make_trade_signal_dict(
+            ticker="NVDA",
+            sector_tag="ai",
+            risk_reward=3.0,
+            confidence=0.90,
+            trace_id="trace-nvda-1",
+        ),
+        _make_trade_signal_dict(
+            ticker="NVDA",
+            sector_tag="ai",
+            risk_reward=2.0,
+            confidence=0.80,
+            trace_id="trace-nvda-2",
+        ),
+    ])
+    cfg = PortfolioRiskConfig(
+        max_portfolio_heat_pct=Decimal("0.50"),
+        max_positions_per_sector=2,
+        max_open_positions=6,
+        slot_ranking="risk_reward_x_confidence",
+    )
+    report = execute_signals(
+        signals,
+        broker=broker,
+        execute=False,
+        allow_duplicate=True,
+        forseti=None,
+        sector_by_ticker=None,
+        risk_config=cfg,
+    )
+    assert report.portfolio_risk_before is not None
+    assert "ai" in report.portfolio_risk_before.by_sector
+    assert report.portfolio_risk_before.by_sector["ai"].open_positions == 1
+    assert [(item.outcome, item.reason) for item in report.results] == [
+        ("dry_run", "ready_to_submit"),
+        ("skipped", "sector_cap_reached"),
+    ]
 
 
 # ---------------------------------------------------------------------------

@@ -131,6 +131,7 @@ class AlpacaPaperClient:
             portfolio_value=Decimal(str(payload.get("portfolio_value", "0"))),
             trading_blocked=bool(payload.get("trading_blocked", False)),
             account_blocked=bool(payload.get("account_blocked", False)),
+            last_equity=_parse_optional_decimal(payload.get("last_equity")),
         )
 
     def list_open_positions(self) -> list[PaperPosition]:
@@ -423,6 +424,7 @@ def _parse_optional_datetime(value: Any) -> datetime | None:
 
 
 def _parse_paper_order(item: Mapping[str, Any]) -> PaperOrder:
+    symbol = str(item["symbol"]).upper()
     raw_legs = item.get("legs")
     legs: tuple[PaperOrder, ...] = ()
     if isinstance(raw_legs, list):
@@ -431,13 +433,15 @@ def _parse_paper_order(item: Mapping[str, Any]) -> PaperOrder:
             for leg in raw_legs
             if isinstance(leg, Mapping) and leg.get("symbol")
         )
+    raw_qty = item.get("qty")
+    qty_text = str(raw_qty) if raw_qty is not None else "0"
     return PaperOrder(
         order_id=str(item.get("id", "")),
         client_order_id=str(item.get("client_order_id", "")),
-        symbol=str(item["symbol"]).upper(),
+        symbol=symbol,
         side=str(item.get("side", "")),
         order_type=str(item.get("type", "")),
-        qty=str(item.get("qty", "0")),
+        qty=qty_text,
         status=str(item.get("status", "")),
         time_in_force=str(item.get("time_in_force", "")),
         limit_price=_optional_str(item.get("limit_price")),
@@ -448,6 +452,7 @@ def _parse_paper_order(item: Mapping[str, Any]) -> PaperOrder:
         expired_at=_parse_optional_datetime(item.get("expired_at")),
         filled_qty=_parse_optional_decimal(item.get("filled_qty")),
         filled_avg_price=_parse_optional_decimal(item.get("filled_avg_price")),
+        order_class=_optional_str(item.get("order_class")),
         legs=legs,
     )
 

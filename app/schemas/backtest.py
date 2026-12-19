@@ -51,9 +51,30 @@ class BacktestStrategyConfig(BaseModel):
         le=Decimal("1"),
     )
     max_positions_per_sector: Optional[int] = Field(default=None, ge=1)
+    max_sector_heat_pct: Optional[Decimal] = Field(
+        default=None,
+        gt=Decimal("0"),
+        le=Decimal("1"),
+    )
     max_open_positions: Optional[int] = Field(default=None, ge=1)
-    slot_ranking: Literal["confidence_desc", "risk_reward_desc", "ticker_asc"] = "confidence_desc"
+    slot_ranking: Literal[
+        "confidence_desc",
+        "risk_reward_desc",
+        "ticker_asc",
+        "risk_reward_x_confidence",
+    ] = "confidence_desc"
     drawdown_throttle_eur: Optional[Decimal] = Field(default=None, gt=Decimal("0"))
+    drawdown_throttle_pct: Optional[Decimal] = Field(
+        default=None,
+        gt=Decimal("0"),
+        lt=Decimal("1"),
+    )
+    drawdown_throttle_mode: Literal["halt", "scale_risk"] = "halt"
+    drawdown_risk_multiplier: Decimal = Field(
+        default=Decimal("0.5"),
+        gt=Decimal("0"),
+        le=Decimal("1"),
+    )
 
     cost_model: BacktestCostModel = Field(default_factory=BacktestCostModel)
 

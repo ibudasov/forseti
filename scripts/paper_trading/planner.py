@@ -212,19 +212,55 @@ def build_order_plan(
     )
 
 
-def build_order_plans(
-    signal: TradeSignal,
+def scale_order_plan(
+    plan: BracketOrderPlan,
     *,
-    time_in_force: TimeInForce = "gtc",
-    id_suffix: str | None = None,
+    multiplier: Decimal,
+    id_suffix: str = "dd",
+) -> BracketOrderPlan | None:
+    """Scale a BracketOrderPlan's share count by multiplier, returning None if < 1 whole share."""
+    if plan.qty < 1 or multiplier <= 0:
+        return None
+    scaled_qty = int((Decimal(plan.qty) * multiplier).to_integral_value(rounding=ROUND_FLOOR))
+    if scaled_qty < 1:
+        return None
+
+    scaled_position_size: Decimal | None = None
+    if plan.position_size_eur is not None:
+        scaled_position_size = (
+            plan.position_size_eur * Decimal(scaled_qty) / Decimal(plan.qty)
+        ).quantize(PRICE_PRECISION, rounding=ROUND_HALF_UP)
+
+    clean_suffix = _sanitize_order_id_segment(id_suffix)
+    suffix_token = f"-{clean_suffix}" if clean_suffix else ""
+    new_client_order_id = _append_scaled_order_id_suffix(plan.client_order_id, suffix_token)
+
+    return replace(
+        plan,
+        qty=scaled_qty,
+        client_order_id=new_client_order_id,
+        position_size_eur=scaled_position_size,
+    )
+
+
+def _append_scaled_order_id_suffix(client_order_id: str, suffix_token: str) -> str:
+    if not suffix_token or client_order_id.endswith(suffix_token):
+        return client_order_id[:MAX_CLIENT_ORDER_ID_LENGTH]
+    if len(client_order_id) + len(suffix_token) <= MAX_CLIENT_ORDER_ID_LENGTH:
+        return f"{client_order_id}{suffix_token}"
+    digest = hashlib.sha256(client_order_id.encode("utf-8")).hexdigest()[:8]
+    tail = f"-{digest}{suffix_token}"
+    max_prefix = MAX_CLIENT_ORDER_ID_LENGTH - len(tail)
+    return f"{client_order_id[:max_prefix]}{tail}"
+
+
+def split_order_plan(
+    base_plan: BracketOrderPlan,
+    *,
     split_tp2: bool = False,
     tp1_partial_exit_pct: Decimal = Decimal("0.5"),
-) -> list[BracketOrderPlan] | SkippedSignal:
-    """Build 1 or 2 bracket order plans (optional TP1/TP2 split when qty >= 2 and TP2 > TP1)."""
-    base_plan = build_order_plan(signal, time_in_force=time_in_force, id_suffix=id_suffix)
-    if isinstance(base_plan, SkippedSignal):
-        return base_plan
-
+) -> list[BracketOrderPlan]:
+    """Optionally split a multi-share BracketOrderPlan into TP1 and TP2 legs."""
     can_split = (
         split_tp2
         and base_plan.qty >= 2
@@ -252,6 +288,25 @@ def build_order_plans(
         client_order_id=_append_client_order_suffix(base_plan.client_order_id, "-tp2"),
     )
     return [plan_tp1, plan_tp2]
+
+
+def build_order_plans(
+    signal: TradeSignal,
+    *,
+    time_in_force: TimeInForce = "gtc",
+    id_suffix: str | None = None,
+    split_tp2: bool = False,
+    tp1_partial_exit_pct: Decimal = Decimal("0.5"),
+) -> list[BracketOrderPlan] | SkippedSignal:
+    """Build 1 or 2 bracket order plans (optional TP1/TP2 split when qty >= 2 and TP2 > TP1)."""
+    base_plan = build_order_plan(signal, time_in_force=time_in_force, id_suffix=id_suffix)
+    if isinstance(base_plan, SkippedSignal):
+        return base_plan
+    return split_order_plan(
+        base_plan,
+        split_tp2=split_tp2,
+        tp1_partial_exit_pct=tp1_partial_exit_pct,
+    )
 
 
 def compute_whole_shares(
@@ -329,6 +384,11 @@ def _parse_signal_item(
     raw_synthesizer = trace_payload.get("synthesizer_effect")
     synthesizer_payload: dict[str, Any] = raw_synthesizer if isinstance(raw_synthesizer, dict) else {}
     critic_raw = raw.get("critic_effect") or trace_payload.get("critic_effect")
+    raw_ranking_score = (
+        raw.get("ranking_score")
+        if raw.get("ranking_score") is not None
+        else raw.get("cross_sectional_score")
+    )
     item_fx = _parse_payload_fx(raw)
     return TradeSignal(
         ticker=ticker,
@@ -353,6 +413,7 @@ def _parse_signal_item(
         technical_signal=_extract_overall_signal(raw.get("technical_agent_effect")),
         synthesizer_fallback=_parse_optional_bool(synthesizer_payload.get("fallback_used")),
         estimated_cost_usd=_parse_lenient_decimal(trace_payload.get("estimated_cost_usd")),
+        ranking_score=_parse_lenient_decimal(raw_ranking_score),
         shares=_parse_optional_int(raw.get("shares")),
         position_size_usd=_parse_optional_decimal(raw.get("position_size_usd"), "position_size_usd"),
         fx_usd_per_eur=item_fx if item_fx is not None else default_fx_usd_per_eur,

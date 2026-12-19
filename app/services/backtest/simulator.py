@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 from typing import Literal, Optional
@@ -200,18 +200,39 @@ def _process_pending_fills(
 ) -> None:
     eligible = _eligible_pending_orders(state, dataset, session_date)
     ordered = sorted(eligible, key=lambda item: _slot_sort_key(item, config.slot_ranking))
+    throttled = _is_drawdown_throttled(state, config)
+    if throttled and config.drawdown_throttle_mode == "halt":
+        return
 
     for order in ordered:
-        if _is_drawdown_throttled(state, config):
-            break
         if order.ticker in state.open_positions:
             del state.pending_orders[order.ticker]
             continue
-        if not _passes_slot_caps(state, order, config):
+        effective_order = _resolve_effective_order(order, throttled, config)
+        if effective_order is None:
+            continue
+        if not _passes_slot_caps(state, effective_order, config):
             continue
 
-        bar = dataset.tickers[order.ticker].bar_by_date[session_date]
-        _attempt_fill_order(state, order, bar, session_date, config)
+        bar = dataset.tickers[effective_order.ticker].bar_by_date[session_date]
+        _attempt_fill_order(state, effective_order, bar, session_date, config)
+
+
+def _resolve_effective_order(
+    order: _PendingOrder,
+    throttled: bool,
+    config: BacktestStrategyConfig,
+) -> Optional[_PendingOrder]:
+    if not throttled:
+        return order
+    scaled_shares = int(
+        (Decimal(order.shares) * config.drawdown_risk_multiplier).to_integral_value(
+            rounding=ROUND_FLOOR
+        )
+    )
+    if scaled_shares < 1:
+        return None
+    return replace(order, shares=scaled_shares)
 
 
 def _eligible_pending_orders(
@@ -232,19 +253,36 @@ def _eligible_pending_orders(
 def _slot_sort_key(
     order: _PendingOrder,
     ranking: str,
-) -> tuple[Decimal, str] | tuple[str]:
+) -> (
+    tuple[Decimal, Decimal, Decimal, str]
+    | tuple[Decimal, Decimal, str]
+    | tuple[str]
+):
+    if ranking == "risk_reward_x_confidence":
+        return (
+            -(order.risk_reward * order.confidence),
+            -order.risk_reward,
+            -order.confidence,
+            order.ticker,
+        )
     if ranking == "risk_reward_desc":
-        return (-order.risk_reward, order.ticker)
+        return (-order.risk_reward, -order.confidence, order.ticker)
     if ranking == "ticker_asc":
         return (order.ticker,)
-    return (-order.confidence, order.ticker)
+    return (-order.confidence, -order.risk_reward, order.ticker)
 
 
 def _is_drawdown_throttled(state: _PortfolioState, config: BacktestStrategyConfig) -> bool:
-    return (
+    eur_throttled = (
         config.drawdown_throttle_eur is not None
         and state.last_drawdown_eur >= config.drawdown_throttle_eur
     )
+    pct_throttled = (
+        config.drawdown_throttle_pct is not None
+        and state.peak_equity_eur > Decimal("0")
+        and (state.last_drawdown_eur / state.peak_equity_eur) >= config.drawdown_throttle_pct
+    )
+    return eur_throttled or pct_throttled
 
 
 def _passes_slot_caps(
@@ -282,7 +320,13 @@ def _attempt_fill_order(
 
     if state.cash_eur < gross_notional_eur + entry_cost_eur:
         return
-    if not _passes_portfolio_heat_cap(state, order, fill_price, config):
+    if not _passes_portfolio_heat_cap(
+        state,
+        order,
+        fill_price,
+        config,
+        session_date=session_date,
+    ):
         return
 
     del state.pending_orders[order.ticker]
@@ -311,28 +355,55 @@ def _attempt_fill_order(
     _check_fill_date_protective_stop(state, position, bar, session_date, config)
 
 
+def _open_heat_eur(
+    state: _PortfolioState,
+    fx_eur_per_usd: Decimal,
+    *,
+    sector_tag: Optional[str] = None,
+) -> Decimal:
+    total = Decimal("0")
+    for pos in state.open_positions.values():
+        if sector_tag is None or pos.sector_tag == sector_tag:
+            total += _position_open_risk_eur(pos, fx_eur_per_usd)
+    return total
+
+
 def _passes_portfolio_heat_cap(
     state: _PortfolioState,
     order: _PendingOrder,
     fill_price: Decimal,
     config: BacktestStrategyConfig,
+    *,
+    session_date: Optional[date] = None,
 ) -> bool:
-    if config.max_portfolio_heat_pct is None:
+    if config.max_portfolio_heat_pct is None and config.max_sector_heat_pct is None:
         return True
-    equity_eur = _portfolio_equity_eur(state, config.fx_eur_per_usd)
+    equity_eur = _portfolio_equity_eur(
+        state,
+        config.fx_eur_per_usd,
+        session_date=session_date,
+    )
     if equity_eur <= Decimal("0"):
         return False
 
-    existing_heat = sum(
-        (_position_open_risk_eur(pos, config.fx_eur_per_usd) for pos in state.open_positions.values()),
-        Decimal("0"),
-    )
     candidate_risk = (
         max(Decimal("0"), fill_price - order.stop_loss)
         * Decimal(order.shares)
         * config.fx_eur_per_usd
     )
-    return (existing_heat + candidate_risk) / equity_eur <= config.max_portfolio_heat_pct
+    if config.max_portfolio_heat_pct is not None:
+        existing_heat = _open_heat_eur(state, config.fx_eur_per_usd)
+        if (existing_heat + candidate_risk) / equity_eur > config.max_portfolio_heat_pct:
+            return False
+    if config.max_sector_heat_pct is not None:
+        sector_heat = _open_heat_eur(
+            state,
+            config.fx_eur_per_usd,
+            sector_tag=order.sector_tag,
+        )
+        if (sector_heat + candidate_risk) / equity_eur > config.max_sector_heat_pct:
+            return False
+    return True
 
 
 def _position_open_risk_eur(pos: _OpenPosition, fx_eur_per_usd: Decimal) -> Decimal:
@@ -550,11 +621,26 @@ def _update_daily_mtm(
     state.last_equity_eur = equity_eur
 
 
-def _portfolio_equity_eur(state: _PortfolioState, fx_eur_per_usd: Decimal) -> Decimal:
+def _position_mark_price(
+    state: _PortfolioState,
+    pos: _OpenPosition,
+    session_date: Optional[date],
+) -> Decimal:
+    if session_date is not None and pos.fill_date == session_date:
+        return pos.entry_fill_price
+    return state.last_close_by_ticker.get(pos.ticker, pos.entry_fill_price)
+
+
+def _portfolio_equity_eur(
+    state: _PortfolioState,
+    fx_eur_per_usd: Decimal,
+    *,
+    session_date: Optional[date] = None,
+) -> Decimal:
     open_value_eur = sum(
         (
             Decimal(pos.remaining_shares)
-            * state.last_close_by_ticker.get(pos.ticker, pos.entry_fill_price)
+            * _position_mark_price(state, pos, session_date)
             * fx_eur_per_usd
             for pos in state.open_positions.values()
         ),
