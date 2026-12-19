@@ -251,3 +251,15 @@ creates the artifacts bucket and grants `run.jobsExecutorWithOverrides` on
 3. Post `/verify full` on #121; smoke tests and the scorecard must pass and the
    next drift check must be clean.
 4. Optional: restore last night's backup into a temporary instance, then delete it.
+
+## Post-epic deployment live evaluation checklist
+
+After merging an epic to `main` and confirming `Build-n-test`, `Sync Wiki` (when docs changed), `Deploy`, and the automatic `Ops` Cloud scorecard are all green on the merge commit, run the cost-confirmed live verification pass against the newly deployed Cloud Run revision:
+
+1. **Cloud Release Eval (`component` + `system`):** Comment `/release-eval` on the epic issue (or dispatch `release-eval.yml` on `main` with `confirm_cost=yes` and `suite=all`) and confirm zero regressions.
+2. **Cloud Release Eval (`calibration`):** Dispatch `gh workflow run release-eval.yml --ref main -f confirm_cost=yes -f suite=calibration` and confirm judge calibration passes.
+3. **Cloud Trust & Live Demo:** Comment `/verify full` on `#121` and confirm `exit.cloud-trust` (`0` invariant violations, `0` unparsable synthesis) and `exit.demo` pass on the latest revision.
+4. **Live Paper-Trade Dry-Run (`Ops`):** For epics touching trading, risk, sizing, portfolio governance, screening, or API endpoints, dispatch `gh workflow run ops.yml --ref main -f run_paper_trade=true -f paper_trade_execute=false` and inspect the redacted step summary (zero orders submitted).
+5. **Local Docker Compose live model evals (with GCP ADC):** Run `make eval-fundamental-agent-live CONFIRM_COST=yes`, `make eval-critic-live CONFIRM_COST=yes`, `make eval-technical-agent-live CONFIRM_COST=yes`, and `make eval-synthesizer-live CONFIRM_COST=1` against the merged tree.
+6. **Close out with evidence:** Tick validation boxes on the epic issue only with direct links to the PR, CI runs, Cloud Scorecard, and Release Eval report.
+
