@@ -376,7 +376,7 @@ def test_next_session_limit_fill_variants_and_no_same_bar_tp():
 def test_exit_precedence_gap_stop_partial_tp1_breakeven_tp2_and_time_stop():
     dates = _weekday_dates(date(2025, 1, 2), 260)
     signal_idx = 205
-    bars = _seed_signal_bars_with_high_tp1(dates, signal_idx=signal_idx, spike_high=Decimal("130.00"))
+    bars = _seed_signal_bars_with_high_tp1(dates, signal_idx=signal_idx, spike_high=Decimal("138.00"))
     sig_close = Decimal(str(bars[signal_idx].close))
     levels = calculate_risk_levels(
         bars[: signal_idx + 1],
@@ -429,7 +429,7 @@ def test_exit_precedence_gap_stop_partial_tp1_breakeven_tp2_and_time_stop():
         security_id=1,
         bar_date=dates[signal_idx + 2],
         open=limit_px + Decimal("1.00"),
-        high=tp1_px,  # hits TP1 (130.00) without reaching TP2 (130.18)
+        high=tp1_px,  # hits TP1 (138.00) without reaching TP2 (139.72)
         low=limit_px - Decimal("0.50"),  # below entry_fill_price on t+2, must NOT trigger same-bar BE!
         close=tp1_px - Decimal("0.10"),
         volume=1_500_000,
@@ -1355,16 +1355,16 @@ def test_310_risk_reward_x_confidence_ranking_and_sector_heat_cap():
             volume=1_500_000,
         )
 
-    # BBB (ai, omit_earnings -> lower conf, huge spike_high=155 -> much higher R:R * conf)
-    # CCC (ai, with earnings -> higher conf, lower spike_high=129 -> lower R:R * conf)
-    # DDD (defence, with earnings, spike_high=135)
+    # BBB (ai, omit_earnings -> lower conf, huge spike_high=160 -> much higher R:R * conf)
+    # CCC (ai, with earnings -> higher conf, lower spike_high=136 -> lower R:R * conf)
+    # DDD (defence, with earnings, spike_high=140)
     bbb = _make_310_contender_ticker(
         ticker="BBB",
         sec_id=1,
         sector_tag="ai",
         dates=dates,
         signal_idx=signal_idx,
-        spike_high=Decimal("155.00"),
+        spike_high=Decimal("160.00"),
         omit_earnings=True,
         t1_bar=fill_bar(1, dates[signal_idx + 1]),
     )
@@ -1374,7 +1374,7 @@ def test_310_risk_reward_x_confidence_ranking_and_sector_heat_cap():
         sector_tag="ai",
         dates=dates,
         signal_idx=signal_idx,
-        spike_high=Decimal("129.00"),
+        spike_high=Decimal("136.00"),
         omit_earnings=False,
         t1_bar=fill_bar(2, dates[signal_idx + 1]),
     )
@@ -1384,7 +1384,7 @@ def test_310_risk_reward_x_confidence_ranking_and_sector_heat_cap():
         sector_tag="defence",
         dates=dates,
         signal_idx=signal_idx,
-        spike_high=Decimal("135.00"),
+        spike_high=Decimal("140.00"),
         omit_earnings=True,
         t1_bar=fill_bar(3, dates[signal_idx + 1]),
     )
@@ -1583,10 +1583,10 @@ def test_310_portfolio_ablation_capped_vs_uncapped_drawdown_and_sector_concentra
     tickers_data: list[TickerMarketData] = []
     # 4 correlated AI tickers stop out together on t+2; 2 defence tickers hold and hit TP1 on t+3
     ai_specs = [
-        ("NVDA", 1, Decimal("180.00")),
-        ("AMD", 2, Decimal("178.00")),
-        ("PLTR", 3, Decimal("175.00")),
-        ("MRVL", 4, Decimal("173.00")),
+        ("NVDA", 1, Decimal("186.00")),
+        ("AMD", 2, Decimal("184.00")),
+        ("PLTR", 3, Decimal("181.00")),
+        ("MRVL", 4, Decimal("179.00")),
     ]
     for ticker, sec_id, spike_high in ai_specs:
         tickers_data.append(
@@ -1628,7 +1628,7 @@ def test_310_portfolio_ablation_capped_vs_uncapped_drawdown_and_sector_concentra
             )
         )
 
-    for ticker, sec_id, spike_high in [("LMT", 5, Decimal("177.00")), ("NOC", 6, Decimal("174.00"))]:
+    for ticker, sec_id, spike_high in [("LMT", 5, Decimal("183.00")), ("NOC", 6, Decimal("180.00"))]:
         tickers_data.append(
             _make_310_contender_ticker(
                 ticker=ticker,
@@ -1831,3 +1831,69 @@ def test_310_gap_down_fill_uses_entry_price_for_intraday_heat_equity():
         ),
     )
     assert [trade.ticker for trade in res.trades] == ["AAA"]
+
+
+def test_simulator_r_multiple_and_fx_parity_with_risk_engine():
+    dates = _weekday_dates(date(2025, 1, 2), 215)
+    signal_idx = 205
+    bars = _seed_signal_bars_with_high_tp1(dates, signal_idx=signal_idx, spike_high=Decimal("125.00"))
+    sig_close = Decimal(str(bars[signal_idx].close))
+    limit_px = (sig_close * Decimal("1.02")).quantize(Decimal("0.01"))
+    bars[signal_idx + 1] = PriceBar(
+        security_id=1,
+        bar_date=dates[signal_idx + 1],
+        open=limit_px,
+        high=limit_px + Decimal("0.50"),
+        low=limit_px - Decimal("0.50"),
+        close=limit_px + Decimal("0.20"),
+        volume=1_500_000,
+    )
+
+    data = _make_ticker_data(
+        ticker="NVDA",
+        bars=bars,
+        features={dates[signal_idx]: _force_signal_feature(1, dates[signal_idx], sig_close)},
+        earnings=[EarningsEvent(security_id=1, report_date=dates[signal_idx] + timedelta(days=90), confirmed=True)],
+        fundamentals=[_make_healthy_fundamental(1, dates[0])],
+    )
+    dataset = _make_dataset(start_date=dates[signal_idx], as_of_date=dates[signal_idx + 1], tickers_data=[data])
+
+    # swing_high_60 rejects low swing high under entry_high anchor
+    swing_res = run_walk_forward_simulation(dataset, BacktestStrategyConfig(tp1_policy="swing_high_60"))
+    assert swing_res.metrics.total_trades == 0
+
+    # r_multiple unblocks breakout and matches calculate_risk_levels with fx_usd_per_eur = 1 / fx_eur_per_usd
+    fx_eur_per_usd = Decimal("0.80")
+    cfg = BacktestStrategyConfig(
+        account_size_eur=Decimal("12000.00"),
+        risk_percentage=Decimal("0.01"),
+        max_position_size_eur=Decimal("2000.00"),
+        fx_eur_per_usd=fx_eur_per_usd,
+        tp1_policy="r_multiple",
+        tp1_r_multiple=Decimal("1.5"),
+        tp2_r_multiple=Decimal("2.5"),
+    )
+    sim_res = run_walk_forward_simulation(dataset, cfg)
+    assert sim_res.metrics.total_trades == 1
+    trade = sim_res.trades[0]
+
+    risk_levels = calculate_risk_levels(
+        bars[: signal_idx + 1],
+        RiskConfig(
+            capital_eur=cfg.account_size_eur,
+            risk_per_trade_pct=cfg.risk_percentage,
+            max_position_size_eur=cfg.max_position_size_eur,
+            currency="USD",
+            eur_usd=Decimal("1") / fx_eur_per_usd,
+            tp1_policy="r_multiple",
+            tp1_r_multiple=Decimal("1.5"),
+            tp2_r_multiple=Decimal("2.5"),
+        ),
+    )
+    assert risk_levels is not None and not hasattr(risk_levels, "reason")
+    assert trade.limit_price == risk_levels.entry_high
+    assert trade.initial_stop_loss == risk_levels.stop_loss
+    assert trade.take_profit_1 == risk_levels.take_profit_1
+    assert trade.take_profit_2 == risk_levels.take_profit_2
+    assert trade.risk_reward == risk_levels.risk_reward
+    assert trade.shares == risk_levels.shares

@@ -14,6 +14,7 @@ from typing import Any, Protocol, Sequence, runtime_checkable
 import httpx
 
 from scripts.paper_trading.alpaca_client import AlpacaApiError
+from scripts.paper_trading.attribution import AttributionSummary
 from scripts.paper_trading.forseti_client import ForsetiApiError
 from scripts.paper_trading.models import (
     AccountMode,
@@ -36,7 +37,7 @@ from scripts.paper_trading.models import (
     redact_public_text,
     sanitize_snapshot_payload,
 )
-from scripts.paper_trading.planner import build_order_plan
+from scripts.paper_trading.planner import build_order_plan, split_order_plan
 from scripts.paper_trading.portfolio_risk import (
     PortfolioAllocationTracker,
     SlotCandidate,
@@ -192,6 +193,8 @@ def execute_signals(
     pending_snapshot_dir: Path | None = None,
     risk_config: PortfolioRiskConfig | None = None,
     sector_by_ticker: Mapping[str, str] | None = None,
+    split_tp2: bool = False,
+    tp1_partial_exit_pct: Decimal = Decimal("0.5"),
 ) -> ExecutionReport:
     """Plan and optionally submit Alpaca Paper bracket orders for parsed Forseti signals."""
     if account_mode not in ("paper", "live"):
@@ -242,6 +245,8 @@ def execute_signals(
             suffix=suffix,
             require_clean_critic=require_clean_critic,
             snapshot_context=snapshot_context,
+            split_tp2=split_tp2,
+            tp1_partial_exit_pct=tp1_partial_exit_pct,
         )
     else:
         results = _execute_ranked_slots(
@@ -257,6 +262,8 @@ def execute_signals(
             suffix=suffix,
             require_clean_critic=require_clean_critic,
             snapshot_context=snapshot_context,
+            split_tp2=split_tp2,
+            tp1_partial_exit_pct=tp1_partial_exit_pct,
         )
 
     risk_after = tracker.to_snapshot() if resolved_config.has_active_governance else None
@@ -361,10 +368,11 @@ def render_account_status(
     *,
     portfolio_risk: PortfolioRiskSnapshot | None = None,
     risk_config: PortfolioRiskConfig | None = None,
+    attribution: AttributionSummary | None = None,
 ) -> str:
-    """Render a human-readable snapshot of Alpaca Paper account balances, positions, and open orders."""
+    """Render a redacted snapshot of Alpaca Paper balances, positions, orders, and attribution."""
     lines = [
-        f"Alpaca Paper Account {account.account_number} ({account.status})",
+        f"Alpaca Paper Account ({account.status})",
         (
             f"  Equity: {account.currency} {account.equity:.2f} | "
             f"Cash: {account.currency} {account.cash:.2f} | "
@@ -392,7 +400,69 @@ def render_account_status(
         )
     if portfolio_risk is not None:
         lines.extend(render_portfolio_risk_lines(portfolio_risk, title="Portfolio Risk", config=risk_config))
-    return "\n".join(lines) + "\n"
+    if attribution is not None:
+        lines.extend(_render_attribution_status_lines(attribution))
+
+    return redact_public_text("\n".join(lines) + "\n")
+
+
+def _render_attribution_status_lines(attribution: AttributionSummary) -> list[str]:
+    win_rate_text = (
+        f"{(attribution.win_rate * Decimal('100')):.1f}%"
+        if attribution.win_rate is not None
+        else "n/a"
+    )
+    avg_r_text = (
+        f"{format_decimal(attribution.avg_realized_r_multiple, max_decimals=2)}R"
+        if attribution.avg_realized_r_multiple is not None
+        else "n/a"
+    )
+    avg_slip_text = (
+        f"{format_decimal(attribution.avg_entry_slippage_bps, max_decimals=2)} bps"
+        if attribution.avg_entry_slippage_bps is not None
+        else "n/a"
+    )
+    lines = [
+        (
+            f"Realized P&L Attribution ({attribution.total_closed_trades} closed, "
+            f"wins={attribution.win_count}, losses={attribution.loss_count}, win_rate={win_rate_text}):"
+        ),
+        (
+            f"  Total Realized P/L: USD {attribution.total_realized_pnl_usd:.2f} | "
+            f"Avg R: {avg_r_text} | Avg Entry Slippage: {avg_slip_text} | "
+            f"Unmatched Closed Orders: {attribution.unmatched_closed_orders_count}"
+        ),
+    ]
+    if attribution.history_truncated:
+        lines.append("  Warning: Closed order/fill history was truncated at pagination limit.")
+    for trade in attribution.trades:
+        r_str = (
+            f"{format_decimal(trade.realized_r_multiple, max_decimals=2)}R"
+            if trade.realized_r_multiple is not None
+            else "n/a"
+        )
+        sess_str = str(trade.holding_sessions) if trade.holding_sessions is not None else "n/a"
+        lines.append(
+            f"  {trade.ticker} [{trade.critic_cohort}]: qty={format_decimal(trade.qty_filled)} "
+            f"entry=${trade.entry_fill_price:.2f} exit=${trade.exit_fill_price:.2f} "
+            f"pnl=${trade.realized_pnl_usd:.2f} R={r_str} reason={trade.exit_reason} "
+            f"sessions={sess_str} cid={trade.client_order_id}"
+        )
+    if attribution.overdue_open_positions:
+        lines.append(f"Overdue Open Positions ({len(attribution.overdue_open_positions)}):")
+        for pos in attribution.overdue_open_positions:
+            lines.append(
+                f"  {pos.symbol}: holding_sessions={pos.holding_sessions} "
+                f"time_stop_at={pos.time_stop_at.isoformat()} cid={pos.client_order_id or 'n/a'}"
+            )
+    if attribution.stale_open_orders:
+        lines.append(f"Stale Open GTC Orders ({len(attribution.stale_open_orders)}):")
+        for stale in attribution.stale_open_orders:
+            lines.append(
+                f"  {stale.symbol}: age_sessions={stale.age_sessions} "
+                f"order_id={stale.order_id} cid={stale.client_order_id or 'n/a'}"
+            )
+    return lines
 
 
 def _load_broker_context(
@@ -516,6 +586,8 @@ def _execute_input_order(
     suffix: str | None,
     require_clean_critic: bool,
     snapshot_context: _BacktestSnapshotContext,
+    split_tp2: bool,
+    tp1_partial_exit_pct: Decimal,
 ) -> list[ExecutionItemResult]:
     seen_trade_symbols: set[str] = set()
     results: list[ExecutionItemResult] = []
@@ -538,7 +610,7 @@ def _execute_input_order(
             continue
         if not allow_duplicate:
             seen_trade_symbols.add(planned_or_skip.plan.symbol)
-        results.append(
+        results.extend(
             _execute_admitted_slot(
                 planned_or_skip,
                 broker=broker,
@@ -547,6 +619,8 @@ def _execute_input_order(
                 risk_config=risk_config,
                 execute=execute,
                 snapshot_context=snapshot_context,
+                split_tp2=split_tp2,
+                tp1_partial_exit_pct=tp1_partial_exit_pct,
             )
         )
     return results
@@ -566,6 +640,8 @@ def _execute_ranked_slots(
     suffix: str | None,
     require_clean_critic: bool,
     snapshot_context: _BacktestSnapshotContext,
+    split_tp2: bool,
+    tp1_partial_exit_pct: Decimal,
 ) -> list[ExecutionItemResult]:
     seen_trade_symbols: set[str] = set()
     pre_slot_results: list[ExecutionItemResult] = []
@@ -593,18 +669,21 @@ def _execute_ranked_slots(
         eligible.append(prepared)
 
     ranked = rank_trade_candidates(eligible, risk_config.slot_ranking)
-    ranked_results = [
-        _execute_admitted_slot(
-            candidate,
-            broker=broker,
-            broker_context=broker_context,
-            tracker=tracker,
-            risk_config=risk_config,
-            execute=execute,
-            snapshot_context=snapshot_context,
+    ranked_results: list[ExecutionItemResult] = []
+    for candidate in ranked:
+        ranked_results.extend(
+            _execute_admitted_slot(
+                candidate,
+                broker=broker,
+                broker_context=broker_context,
+                tracker=tracker,
+                risk_config=risk_config,
+                execute=execute,
+                snapshot_context=snapshot_context,
+                split_tp2=split_tp2,
+                tp1_partial_exit_pct=tp1_partial_exit_pct,
+            )
         )
-        for candidate in ranked
-    ]
     return [*ranked_results, *pre_slot_results]
 
 
@@ -672,82 +751,167 @@ def _execute_admitted_slot(
     risk_config: PortfolioRiskConfig,
     execute: bool,
     snapshot_context: _BacktestSnapshotContext,
-) -> ExecutionItemResult:
+    split_tp2: bool,
+    tp1_partial_exit_pct: Decimal,
+) -> list[ExecutionItemResult]:
     has_governance = risk_config.has_active_governance
     ranking_score = candidate.ranking_score if has_governance else None
-    if has_governance:
-        slot_decision = evaluate_portfolio_slot(candidate, tracker=tracker, config=risk_config)
-        effective_plan = slot_decision.plan
-        drawdown_applied = slot_decision.drawdown_throttle_applied
-        candidate_heat: Decimal | None = slot_decision.candidate_heat_usd
-        if not slot_decision.admitted:
-            return ExecutionItemResult(
+    effective_plan, drawdown_applied, candidate_heat, slot_skip = _gate_candidate_slot(
+        candidate,
+        tracker=tracker,
+        risk_config=risk_config,
+        ranking_score=ranking_score,
+    )
+    if slot_skip is not None:
+        return [slot_skip]
+
+    leg_plans = split_order_plan(
+        effective_plan,
+        split_tp2=split_tp2,
+        tp1_partial_exit_pct=tp1_partial_exit_pct,
+    )
+    combined_notional = sum((plan.estimated_notional_usd for plan in leg_plans), Decimal("0"))
+    if _exceeds_notional_buying_power(combined_notional, broker_context.remaining_buying_power):
+        return [
+            ExecutionItemResult(
                 ticker=effective_plan.symbol,
-                outcome="skipped",
-                reason=slot_decision.skip_reason or "portfolio_cap_reached",
-                detail=slot_decision.skip_detail or "Skipped by portfolio risk gate.",
+                outcome="rejected",
+                reason="insufficient_buying_power",
+                detail=(
+                    f"Estimated order notional ${combined_notional:.2f} exceeds remaining "
+                    f"paper buying power ${broker_context.remaining_buying_power:.2f}."
+                ),
                 plan=effective_plan,
                 drawdown_throttle_applied=drawdown_applied,
                 ranking_score=ranking_score,
                 incremental_heat_usd=candidate_heat,
             )
-    else:
-        effective_plan = candidate.plan
-        drawdown_applied = False
-        candidate_heat = None
-
-    if _exceeds_buying_power(effective_plan, broker_context.remaining_buying_power):
-        return ExecutionItemResult(
-            ticker=effective_plan.symbol,
-            outcome="rejected",
-            reason="insufficient_buying_power",
-            detail=(
-                f"Estimated order notional ${effective_plan.estimated_notional_usd:.2f} exceeds remaining "
-                f"paper buying power ${broker_context.remaining_buying_power:.2f}."
-            ),
-            plan=effective_plan,
-            drawdown_throttle_applied=drawdown_applied,
-            ranking_score=ranking_score,
-            incremental_heat_usd=candidate_heat,
-        )
+        ]
 
     if not execute:
-        if has_governance:
-            tracker.record_accepted(
-                sector_tag=candidate.sector_tag,
-                candidate_heat_usd=candidate_heat if candidate_heat is not None else compute_plan_heat_usd(effective_plan),
-            )
-        return ExecutionItemResult(
-            ticker=effective_plan.symbol,
-            outcome="dry_run",
-            reason="ready_to_submit",
-            detail=(
-                f"BUY {effective_plan.qty} {effective_plan.symbol} LIMIT @ ${effective_plan.limit_price:.2f} "
-                f"(SL=${effective_plan.stop_loss_price:.2f}, TP1=${effective_plan.take_profit_price:.2f}, "
-                f"tif={effective_plan.time_in_force})."
-            ),
-            plan=effective_plan,
-            drawdown_throttle_applied=drawdown_applied,
+        return _dry_run_leg_plans(
+            leg_plans,
+            candidate=candidate,
+            tracker=tracker,
+            has_governance=has_governance,
+            drawdown_applied=drawdown_applied,
             ranking_score=ranking_score,
-            incremental_heat_usd=candidate_heat,
+            candidate_heat=candidate_heat,
         )
 
     assert broker is not None
-    result = _submit_plan(
-        effective_plan,
+    return _submit_leg_plans(
+        leg_plans,
+        candidate=candidate,
         broker=broker,
         broker_context=broker_context,
+        tracker=tracker,
+        has_governance=has_governance,
         snapshot_context=snapshot_context,
-        drawdown_throttle_applied=drawdown_applied,
+        drawdown_applied=drawdown_applied,
         ranking_score=ranking_score,
-        incremental_heat_usd=candidate_heat,
     )
-    if result.outcome == "submitted" and has_governance:
-        tracker.record_accepted(
-            sector_tag=candidate.sector_tag,
-            candidate_heat_usd=candidate_heat if candidate_heat is not None else compute_plan_heat_usd(effective_plan),
+
+
+def _gate_candidate_slot(
+    candidate: SlotCandidate,
+    *,
+    tracker: PortfolioAllocationTracker,
+    risk_config: PortfolioRiskConfig,
+    ranking_score: Decimal | None,
+) -> tuple[BracketOrderPlan, bool, Decimal | None, ExecutionItemResult | None]:
+    if not risk_config.has_active_governance:
+        return candidate.plan, False, None, None
+    slot_decision = evaluate_portfolio_slot(candidate, tracker=tracker, config=risk_config)
+    if slot_decision.admitted:
+        return (
+            slot_decision.plan,
+            slot_decision.drawdown_throttle_applied,
+            slot_decision.candidate_heat_usd,
+            None,
         )
-    return result
+    skip = ExecutionItemResult(
+        ticker=slot_decision.plan.symbol,
+        outcome="skipped",
+        reason=slot_decision.skip_reason or "portfolio_cap_reached",
+        detail=slot_decision.skip_detail or "Skipped by portfolio risk gate.",
+        plan=slot_decision.plan,
+        drawdown_throttle_applied=slot_decision.drawdown_throttle_applied,
+        ranking_score=ranking_score,
+        incremental_heat_usd=slot_decision.candidate_heat_usd,
+    )
+    return slot_decision.plan, slot_decision.drawdown_throttle_applied, slot_decision.candidate_heat_usd, skip
+
+
+def _dry_run_leg_plans(
+    leg_plans: Sequence[BracketOrderPlan],
+    *,
+    candidate: SlotCandidate,
+    tracker: PortfolioAllocationTracker,
+    has_governance: bool,
+    drawdown_applied: bool,
+    ranking_score: Decimal | None,
+    candidate_heat: Decimal | None,
+) -> list[ExecutionItemResult]:
+    if has_governance:
+        total_heat = (
+            candidate_heat
+            if candidate_heat is not None
+            else sum((compute_plan_heat_usd(p) for p in leg_plans), Decimal("0"))
+        )
+        tracker.record_accepted(sector_tag=candidate.sector_tag, candidate_heat_usd=total_heat)
+    return [
+        ExecutionItemResult(
+            ticker=plan.symbol,
+            outcome="dry_run",
+            reason="ready_to_submit",
+            detail=(
+                f"BUY {plan.qty} {plan.symbol} LIMIT @ ${plan.limit_price:.2f} "
+                f"(SL=${plan.stop_loss_price:.2f}, TP=${plan.take_profit_price:.2f}, "
+                f"tif={plan.time_in_force})."
+            ),
+            plan=plan,
+            drawdown_throttle_applied=drawdown_applied,
+            ranking_score=ranking_score,
+            incremental_heat_usd=compute_plan_heat_usd(plan) if has_governance else None,
+        )
+        for plan in leg_plans
+    ]
+
+
+def _submit_leg_plans(
+    leg_plans: Sequence[BracketOrderPlan],
+    *,
+    candidate: SlotCandidate,
+    broker: PaperBroker,
+    broker_context: _BrokerContext,
+    tracker: PortfolioAllocationTracker,
+    has_governance: bool,
+    snapshot_context: _BacktestSnapshotContext,
+    drawdown_applied: bool,
+    ranking_score: Decimal | None,
+) -> list[ExecutionItemResult]:
+    results = [
+        _submit_plan(
+            plan,
+            broker=broker,
+            broker_context=broker_context,
+            snapshot_context=snapshot_context,
+            drawdown_throttle_applied=drawdown_applied,
+            ranking_score=ranking_score,
+            incremental_heat_usd=compute_plan_heat_usd(plan) if has_governance else None,
+        )
+        for plan in leg_plans
+    ]
+    if has_governance:
+        submitted_legs = [item for item in results if item.outcome == "submitted" and item.plan is not None]
+        if submitted_legs:
+            submitted_heat = sum(
+                (compute_plan_heat_usd(item.plan) for item in submitted_legs if item.plan is not None),
+                Decimal("0"),
+            )
+            tracker.record_accepted(sector_tag=candidate.sector_tag, candidate_heat_usd=submitted_heat)
+    return results
 
 
 def _check_critic_gate(
@@ -805,10 +969,10 @@ def _check_duplicate_symbol(
     return None
 
 
-def _exceeds_buying_power(plan: BracketOrderPlan, remaining_buying_power: Decimal | None) -> bool:
+def _exceeds_notional_buying_power(notional_usd: Decimal, remaining_buying_power: Decimal | None) -> bool:
     if remaining_buying_power is None:
         return False
-    return plan.estimated_notional_usd > remaining_buying_power
+    return notional_usd > remaining_buying_power
 
 
 def _submit_plan(
@@ -979,7 +1143,7 @@ def _render_item_lines(item: ExecutionItemResult) -> list[str]:
         f"  Bracket: entry_range=[${plan.entry_range[0]:.2f}, ${plan.entry_range[1]:.2f}] "
         f"| notional=${plan.estimated_notional_usd:.2f} | client_order_id={plan.client_order_id}"
     )
-    if plan.take_profit_2 is not None:
+    if plan.take_profit_2 is not None and plan.take_profit_price != plan.take_profit_2:
         lines.append(f"  Reference TP2 (not submitted): ${plan.take_profit_2:.2f}")
     if plan.time_stop_at is not None:
         lines.append(

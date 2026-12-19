@@ -32,6 +32,7 @@ _STOP_ORDER_TYPES: frozenset[str] = frozenset({"stop", "stop_limit"})
 _TERMINAL_LEG_STATUSES: frozenset[str] = frozenset(
     {"canceled", "cancelled", "expired", "replaced", "rejected", "filled"}
 )
+_OrderLegLike = PaperOrder | PaperOrderLeg
 
 
 @dataclass(frozen=True)
@@ -512,7 +513,7 @@ def _order_remaining_qty(order: PaperOrder) -> Decimal:
     return max(Decimal("0"), qty - filled)
 
 
-def _leg_remaining_qty(leg: PaperOrderLeg, *, parent_remaining_qty: Decimal) -> Decimal:
+def _leg_remaining_qty(leg: _OrderLegLike, *, parent_remaining_qty: Decimal) -> Decimal:
     if leg.status.strip().lower() in _TERMINAL_LEG_STATUSES:
         return Decimal("0")
     if not leg.qty or not leg.qty.strip():
@@ -676,7 +677,7 @@ def _resolve_order_stop_price(
     return min(standalone_stops) if standalone_stops else None
 
 
-def _collect_leg_sell_stops(legs: Sequence[PaperOrderLeg]) -> list[Decimal]:
+def _collect_leg_sell_stops(legs: Sequence[_OrderLegLike]) -> list[Decimal]:
     stops: list[Decimal] = []
     for leg in legs:
         if leg.side.strip().lower() != "sell" or not _has_remaining_leg_qty(leg):
@@ -687,7 +688,7 @@ def _collect_leg_sell_stops(legs: Sequence[PaperOrderLeg]) -> list[Decimal]:
     return stops
 
 
-def _has_remaining_leg_qty(leg: PaperOrderLeg) -> bool:
+def _has_remaining_leg_qty(leg: _OrderLegLike) -> bool:
     if leg.status.strip().lower() in _TERMINAL_LEG_STATUSES:
         return False
     if not leg.qty or not leg.qty.strip():

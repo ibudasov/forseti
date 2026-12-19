@@ -41,7 +41,6 @@ from scripts.paper_trading import (
 )
 from scripts.paper_trading import __main__ as cli_main
 from scripts.paper_trading.models import (
-    PaperOrderLeg,
     PortfolioRiskConfig,
     PortfolioRiskSnapshot,
     SectorRiskSummary,
@@ -437,7 +436,8 @@ def test_alpaca_paper_client_endpoints_and_error_handling():
     assert captured_payloads[0]["order_class"] == "bracket"
 
     status_text = render_account_status(account, positions, orders)
-    assert "PA3TEST" in status_text
+    assert "PA3TEST" not in status_text
+    assert "ACTIVE" in status_text
     assert "MSFT" in status_text
     assert "AMD" in status_text
 
@@ -677,9 +677,12 @@ def test_cli_ticker_execute_and_status_with_mocked_clients(
     status_captured = capsys.readouterr()
     assert status_exit == 0
     status_json = json.loads(status_captured.out)
-    assert status_json["account"]["account_number"] == "PA3CLI"
+    assert "account_number" not in status_json["account"]
+    assert "PA3CLI" not in status_captured.out
+    assert status_json["account"]["status"] == "ACTIVE"
     assert "portfolio_risk" in status_json
     assert "PA3CLI" not in json.dumps(status_json["portfolio_risk"])
+    assert "attribution" in status_json
     assert "PK-NEVER-PRINT-KEY" not in status_captured.out
 
 
@@ -720,14 +723,49 @@ class FakeForsetiReader:
         *,
         screening_payload: dict[str, Any],
         analyze_by_ticker: dict[str, dict[str, Any] | Exception] | None = None,
+        macro_snapshot: Any = None,
+        snapshot_items: list[dict[str, Any]] | None = None,
     ) -> None:
         self.screening_payload = screening_payload
         self.analyze_by_ticker = analyze_by_ticker or {}
+        self.macro_snapshot = macro_snapshot
+        self.snapshot_items = list(snapshot_items or [])
         self.screen_calls: list[bool] = []
+        self.screen_sizing_calls: list[dict[str, float | None]] = []
         self.analyze_calls: list[tuple[str, str | None, bool]] = []
+        self.analyze_sizing_calls: list[dict[str, float | None]] = []
 
-    def screen_universe(self, *, verbose: bool = False) -> dict[str, Any]:
+    def get_latest_macro(self) -> Any:
+        if isinstance(self.macro_snapshot, Exception):
+            raise self.macro_snapshot
+        return self.macro_snapshot
+
+    def list_trade_snapshot_items(
+        self,
+        *,
+        account_mode: str = "paper",
+        ticker: str | None = None,
+        client_order_id: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        return list(self.snapshot_items)
+
+    def screen_universe(
+        self,
+        *,
+        verbose: bool = False,
+        account_size_eur: float | None = None,
+        risk_percentage: float | None = None,
+        max_position_size_eur: float | None = None,
+    ) -> dict[str, Any]:
         self.screen_calls.append(verbose)
+        self.screen_sizing_calls.append(
+            {
+                "account_size_eur": account_size_eur,
+                "risk_percentage": risk_percentage,
+                "max_position_size_eur": max_position_size_eur,
+            }
+        )
         return self.screening_payload
 
     def analyze_ticker(
@@ -736,8 +774,18 @@ class FakeForsetiReader:
         *,
         pipeline: str | None = None,
         include_trace: bool = False,
+        account_size_eur: float | None = None,
+        risk_percentage: float | None = None,
+        max_position_size_eur: float | None = None,
     ) -> dict[str, Any]:
         self.analyze_calls.append((ticker, pipeline, include_trace))
+        self.analyze_sizing_calls.append(
+            {
+                "account_size_eur": account_size_eur,
+                "risk_percentage": risk_percentage,
+                "max_position_size_eur": max_position_size_eur,
+            }
+        )
         outcome = self.analyze_by_ticker[ticker]
         if isinstance(outcome, Exception):
             raise outcome
@@ -1133,7 +1181,7 @@ def test_cli_screen_and_analyze_supports_id_token_and_markdown_output(
     exit_code = cli_main.main(["--screen-and-analyze", "--markdown", "--output", str(out_file)])
     captured = capsys.readouterr()
     assert exit_code == 0
-    assert len(seen_auth) == 2
+    assert len(seen_auth) >= 2
     assert all(header == "Bearer eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJ0ZXN0In0.sig" for header in seen_auth)
     report_text = out_file.read_text(encoding="utf-8")
     assert report_text == captured.out
@@ -1864,17 +1912,19 @@ def test_alpaca_and_forseti_clients_parse_nested_legs_last_equity_and_universe()
 
     assert account.last_equity == Decimal("100000.00")
     assert len(orders) == 1
-    assert orders[0].filled_qty == "4"
+    assert orders[0].filled_qty == Decimal("4")
     assert orders[0].order_class == "bracket"
     assert len(orders[0].legs) == 2
-    assert orders[0].legs[1] == PaperOrderLeg(
+    assert orders[0].legs[1] == PaperOrder(
         order_id="leg-sl",
+        client_order_id="",
         symbol="NVDA",
         side="sell",
         order_type="stop",
         qty="10",
         status="held",
-        filled_qty="0",
+        time_in_force="",
+        filled_qty=Decimal("0"),
         limit_price=None,
         stop_price="92.00",
     )
@@ -1948,7 +1998,7 @@ def test_portfolio_risk_snapshot_accounts_partial_fills_shorts_non_limit_and_unb
             side="sell",
             order_type="stop",
             qty="8",
-            filled_qty="2",
+            filled_qty=Decimal("2"),
             status="partially_filled",
             time_in_force="gtc",
             stop_price="95.00",
@@ -1961,7 +2011,7 @@ def test_portfolio_risk_snapshot_accounts_partial_fills_shorts_non_limit_and_unb
             side="buy",
             order_type="stop",
             qty="4",
-            filled_qty="0",
+            filled_qty=Decimal("0"),
             status="new",
             time_in_force="gtc",
             stop_price="105.00",
@@ -1974,20 +2024,22 @@ def test_portfolio_risk_snapshot_accounts_partial_fills_shorts_non_limit_and_unb
             side="buy",
             order_type="limit",
             qty="10",
-            filled_qty="4",
+            filled_qty=Decimal("4"),
             status="partially_filled",
             time_in_force="gtc",
             order_class="bracket",
             limit_price="100.00",
             legs=(
-                PaperOrderLeg(
+                PaperOrder(
                     order_id="leg-sl-amd",
+                    client_order_id="",
                     symbol="AMD",
                     side="sell",
                     order_type="stop",
                     qty="10",
-                    filled_qty="0",
+                    filled_qty=Decimal("0"),
                     status="held",
+                    time_in_force="gtc",
                     stop_price="90.00",
                 ),
             ),
@@ -2604,20 +2656,22 @@ def test_bug1_unfilled_bracket_held_stop_leg_does_not_mask_unbracketed_position(
         side="buy",
         order_type="limit",
         qty="10",
-        filled_qty="0",
+        filled_qty=Decimal("0"),
         status="new",
         time_in_force="gtc",
         order_class="bracket",
         limit_price="100.00",
         legs=(
-            PaperOrderLeg(
+            PaperOrder(
                 order_id="leg-sl-held",
+                client_order_id="",
                 symbol="NVDA",
                 side="sell",
                 order_type="stop",
                 qty="10",
-                filled_qty="0",
+                filled_qty=Decimal("0"),
                 status="held",
+                time_in_force="gtc",
                 stop_price="99.00",
             ),
         ),
@@ -2649,20 +2703,22 @@ def test_bug2_filled_stop_leg_does_not_protect_partially_filled_entry_order():
         side="buy",
         order_type="limit",
         qty="10",
-        filled_qty="5",
+        filled_qty=Decimal("5"),
         status="partially_filled",
         time_in_force="gtc",
         order_class="bracket",
         limit_price="100.00",
         legs=(
-            PaperOrderLeg(
+            PaperOrder(
                 order_id="leg-sl-filled",
+                client_order_id="",
                 symbol="NVDA",
                 side="sell",
                 order_type="stop",
                 qty="5",
-                filled_qty="5",
+                filled_qty=Decimal("5"),
                 status="filled",
+                time_in_force="gtc",
                 stop_price="90.00",
             ),
         ),
@@ -2729,3 +2785,1702 @@ def test_bug3_signal_sector_tag_classifies_existing_position_without_forseti():
         ("dry_run", "ready_to_submit"),
         ("skipped", "sector_cap_reached"),
     ]
+
+
+# ---------------------------------------------------------------------------
+# M3: Sizing, TP1/TP2 split, nested/closed orders, fills, macro & lifecycle
+# ---------------------------------------------------------------------------
+
+
+def test_models_critic_cohort_and_new_dataclasses():
+    from scripts.paper_trading.models import (
+        AccountFillActivity,
+        LifecycleAction,
+        LifecycleReport,
+        MacroSnapshot,
+        derive_critic_cohort,
+    )
+
+    assert derive_critic_cohort(None) == "unknown"
+    assert derive_critic_cohort(CriticSummary(status="completed", verdict="accept")) == "clean"
+    assert derive_critic_cohort(
+        CriticSummary(status="completed", verdict="revise", applied_confidence_penalty=Decimal("0.1"))
+    ) == "penalized"
+
+    signal = parse_forseti_payload({
+        **_sample_trade_response(ticker="NVDA"),
+        "critic_effect": {"status": "completed", "verdict": "accept", "applied_confidence_penalty": 0},
+    })[0]
+    plan = build_order_plan(signal)
+    assert isinstance(plan, BracketOrderPlan)
+    assert plan.critic_cohort == "clean"
+    assert plan.to_summary_dict()["critic_cohort"] == "clean"
+
+    fill = AccountFillActivity(
+        activity_id="act-1",
+        symbol="NVDA",
+        side="buy",
+        qty=Decimal("5"),
+        price=Decimal("120.50"),
+        transaction_time=datetime(2026, 12, 9, 15, 0, tzinfo=timezone.utc),
+        order_id="ord-1",
+        order_status="filled",
+    )
+    assert fill.to_dict()["symbol"] == "NVDA"
+    assert fill.to_dict()["price"] == "120.5000"
+
+    macro = MacroSnapshot(obs_date=date(2026, 12, 9), vix=Decimal("16.5"), eur_usd=Decimal("1.085"))
+    assert macro.to_dict() == {"obs_date": "2026-12-09", "vix": "16.5", "eur_usd": "1.085"}
+
+    report = LifecycleReport(
+        mode="execute",
+        trading_date_et="2026-12-09",
+        actions=(
+            LifecycleAction(symbol="NVDA", action="canceled_stale_gtc", detail="canceled"),
+            LifecycleAction(
+                symbol="AMD",
+                action="time_stop_close_failed_unprotected",
+                detail="503 error",
+                is_error=True,
+            ),
+        ),
+    )
+    assert report.has_failures is True
+    assert report.to_dict()["has_failures"] is True
+
+
+def test_planner_sizing_precedence_fx_and_tp2_split():
+    from scripts.paper_trading.planner import build_order_plans
+
+    # 1. Explicit shares >= 1 takes precedence over USD/EUR amounts
+    raw_shares = _sample_trade_response(ticker="NVDA", position_size_eur=500.0)
+    raw_shares["shares"] = 9
+    raw_shares["position_size_usd"] = 1000.0
+    sig_shares = parse_forseti_payload(raw_shares)[0]
+    plan_shares = build_order_plan(sig_shares)
+    assert isinstance(plan_shares, BracketOrderPlan)
+    assert plan_shares.qty == 9
+
+    # 2. position_size_usd takes precedence over position_size_eur * fx
+    raw_usd = _sample_trade_response(ticker="NVDA", position_size_eur=100.0)
+    raw_usd["position_size_usd"] = 620.0
+    raw_usd["fx_usd_per_eur"] = 1.10
+    sig_usd = parse_forseti_payload(raw_usd)[0]
+    plan_usd = build_order_plan(sig_usd)
+    assert isinstance(plan_usd, BracketOrderPlan)
+    assert plan_usd.qty == 5  # floor(620 / 124)
+
+    # 3. ScreeningResponse top-level fx_rate_eur_usd propagates to items
+    screening = {
+        "generated_at": "2026-12-09T00:15:00Z",
+        "fx_rate_eur_usd": 1.10,
+        "items": [
+            {
+                "ticker": "NVDA",
+                "status": "ok",
+                "decision": "trade",
+                "entry_range": [120.0, 124.0],
+                "stop_loss": 112.0,
+                "take_profit": [145.0, 152.0],
+                "position_size_eur": 700.0,  # 700 * 1.10 = 770 USD -> floor(770 / 124) = 6
+            }
+        ],
+    }
+    sig_fx = parse_forseti_payload(screening)[0]
+    assert sig_fx.fx_usd_per_eur == Decimal("1.10")
+    plan_fx = build_order_plan(sig_fx)
+    assert isinstance(plan_fx, BracketOrderPlan)
+    assert plan_fx.qty == 6
+
+    # 4. Legacy EUR-only fallback still works
+    assert compute_whole_shares(Decimal("868.00"), Decimal("124.00")) == 7
+
+    # 5. Split TP1/TP2 plans with long trace_id preserve -tp1 / -tp2 within 128 chars
+    long_trace = "x" * 130
+    sig_split = parse_forseti_payload({
+        **_sample_trade_response(ticker="NVDA", trace_id=long_trace),
+        "shares": 7,
+        "critic_effect": {"status": "completed", "verdict": "accept", "applied_confidence_penalty": 0},
+    })[0]
+    split_plans = build_order_plans(sig_split, split_tp2=True, tp1_partial_exit_pct=Decimal("0.5"))
+    assert isinstance(split_plans, list)
+    assert len(split_plans) == 2
+    p1, p2 = split_plans
+    assert p1.qty == 3
+    assert p2.qty == 4
+    assert p1.take_profit_price == Decimal("145.00")
+    assert p2.take_profit_price == Decimal("152.00")
+    assert p1.limit_price == p2.limit_price == Decimal("124.00")
+    assert p1.stop_loss_price == p2.stop_loss_price == Decimal("112.00")
+    assert p1.critic_cohort == p2.critic_cohort == "clean"
+    assert p1.time_stop_at == p2.time_stop_at == date(2026, 11, 2)
+    assert p1.client_order_id.endswith("-tp1")
+    assert p2.client_order_id.endswith("-tp2")
+    assert len(p1.client_order_id) <= 128
+    assert len(p2.client_order_id) <= 128
+
+    # 6. No split when qty == 1 or take_profit_2 <= take_profit_1
+    sig_one = parse_forseti_payload({**_sample_trade_response(ticker="NVDA"), "shares": 1})[0]
+    single_plan = build_order_plans(sig_one, split_tp2=True)
+    assert isinstance(single_plan, list)
+    assert len(single_plan) == 1
+
+
+def test_alpaca_client_nested_closed_fills_malformed_and_lifecycle_writes():
+    captured_requests: list[tuple[str, str, dict[str, str], Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = dict(request.url.params)
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        captured_requests.append((request.method, request.url.path, params, body))
+
+        if request.method == "GET" and request.url.path == "/v2/orders" and params.get("status") == "open":
+            return httpx.Response(200, json=[{
+                "id": "parent-open-1",
+                "client_order_id": "forseti-nvda-1",
+                "symbol": "NVDA",
+                "side": "buy",
+                "type": "limit",
+                "qty": "5",
+                "status": "new",
+                "time_in_force": "gtc",
+                "limit_price": "124.00",
+                "created_at": "2026-12-01T14:30:00Z",
+                "filled_qty": "0",
+                "legs": [{
+                    "id": "leg-tp-1",
+                    "client_order_id": "uuid-tp",
+                    "symbol": "NVDA",
+                    "side": "sell",
+                    "type": "limit",
+                    "qty": "5",
+                    "status": "held",
+                    "time_in_force": "gtc",
+                    "limit_price": "145.00",
+                }],
+            }])
+
+        if request.method == "GET" and request.url.path == "/v2/orders" and params.get("status") == "closed":
+            if "until" not in params:
+                return httpx.Response(200, json=[
+                    {
+                        "id": "closed-1",
+                        "client_order_id": "forseti-amd-1",
+                        "symbol": "AMD",
+                        "side": "buy",
+                        "type": "limit",
+                        "qty": "4",
+                        "status": "filled",
+                        "time_in_force": "gtc",
+                        "created_at": "2026-12-05T14:30:00Z",
+                        "filled_at": "not-a-timestamp",
+                        "filled_qty": True,
+                        "filled_avg_price": "NaN",
+                        "legs": None,
+                    },
+                    {
+                        "id": "closed-2",
+                        "client_order_id": "forseti-msft-1",
+                        "symbol": "MSFT",
+                        "side": "buy",
+                        "type": "limit",
+                        "qty": "2",
+                        "status": "filled",
+                        "time_in_force": "gtc",
+                        "created_at": "2026-12-02T14:30:00Z",
+                        "filled_at": "2026-12-03T15:00:00Z",
+                        "filled_qty": "2",
+                        "filled_avg_price": "400.00",
+                    },
+                ])
+            return httpx.Response(200, json=[
+                {
+                    "id": "closed-2",
+                    "client_order_id": "forseti-msft-1",
+                    "symbol": "MSFT",
+                    "side": "buy",
+                    "type": "limit",
+                    "qty": "2",
+                    "status": "filled",
+                    "time_in_force": "gtc",
+                    "created_at": "2026-12-02T14:30:00Z",
+                },
+                {
+                    "id": "closed-3",
+                    "client_order_id": "forseti-aapl-1",
+                    "symbol": "AAPL",
+                    "side": "buy",
+                    "type": "limit",
+                    "qty": "3",
+                    "status": "canceled",
+                    "time_in_force": "gtc",
+                    "created_at": "2026-12-01T14:30:00Z",
+                },
+            ])
+
+        if request.method == "GET" and request.url.path == "/v2/account/activities/FILL":
+            if "page_token" not in params:
+                return httpx.Response(200, json=[
+                    {
+                        "id": "fill-1",
+                        "symbol": "MSFT",
+                        "side": "buy",
+                        "qty": "2",
+                        "price": "400.00",
+                        "transaction_time": "2026-12-03T15:00:00Z",
+                        "order_id": "closed-2",
+                        "order_status": "filled",
+                    },
+                    {
+                        "id": "fill-bad",
+                        "symbol": "BAD",
+                        "side": "buy",
+                        "qty": "Infinity",
+                        "price": "10.00",
+                    },
+                ])
+            return httpx.Response(200, json=[])
+
+        if request.method == "DELETE" and request.url.path == "/v2/orders/ord-cancel":
+            return httpx.Response(204)
+
+        if request.method == "PATCH" and request.url.path == "/v2/orders/ord-sl":
+            return httpx.Response(200, json={
+                "id": "ord-sl-new",
+                "client_order_id": "uuid-sl",
+                "symbol": "NVDA",
+                "side": "sell",
+                "type": "stop",
+                "qty": "4",
+                "status": "accepted",
+                "time_in_force": "gtc",
+                "stop_price": body["stop_price"],
+            })
+
+        if request.method == "DELETE" and request.url.path == "/v2/positions/NVDA":
+            return httpx.Response(200, json={
+                "id": "ord-close-1",
+                "client_order_id": "close-nvda",
+                "symbol": "NVDA",
+                "status": "accepted",
+                "qty": "5",
+            })
+
+        return httpx.Response(404)
+
+    creds = AlpacaCredentials(api_key="PK-TEST", api_secret="SEC-TEST")
+    with AlpacaPaperClient(creds, transport=httpx.MockTransport(handler)) as client:
+        open_orders = client.list_open_orders()
+        assert len(open_orders) == 1
+        assert len(open_orders[0].legs) == 1
+        assert open_orders[0].legs[0].order_id == "leg-tp-1"
+
+        closed_orders, truncated = client.list_closed_orders(limit=2, max_pages=1)
+        assert truncated is True
+        assert [o.order_id for o in closed_orders] == ["closed-1", "closed-2"]
+        assert closed_orders[0].filled_at is None
+        assert closed_orders[0].filled_qty is None
+        assert closed_orders[0].filled_avg_price is None
+        assert closed_orders[0].legs == ()
+
+        closed_all, truncated_all = client.list_closed_orders(limit=2, max_pages=5)
+        assert truncated_all is True  # page 2 had len == 2; page 3 would return 0 or stop on max_pages
+        assert len(closed_all) == 3
+
+        fills, fills_trunc = client.list_fill_activities(page_size=2, max_pages=1)
+        assert fills_trunc is True
+        assert len(fills) == 1
+        assert fills[0].activity_id == "fill-1"
+
+        client.cancel_order("ord-cancel")
+        replaced = client.replace_order_stop("ord-sl", stop_price=Decimal("124.00"))
+        assert replaced.stop_price == "124.00"
+        closed_pos = client.close_position("nvda", qty=Decimal("5"))
+        assert closed_pos.order_id == "ord-close-1"
+
+
+def test_forseti_client_sizing_params_macro_and_snapshot_items():
+    captured_requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_requests.append(request)
+        if request.url.path == "/analyze":
+            return httpx.Response(200, json=_sample_trade_response(ticker="NVDA"))
+        if request.url.path == "/screening":
+            return httpx.Response(200, json=_sample_screening_response())
+        if request.url.path == "/macro/latest":
+            if request.headers.get("x-case") == "null-eur":
+                return httpx.Response(200, json={"obs_date": "2026-12-09", "vix": 15.2, "eur_usd": None})
+            return httpx.Response(200, json={"obs_date": "2026-12-09", "vix": 16.4, "eur_usd": 1.0842})
+        if request.url.path == "/backtests/trade-snapshots":
+            return httpx.Response(200, json={"items": [_sample_snapshot_response()], "total": 1})
+        return httpx.Response(404)
+
+    with ForsetiApiClient("https://forseti.local", transport=httpx.MockTransport(handler)) as client:
+        client.analyze_ticker("NVDA")
+        client.analyze_ticker(
+            "NVDA",
+            account_size_eur=12000.0,
+            risk_percentage=0.015,
+            max_position_size_eur=2500.0,
+        )
+        client.screen_universe(verbose=True)
+        client.screen_universe(
+            verbose=True,
+            account_size_eur=12000.0,
+            risk_percentage=0.01,
+            max_position_size_eur=2000.0,
+        )
+        macro = client.get_latest_macro()
+        items = client.list_trade_snapshot_items(account_mode="paper", limit=50)
+
+    body_default = json.loads(captured_requests[0].content.decode("utf-8"))
+    assert body_default == {"ticker": "NVDA"}
+    body_sized = json.loads(captured_requests[1].content.decode("utf-8"))
+    assert body_sized == {
+        "ticker": "NVDA",
+        "account_size_eur": 12000.0,
+        "risk_percentage": 0.015,
+        "max_position_size_eur": 2500.0,
+    }
+    assert "account_size_eur" not in captured_requests[2].url.params
+    assert captured_requests[3].url.params["account_size_eur"] == "12000.0"
+    assert captured_requests[3].url.params["risk_percentage"] == "0.01"
+    assert captured_requests[3].url.params["max_position_size_eur"] == "2000.0"
+    assert macro is not None
+    assert macro.obs_date == date(2026, 12, 9)
+    assert macro.vix == Decimal("16.4")
+    assert macro.eur_usd == Decimal("1.0842")
+    assert len(items) == 1
+
+    # 404 or null eur_usd returns None cleanly
+    with ForsetiApiClient(
+        "https://forseti.local",
+        transport=httpx.MockTransport(lambda _r: httpx.Response(404, json={"detail": "missing"})),
+    ) as client_404:
+        assert client_404.get_latest_macro() is None
+        assert client_404.list_trade_snapshot_items() == []
+
+    with ForsetiApiClient(
+        "https://forseti.local",
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, json={"obs_date": "2026-12-09", "vix": 15.0, "eur_usd": None})
+        ),
+    ) as client_null:
+        assert client_null.get_latest_macro() is None
+
+
+class FakeLifecycleBroker:
+    """In-memory LifecycleBroker stub for deterministic lifecycle reconciliation tests."""
+
+    def __init__(
+        self,
+        *,
+        positions: list[PaperPosition] | None = None,
+        open_orders: list[PaperOrder] | None = None,
+        closed_orders: list[PaperOrder] | None = None,
+        closed_truncated: bool = False,
+        fail_close_attempts: dict[str, int] | None = None,
+    ) -> None:
+        self.positions = list(positions or [])
+        self.open_orders = list(open_orders or [])
+        self.closed_orders = list(closed_orders or [])
+        self.closed_truncated = closed_truncated
+        self.fail_close_attempts = dict(fail_close_attempts or {})
+        self.canceled_order_ids: list[str] = []
+        self.replaced_stops: list[tuple[str, Decimal]] = []
+        self.close_calls: list[str] = []
+
+    def list_open_positions(self) -> list[PaperPosition]:
+        return list(self.positions)
+
+    def list_open_orders(self) -> list[PaperOrder]:
+        return list(self.open_orders)
+
+    def list_closed_orders(
+        self,
+        *,
+        after: datetime | None = None,
+        limit: int = 100,
+        max_pages: int = 10,
+    ) -> tuple[list[PaperOrder], bool]:
+        return list(self.closed_orders), self.closed_truncated
+
+    def cancel_order(self, order_id: str) -> None:
+        self.canceled_order_ids.append(order_id)
+        self.open_orders = [o for o in self.open_orders if o.order_id != order_id]
+
+    def replace_order_stop(self, order_id: str, *, stop_price: Decimal) -> PaperOrder:
+        self.replaced_stops.append((order_id, stop_price))
+        updated: list[PaperOrder] = []
+        target: PaperOrder | None = None
+        for order in self.open_orders:
+            if order.order_id == order_id:
+                target = PaperOrder(
+                    order_id=order.order_id,
+                    client_order_id=order.client_order_id,
+                    symbol=order.symbol,
+                    side=order.side,
+                    order_type=order.order_type,
+                    qty=order.qty,
+                    status=order.status,
+                    time_in_force=order.time_in_force,
+                    limit_price=order.limit_price,
+                    stop_price=f"{stop_price:.2f}",
+                )
+                updated.append(target)
+            else:
+                updated.append(order)
+        self.open_orders = updated
+        assert target is not None
+        return target
+
+    def close_position(self, symbol: str, *, qty: Decimal | None = None) -> SubmittedOrder:
+        self.close_calls.append(symbol)
+        remaining_failures = self.fail_close_attempts.get(symbol, 0)
+        if remaining_failures > 0:
+            self.fail_close_attempts[symbol] = remaining_failures - 1
+            raise AlpacaApiError(f"temporary close error for {symbol}", status_code=503)
+        self.positions = [p for p in self.positions if p.symbol != symbol]
+        return SubmittedOrder(
+            order_id=f"close-{symbol}",
+            client_order_id="",
+            symbol=symbol,
+            status="accepted",
+            qty=str(qty or "1"),
+        )
+
+
+def test_lifecycle_xnys_session_helpers_and_stale_gtc_orders():
+    from scripts.paper_trading.lifecycle import (
+        nth_trading_session_after,
+        reconcile_lifecycle,
+        trading_sessions_between,
+    )
+
+    # Friday 2026-12-04 -> Wednesday 2026-12-09 has Mon Dec 7, Tue Dec 8, Wed Dec 9 = 3 sessions
+    assert trading_sessions_between(date(2026, 12, 4), date(2026, 12, 9)) == 3
+    assert trading_sessions_between(date(2026, 12, 7), date(2026, 12, 7)) == 0
+    assert nth_trading_session_after(date(2026, 12, 4), 3) == date(2026, 12, 9)
+
+    stale_unfilled = PaperOrder(
+        order_id="ord-stale",
+        client_order_id="forseti-amd-1",
+        symbol="AMD",
+        side="buy",
+        order_type="limit",
+        qty="5",
+        status="new",
+        time_in_force="gtc",
+        limit_price="150.00",
+        created_at=datetime(2026, 12, 4, 20, 0, tzinfo=timezone.utc),  # 2026-12-04 15:00 ET
+        filled_qty=Decimal("0"),
+    )
+    stale_partial = PaperOrder(
+        order_id="ord-partial",
+        client_order_id="forseti-nvda-1",
+        symbol="NVDA",
+        side="buy",
+        order_type="limit",
+        qty="5",
+        status="partially_filled",
+        time_in_force="gtc",
+        limit_price="120.00",
+        created_at=datetime(2026, 12, 4, 20, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("2"),
+    )
+    fresh_order = PaperOrder(
+        order_id="ord-fresh",
+        client_order_id="forseti-lmt-1",
+        symbol="LMT",
+        side="buy",
+        order_type="limit",
+        qty="3",
+        status="new",
+        time_in_force="gtc",
+        limit_price="400.00",
+        created_at=datetime(2026, 12, 8, 20, 0, tzinfo=timezone.utc),  # 1 session old on Dec 9
+        filled_qty=Decimal("0"),
+    )
+
+    now_utc = datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc)  # 2026-12-09 16:00 ET
+    broker = FakeLifecycleBroker(open_orders=[stale_unfilled, stale_partial, fresh_order])
+
+    dry_report = reconcile_lifecycle(broker=broker, execute=False, now_utc=now_utc)
+    assert broker.canceled_order_ids == []
+    assert [(a.symbol, a.action) for a in dry_report.actions] == [
+        ("AMD", "would_cancel_stale_gtc"),
+        ("NVDA", "stale_partial_fill"),
+    ]
+
+    exec_report = reconcile_lifecycle(broker=broker, execute=True, now_utc=now_utc)
+    assert exec_report.has_failures is False
+    assert broker.canceled_order_ids == ["ord-stale"]
+    assert [(a.symbol, a.action) for a in exec_report.actions] == [
+        ("AMD", "canceled_stale_gtc"),
+        ("NVDA", "stale_partial_fill"),
+    ]
+    assert [o.order_id for o in exec_report.refreshed_orders] == ["ord-partial", "ord-fresh"]
+
+
+def test_lifecycle_time_stop_snapshot_fallback_retry_and_breakeven():
+    from scripts.paper_trading.lifecycle import (
+        nth_trading_session_after,
+        reconcile_lifecycle,
+    )
+
+    # 1. NVDA: matched via snapshot order_plan["time_stop_at"], retry close succeeds on 2nd attempt
+    nvda_pos = PaperPosition(
+        symbol="NVDA",
+        qty=Decimal("5"),
+        side="long",
+        avg_entry_price=Decimal("120.00"),
+        current_price=Decimal("130.00"),
+        market_value=Decimal("650.00"),
+        unrealized_pl=Decimal("50.00"),
+    )
+    nvda_sl_open = PaperOrder(
+        order_id="nvda-sl-uuid",
+        client_order_id="alpaca-uuid-sl",
+        symbol="NVDA",
+        side="sell",
+        order_type="stop",
+        qty="5",
+        status="new",
+        time_in_force="gtc",
+        stop_price="112.00",
+    )
+    nvda_parent_closed = PaperOrder(
+        order_id="nvda-parent-id",
+        client_order_id="forseti-nvda-snap-1",
+        symbol="NVDA",
+        side="buy",
+        order_type="limit",
+        qty="5",
+        status="filled",
+        time_in_force="gtc",
+        filled_at=datetime(2026, 10, 1, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("5"),
+        filled_avg_price=Decimal("120.00"),
+        legs=(nvda_sl_open,),
+    )
+
+    # 2. AMD: already has pending market sell -> idempotent skip
+    amd_pos = PaperPosition(
+        symbol="AMD",
+        qty=Decimal("4"),
+        side="long",
+        avg_entry_price=Decimal("150.00"),
+        current_price=Decimal("155.00"),
+        market_value=Decimal("620.00"),
+        unrealized_pl=Decimal("20.00"),
+    )
+    amd_pending_close = PaperOrder(
+        order_id="amd-close-pending",
+        client_order_id="",
+        symbol="AMD",
+        side="sell",
+        order_type="market",
+        qty="4",
+        status="new",
+        time_in_force="day",
+    )
+
+    # 3. MSFT: no snapshot; has BOTH an ancient filled order (>40 sessions) and a recent one (2 sessions)
+    # Must walk most recent filled_at descending and NOT trigger time stop!
+    msft_pos = PaperPosition(
+        symbol="MSFT",
+        qty=Decimal("3"),
+        side="long",
+        avg_entry_price=Decimal("400.00"),
+        current_price=Decimal("405.00"),
+        market_value=Decimal("1215.00"),
+        unrealized_pl=Decimal("15.00"),
+    )
+    msft_old_closed = PaperOrder(
+        order_id="msft-old",
+        client_order_id="forseti-msft-old",
+        symbol="MSFT",
+        side="buy",
+        order_type="limit",
+        qty="3",
+        status="filled",
+        time_in_force="gtc",
+        filled_at=datetime(2026, 9, 1, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("3"),
+    )
+    msft_recent_closed = PaperOrder(
+        order_id="msft-recent",
+        client_order_id="forseti-msft-recent",
+        symbol="MSFT",
+        side="buy",
+        order_type="limit",
+        qty="3",
+        status="filled",
+        time_in_force="gtc",
+        filled_at=datetime(2026, 12, 7, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("3"),
+    )
+
+    # 4. AAPL: split -tp1/-tp2 where -tp1 TP limit leg filled -> move -tp2 SL up to breakeven
+    aapl_pos = PaperPosition(
+        symbol="AAPL",
+        qty=Decimal("4"),
+        side="long",
+        avg_entry_price=Decimal("200.126"),
+        current_price=Decimal("220.00"),
+        market_value=Decimal("880.00"),
+        unrealized_pl=Decimal("79.50"),
+    )
+    aapl_tp1_parent = PaperOrder(
+        order_id="aapl-tp1-parent",
+        client_order_id="forseti-aapl-trace-1-tp1",
+        symbol="AAPL",
+        side="buy",
+        order_type="limit",
+        qty="4",
+        status="filled",
+        time_in_force="gtc",
+        filled_at=datetime(2026, 12, 7, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("4"),
+        filled_avg_price=Decimal("200.126"),
+        legs=(
+            PaperOrder(
+                order_id="aapl-tp1-leg",
+                client_order_id="uuid-aapl-tp1",
+                symbol="AAPL",
+                side="sell",
+                order_type="limit",
+                qty="4",
+                status="filled",
+                time_in_force="gtc",
+                limit_price="220.00",
+            ),
+        ),
+    )
+    aapl_tp2_sl_open = PaperOrder(
+        order_id="aapl-tp2-sl-uuid",
+        client_order_id="uuid-aapl-tp2-sl",
+        symbol="AAPL",
+        side="sell",
+        order_type="stop",
+        qty="4",
+        status="new",
+        time_in_force="gtc",
+        stop_price="185.00",
+    )
+    aapl_tp2_parent = PaperOrder(
+        order_id="aapl-tp2-parent",
+        client_order_id="forseti-aapl-trace-1-tp2",
+        symbol="AAPL",
+        side="buy",
+        order_type="limit",
+        qty="4",
+        status="filled",
+        time_in_force="gtc",
+        filled_at=datetime(2026, 12, 7, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("4"),
+        filled_avg_price=Decimal("200.126"),
+        legs=(aapl_tp2_sl_open,),
+    )
+
+    snapshots = [
+        {
+            "client_order_id": "forseti-nvda-snap-1",
+            "ticker": "NVDA",
+            "submitted_at": "2026-10-01T15:00:00Z",
+            "order_plan": {"time_stop_at": "2026-12-09"},
+        },
+        {
+            "client_order_id": "forseti-amd-snap-1",
+            "ticker": "AMD",
+            "submitted_at": "2026-10-01T15:00:00Z",
+            "order_plan": {"time_stop_at": "2026-12-08"},
+        },
+    ]
+
+    broker = FakeLifecycleBroker(
+        positions=[nvda_pos, amd_pos, msft_pos, aapl_pos],
+        open_orders=[nvda_sl_open, amd_pending_close, aapl_tp2_sl_open],
+        closed_orders=[
+            nvda_parent_closed,
+            msft_old_closed,
+            msft_recent_closed,
+            aapl_tp1_parent,
+            aapl_tp2_parent,
+        ],
+        fail_close_attempts={"NVDA": 1},  # first close fails, retry succeeds
+    )
+
+    report = reconcile_lifecycle(
+        broker=broker,
+        snapshots=snapshots,
+        execute=True,
+        now_utc=datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc),
+        trailing_stop_policy="breakeven_after_tp1",
+    )
+    assert report.has_failures is False
+    assert broker.canceled_order_ids == ["nvda-sl-uuid"]
+    assert broker.close_calls == ["NVDA", "NVDA"]
+    assert broker.replaced_stops == [("aapl-tp2-sl-uuid", Decimal("200.13"))]
+    assert [(a.symbol, a.action) for a in report.actions] == [
+        ("NVDA", "closed_time_stop"),
+        ("AMD", "skipped_close_already_pending"),
+        ("AAPL", "moved_stop_breakeven"),
+    ]
+
+    # 5. Failure after canceling protective stops records time_stop_close_failed_unprotected
+    failing_broker = FakeLifecycleBroker(
+        positions=[nvda_pos],
+        open_orders=[nvda_sl_open],
+        closed_orders=[nvda_parent_closed],
+        fail_close_attempts={"NVDA": 5},
+    )
+    fail_report = reconcile_lifecycle(
+        broker=failing_broker,
+        snapshots=snapshots,
+        execute=True,
+        now_utc=datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc),
+    )
+    assert fail_report.has_failures is True
+    assert failing_broker.canceled_order_ids == ["nvda-sl-uuid"]
+    assert failing_broker.close_calls == ["NVDA", "NVDA"]
+    assert fail_report.actions[0].action == "time_stop_close_failed_unprotected"
+    assert fail_report.actions[0].is_error is True
+
+    # 6. Fallback 40th session date triggers close when no snapshot exists
+    fallback_fill_date = date(2026, 10, 1)
+    due_date = nth_trading_session_after(fallback_fill_date, 40)
+    fallback_broker = FakeLifecycleBroker(
+        positions=[msft_pos],
+        closed_orders=[
+            PaperOrder(
+                order_id="msft-due",
+                client_order_id="forseti-msft-due",
+                symbol="MSFT",
+                side="buy",
+                order_type="limit",
+                qty="3",
+                status="filled",
+                time_in_force="gtc",
+                filled_at=datetime(2026, 10, 1, 15, 0, tzinfo=timezone.utc),
+                filled_qty=Decimal("3"),
+            )
+        ],
+    )
+    fallback_report = reconcile_lifecycle(
+        broker=fallback_broker,
+        snapshots=(),
+        execute=False,
+        now_utc=datetime(due_date.year, due_date.month, due_date.day, 20, 0, tzinfo=timezone.utc),
+    )
+    assert [(a.symbol, a.action) for a in fallback_report.actions] == [("MSFT", "would_close_time_stop")]
+
+
+def test_lifecycle_partial_status_guard_and_open_parent_leg_index():
+    from scripts.paper_trading.lifecycle import build_parent_leg_index, reconcile_lifecycle
+
+    # 1. partially_filled with filled_qty=None -> stale_partial_fill (not canceled);
+    #    pending_cancel -> skipped (not canceled)
+    partial_no_qty = PaperOrder(
+        order_id="ord-partial-no-qty",
+        client_order_id="forseti-amd-1",
+        symbol="AMD",
+        side="buy",
+        order_type="limit",
+        qty="5",
+        status="partially_filled",
+        time_in_force="gtc",
+        limit_price="150.00",
+        created_at=datetime(2026, 12, 4, 20, 0, tzinfo=timezone.utc),
+        filled_qty=None,
+    )
+    pending_cancel_order = PaperOrder(
+        order_id="ord-pending-cancel",
+        client_order_id="forseti-lmt-1",
+        symbol="LMT",
+        side="buy",
+        order_type="limit",
+        qty="3",
+        status="pending_cancel",
+        time_in_force="gtc",
+        limit_price="400.00",
+        created_at=datetime(2026, 12, 4, 20, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("0"),
+    )
+    broker = FakeLifecycleBroker(open_orders=[partial_no_qty, pending_cancel_order])
+    report = reconcile_lifecycle(
+        broker=broker,
+        execute=True,
+        now_utc=datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc),
+    )
+    assert broker.canceled_order_ids == []
+    assert [(a.symbol, a.action) for a in report.actions] == [("AMD", "stale_partial_fill")]
+
+    # 2. open_orders parent legs are indexed in build_parent_leg_index without overriding closed parents
+    open_parent = PaperOrder(
+        order_id="open-parent-1",
+        client_order_id="forseti-nvda-open-1",
+        symbol="NVDA",
+        side="buy",
+        order_type="limit",
+        qty="5",
+        status="partially_filled",
+        time_in_force="gtc",
+        legs=(
+            PaperOrder(
+                order_id="open-leg-sl",
+                client_order_id="uuid-open-sl",
+                symbol="NVDA",
+                side="sell",
+                order_type="stop",
+                qty="5",
+                status="held",
+                time_in_force="gtc",
+                stop_price="110.00",
+            ),
+        ),
+    )
+    index = build_parent_leg_index(
+        [],
+        snapshots=[{"client_order_id": "forseti-nvda-open-1", "order_plan": {"time_stop_at": "2026-12-09"}}],
+        open_orders=[open_parent],
+    )
+    assert "open-leg-sl" in index
+    assert index["open-leg-sl"][0] == "forseti-nvda-open-1"
+    assert index["open-leg-sl"][2] is not None
+
+
+# ---------------------------------------------------------------------------
+# M4: Realized P&L attribution, split-TP2 runner, FX sync, CLI & redaction
+# ---------------------------------------------------------------------------
+
+
+def test_attribution_exclusive_fifo_repeat_same_symbol_and_partial_fills():
+    from scripts.paper_trading import AccountFillActivity, build_realized_attribution
+
+    # Repeat NVDA trades: Trade #1 (clean, TP1 hit via parent.legs) and Trade #2 (penalized, SL hit via FIFO sell)
+    # Plus a duplicate FILL activity matching Trade #1's sell leg (must NOT double-count!)
+    nvda_leg_1 = PaperOrder(
+        order_id="nvda-1-tp",
+        client_order_id="uuid-nvda-1-tp",
+        symbol="NVDA",
+        side="sell",
+        order_type="limit",
+        qty="4",
+        status="filled",
+        time_in_force="gtc",
+        limit_price="140.00",
+        filled_at=datetime(2026, 11, 4, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("4"),
+        filled_avg_price=Decimal("140.00"),
+    )
+    nvda_entry_1 = PaperOrder(
+        order_id="nvda-1-buy",
+        client_order_id="forseti-nvda-trace-1",
+        symbol="NVDA",
+        side="buy",
+        order_type="limit",
+        qty="4",
+        status="filled",
+        time_in_force="gtc",
+        limit_price="120.00",
+        filled_at=datetime(2026, 11, 2, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("4"),
+        filled_avg_price=Decimal("119.50"),  # favorable slippage: -0.50 USD/sh
+        legs=(nvda_leg_1,),
+    )
+    nvda_entry_2 = PaperOrder(
+        order_id="nvda-2-buy",
+        client_order_id="forseti-nvda-trace-2",
+        symbol="NVDA",
+        side="buy",
+        order_type="limit",
+        qty="5",
+        status="filled",
+        time_in_force="gtc",
+        limit_price="130.00",
+        filled_at=datetime(2026, 11, 10, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("5"),
+        filled_avg_price=Decimal("130.65"),  # +0.50% = +50 bps slippage
+    )
+    # Trade #2 exited in 2 partial pieces: 3 sh via closed stop order, 2 sh via standalone fill activity
+    nvda_2_exit_part1 = PaperOrder(
+        order_id="nvda-2-sl-part",
+        client_order_id="uuid-nvda-2-sl",
+        symbol="NVDA",
+        side="sell",
+        order_type="stop",
+        qty="3",
+        status="filled",
+        time_in_force="gtc",
+        stop_price="120.65",
+        filled_at=datetime(2026, 11, 12, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("3"),
+        filled_avg_price=Decimal("120.65"),
+    )
+    fills = [
+        AccountFillActivity(
+            activity_id="fill-nvda-1-tp-dup",
+            symbol="NVDA",
+            side="sell",
+            qty=Decimal("4"),
+            price=Decimal("140.00"),
+            transaction_time=datetime(2026, 11, 4, 15, 0, tzinfo=timezone.utc),
+            order_id="nvda-1-tp",
+            order_status="filled",
+        ),
+        AccountFillActivity(
+            activity_id="fill-nvda-2-part2",
+            symbol="NVDA",
+            side="sell",
+            qty=Decimal("2"),
+            price=Decimal("120.65"),
+            transaction_time=datetime(2026, 11, 13, 15, 0, tzinfo=timezone.utc),
+            order_id="nvda-2-extra-fill-order",
+            order_status="filled",
+        ),
+    ]
+    snapshots = [
+        {
+            "client_order_id": "forseti-nvda-trace-1",
+            "trace_id": "trace-1",
+            "order_plan": {
+                "stop_loss_price": "109.50",
+                "take_profit_price": "140.00",
+                "take_profit_2": "150.00",
+                "time_stop_at": "2026-12-30",
+                "critic_cohort": "clean",
+            },
+        },
+        {
+            "client_order_id": "forseti-nvda-trace-2",
+            "trace_id": "trace-2",
+            "order_plan": {
+                "stop_loss_price": "120.65",
+                "take_profit_price": "155.00",
+                "time_stop_at": "2027-01-08",
+                "critic_cohort": "penalized",
+            },
+        },
+    ]
+
+    summary = build_realized_attribution(
+        closed_orders=[nvda_entry_1, nvda_leg_1, nvda_entry_2, nvda_2_exit_part1],
+        fill_activities=fills,
+        open_positions=[],
+        open_orders=[],
+        snapshots=snapshots,
+        trading_date_et=date(2026, 11, 16),
+    )
+
+    assert summary.total_closed_trades == 2
+    assert summary.win_count == 1
+    assert summary.loss_count == 1
+    assert summary.win_rate == Decimal("0.5")
+    # Trade 1: (140 - 119.50) * 4 = +82.00; Trade 2: (120.65 - 130.65) * 5 = -50.00 -> net +32.00
+    assert summary.total_realized_pnl_usd == Decimal("32.00")
+    assert summary.unmatched_closed_orders_count == 0
+    assert summary.history_truncated is False
+
+    t1, t2 = summary.trades
+    assert t1.critic_cohort == "clean"
+    assert t1.exit_reason == "TP1"
+    assert t1.qty_filled == Decimal("4")
+    assert t1.entry_slippage_usd == Decimal("-0.50")
+    assert t1.realized_r_multiple == Decimal("2.05")  # (140 - 119.50) / (119.50 - 109.50)
+    assert t1.holding_sessions == 2  # Nov 3, Nov 4
+
+    assert t2.critic_cohort == "penalized"
+    assert t2.qty_filled == Decimal("5")
+    assert t2.realized_pnl_usd == Decimal("-50.00")
+    assert t2.realized_r_multiple == Decimal("-1")
+    assert t2.entry_slippage_bps == Decimal("50.0")
+    assert t2.holding_sessions == 3  # Nov 11, Nov 12, Nov 13
+    assert summary.by_critic_cohort["clean"]["win_count"] == 1
+    assert summary.by_critic_cohort["penalized"]["loss_count"] == 1
+    assert summary.by_exit_reason["TP1"]["count"] == 1
+
+
+def test_attribution_exit_reasons_overdue_stale_unmatched_and_truncation():
+    from scripts.paper_trading import build_realized_attribution
+
+    # Closed trades covering TP2 (-tp2), time_stop (market >= time_stop_at), manual (market < time_stop_at),
+    # and cancelled (canceled partial exit)
+    tp2_leg = PaperOrder(
+        order_id="aapl-tp2-leg",
+        client_order_id="uuid-tp2",
+        symbol="AAPL",
+        side="sell",
+        order_type="limit",
+        qty="3",
+        status="filled",
+        time_in_force="gtc",
+        limit_price="240.00",
+        filled_at=datetime(2026, 11, 5, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("3"),
+        filled_avg_price=Decimal("240.00"),
+    )
+    tp2_entry = PaperOrder(
+        order_id="aapl-tp2-buy",
+        client_order_id="forseti-aapl-trace-1-tp2",
+        symbol="AAPL",
+        side="buy",
+        order_type="limit",
+        qty="3",
+        status="filled",
+        time_in_force="gtc",
+        limit_price="200.00",
+        filled_at=datetime(2026, 11, 2, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("3"),
+        filled_avg_price=Decimal("200.00"),
+        legs=(tp2_leg,),
+    )
+    ts_entry = PaperOrder(
+        order_id="msft-buy",
+        client_order_id="forseti-msft-ts",
+        symbol="MSFT",
+        side="buy",
+        order_type="limit",
+        qty="2",
+        status="filled",
+        time_in_force="gtc",
+        limit_price="400.00",
+        filled_at=datetime(2026, 10, 1, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("2"),
+        filled_avg_price=Decimal("400.00"),
+    )
+    ts_exit = PaperOrder(
+        order_id="msft-exit",
+        client_order_id="close-msft",
+        symbol="MSFT",
+        side="sell",
+        order_type="market",
+        qty="2",
+        status="filled",
+        time_in_force="day",
+        filled_at=datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("2"),
+        filled_avg_price=Decimal("410.00"),
+    )
+    manual_entry = PaperOrder(
+        order_id="amd-buy",
+        client_order_id="forseti-amd-manual",
+        symbol="AMD",
+        side="buy",
+        order_type="limit",
+        qty="2",
+        status="filled",
+        time_in_force="gtc",
+        limit_price="150.00",
+        filled_at=datetime(2026, 11, 2, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("2"),
+        filled_avg_price=Decimal("150.00"),
+    )
+    manual_exit = PaperOrder(
+        order_id="amd-exit",
+        client_order_id="",
+        symbol="AMD",
+        side="sell",
+        order_type="market",
+        qty="2",
+        status="filled",
+        time_in_force="day",
+        filled_at=datetime(2026, 11, 4, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("2"),
+        filled_avg_price=Decimal("152.00"),
+    )
+    canceled_entry = PaperOrder(
+        order_id="meta-buy",
+        client_order_id="forseti-meta-cancel",
+        symbol="META",
+        side="buy",
+        order_type="limit",
+        qty="2",
+        status="filled",
+        time_in_force="gtc",
+        limit_price="500.00",
+        filled_at=datetime(2026, 11, 2, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("2"),
+        filled_avg_price=Decimal("500.00"),
+    )
+    canceled_exit = PaperOrder(
+        order_id="meta-exit",
+        client_order_id="uuid-meta-exit",
+        symbol="META",
+        side="sell",
+        order_type="limit",
+        qty="2",
+        status="canceled",
+        time_in_force="gtc",
+        filled_at=datetime(2026, 11, 3, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("1"),
+        filled_avg_price=Decimal("505.00"),
+    )
+    orphan_sell = PaperOrder(
+        order_id="orphan-sell-1",
+        client_order_id="manual-orphan",
+        symbol="TSLA",
+        side="sell",
+        order_type="market",
+        qty="1",
+        status="filled",
+        time_in_force="day",
+        filled_at=datetime(2026, 11, 4, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("1"),
+        filled_avg_price=Decimal("250.00"),
+    )
+
+    # Open overdue position matched via parent.legs child UUID
+    open_child_sl = PaperOrder(
+        order_id="lmt-child-sl-uuid",
+        client_order_id="uuid-lmt-sl",
+        symbol="LMT",
+        side="sell",
+        order_type="stop",
+        qty="2",
+        status="new",
+        time_in_force="gtc",
+        stop_price="380.00",
+    )
+    lmt_open_parent = PaperOrder(
+        order_id="lmt-parent",
+        client_order_id="forseti-lmt-open",
+        symbol="LMT",
+        side="buy",
+        order_type="limit",
+        qty="2",
+        status="filled",
+        time_in_force="gtc",
+        filled_at=datetime(2026, 10, 1, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("2"),
+        filled_avg_price=Decimal("400.00"),
+        legs=(open_child_sl,),
+    )
+    lmt_pos = PaperPosition(
+        symbol="LMT",
+        qty=Decimal("2"),
+        side="long",
+        avg_entry_price=Decimal("400.00"),
+        current_price=Decimal("410.00"),
+        market_value=Decimal("820.00"),
+        unrealized_pl=Decimal("20.00"),
+    )
+    stale_gtc = PaperOrder(
+        order_id="ord-stale-gtc",
+        client_order_id="forseti-pltr-stale",
+        symbol="PLTR",
+        side="buy",
+        order_type="limit",
+        qty="5",
+        status="new",
+        time_in_force="gtc",
+        limit_price="50.00",
+        created_at=datetime(2026, 12, 1, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("0"),
+    )
+    snapshots = [
+        {"client_order_id": "forseti-msft-ts", "order_plan": {"time_stop_at": "2026-11-30"}},
+        {"client_order_id": "forseti-amd-manual", "order_plan": {"time_stop_at": "2026-12-30"}},
+        {"client_order_id": "forseti-lmt-open", "order_plan": {"time_stop_at": "2026-12-08"}},
+    ]
+
+    summary = build_realized_attribution(
+        closed_orders=[
+            tp2_entry,
+            ts_entry,
+            ts_exit,
+            manual_entry,
+            manual_exit,
+            canceled_entry,
+            canceled_exit,
+            orphan_sell,
+            lmt_open_parent,
+        ],
+        fill_activities=[],
+        open_positions=[lmt_pos],
+        open_orders=[open_child_sl, stale_gtc],
+        snapshots=snapshots,
+        trading_date_et=date(2026, 12, 9),
+        stale_gtc_sessions=3,
+        history_truncated=True,
+    )
+
+    reasons = {t.ticker: t.exit_reason for t in summary.trades}
+    assert reasons == {
+        "AAPL": "TP2",
+        "MSFT": "time_stop",
+        "AMD": "manual",
+        "META": "cancelled",
+    }
+    assert summary.unmatched_closed_orders_count == 1
+    assert summary.history_truncated is True
+    assert len(summary.overdue_open_positions) == 1
+    assert summary.overdue_open_positions[0].symbol == "LMT"
+    assert summary.overdue_open_positions[0].client_order_id == "forseti-lmt-open"
+    assert len(summary.stale_open_orders) == 1
+    assert summary.stale_open_orders[0].order_id == "ord-stale-gtc"
+    assert summary.to_dict()["history_truncated"] is True
+
+
+def test_attribution_handles_malformed_and_missing_fields_safely():
+    from scripts.paper_trading import build_realized_attribution
+
+    malformed_entry = PaperOrder(
+        order_id="bad-1",
+        client_order_id="forseti-bad-1",
+        symbol="BAD",
+        side="buy",
+        order_type="limit",
+        qty="not-a-number",
+        status="filled",
+        time_in_force="gtc",
+        limit_price="not-a-price",
+        filled_at=None,
+        filled_qty=None,
+        filled_avg_price=None,
+    )
+    summary = build_realized_attribution(
+        closed_orders=[malformed_entry],
+        fill_activities=[],
+        open_positions=[],
+        open_orders=[],
+        snapshots=[{"client_order_id": "forseti-bad-1", "order_plan": {"time_stop_at": "invalid-date"}}],
+        trading_date_et=date(2026, 12, 9),
+    )
+    assert summary.total_closed_trades == 0
+    assert summary.unmatched_closed_orders_count == 1
+
+
+def test_runner_split_tp2_single_duplicate_check_combined_buying_power_and_snapshots():
+    snapshot_payloads: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        snapshot_payloads.append(body)
+        return httpx.Response(
+            200,
+            json=_sample_snapshot_response(
+                ticker=body["ticker"],
+                client_order_id=body["client_order_id"],
+            ),
+        )
+
+    raw = _sample_trade_response(ticker="NVDA")
+    raw["shares"] = 7
+    raw["critic_effect"] = {"status": "completed", "verdict": "accept", "applied_confidence_penalty": 0}
+    signals = parse_forseti_payload([raw])
+
+    # 1. Combined notional 7 * 124 = 868.00 fits inside 900.00 -> submits both -tp1 (3) and -tp2 (4)
+    broker_ok = FakeBroker(buying_power="900.00")
+    with ForsetiApiClient("https://forseti.local", transport=httpx.MockTransport(handler)) as forseti:
+        report_ok = execute_signals(
+            signals,
+            broker=broker_ok,
+            execute=True,
+            forseti=forseti,
+            split_tp2=True,
+            tp1_partial_exit_pct=Decimal("0.5"),
+        )
+
+    assert len(broker_ok.submitted_plans) == 2
+    assert [p.qty for p in broker_ok.submitted_plans] == [3, 4]
+    assert [p.take_profit_price for p in broker_ok.submitted_plans] == [Decimal("145.00"), Decimal("152.00")]
+    assert broker_ok.submitted_plans[0].client_order_id.endswith("-tp1")
+    assert broker_ok.submitted_plans[1].client_order_id.endswith("-tp2")
+    assert all(r.outcome == "submitted" for r in report_ok.results)
+    assert len(snapshot_payloads) == 2
+    assert snapshot_payloads[0]["order_plan"]["critic_cohort"] == "clean"
+    assert snapshot_payloads[1]["order_plan"]["critic_cohort"] == "clean"
+
+    # 2. Buying power 600.00 covers -tp1 (3*124=372) alone, but NOT combined 868 -> atomic reject, 0 orders!
+    broker_short = FakeBroker(buying_power="600.00")
+    report_short = execute_signals(
+        signals,
+        broker=broker_short,
+        execute=True,
+        split_tp2=True,
+        tp1_partial_exit_pct=Decimal("0.5"),
+    )
+    assert broker_short.submitted_plans == []
+    assert len(report_short.results) == 1
+    assert report_short.results[0].outcome == "rejected"
+    assert report_short.results[0].reason == "insufficient_buying_power"
+
+
+def test_automation_equity_sync_macro_and_screening_fallback_and_missing_fx_skip():
+    from scripts.paper_trading import MacroSnapshot
+
+    broker = FakeBroker(buying_power="55000.00")  # equity=55000 USD
+
+    # 1. /macro/latest eur_usd=1.10 -> account_size_eur=50000.0, max_position_size_eur=12500.0 (25%)
+    forseti_macro = FakeForsetiReader(
+        screening_payload=_screening_payload_multi(),
+        analyze_by_ticker={
+            "CLEAN": _sample_trade_response(ticker="CLEAN", position_size_eur=510.0),
+            "PENAL": _sample_trade_response(ticker="PENAL", position_size_eur=612.0),
+            "DOWN": {"ticker": "DOWN", "decision": "no_trade", "warnings": []},
+        },
+        macro_snapshot=MacroSnapshot(obs_date=date(2026, 12, 9), vix=Decimal("16.0"), eur_usd=Decimal("1.10")),
+    )
+    run_screen_and_trade(forseti=forseti_macro, broker=broker, execute=False, risk_percentage=0.01)
+    assert forseti_macro.screen_sizing_calls == [
+        {"account_size_eur": 50000.0, "risk_percentage": 0.01, "max_position_size_eur": 12500.0}
+    ]
+    assert forseti_macro.analyze_sizing_calls[0] == {
+        "account_size_eur": 50000.0,
+        "risk_percentage": 0.01,
+        "max_position_size_eur": 12500.0,
+    }
+
+    # 2. /macro/latest 404 -> falls back to screening fx_rate_eur_usd and re-screens with equity sizing
+    screening_with_fx = {**_screening_payload_multi(), "fx_rate_eur_usd": 1.10}
+    forseti_screening_fx = FakeForsetiReader(
+        screening_payload=screening_with_fx,
+        analyze_by_ticker={
+            "CLEAN": _sample_trade_response(ticker="CLEAN", position_size_eur=510.0),
+            "PENAL": _sample_trade_response(ticker="PENAL", position_size_eur=612.0),
+            "DOWN": {"ticker": "DOWN", "decision": "no_trade", "warnings": []},
+        },
+        macro_snapshot=ForsetiApiError("missing", status_code=404),
+    )
+    run_screen_and_trade(forseti=forseti_screening_fx, broker=broker, execute=False)
+    assert forseti_screening_fx.screen_sizing_calls == [
+        {"account_size_eur": None, "risk_percentage": None, "max_position_size_eur": None},
+        {"account_size_eur": 50000.0, "risk_percentage": None, "max_position_size_eur": 12500.0},
+    ]
+
+    # 3. Both /macro/latest and screening FX absent -> skips equity sync cleanly with warning note
+    forseti_no_fx = FakeForsetiReader(
+        screening_payload={
+            "generated_at": "2026-12-09T00:15:00Z",
+            "engine_version": "v1.rules.0",
+            "items": [{"ticker": "LMT", "status": "ok", "decision": "no_trade", "warnings": []}],
+        },
+        macro_snapshot=None,
+    )
+    report_no_fx = run_screen_and_trade(forseti=forseti_no_fx, broker=broker, execute=False)
+    assert "equity_sync_skipped: missing_fx_rate" in report_no_fx.notes
+    assert report_no_fx.has_failures is False
+
+
+class FakeFullBroker(FakeLifecycleBroker):
+    """Fake broker implementing both PaperBroker, LifecycleBroker, and attribution endpoints."""
+
+    def __init__(
+        self,
+        *,
+        account_number: str = "PA3SECRET999",
+        equity: str = "55000.00",
+        positions: list[PaperPosition] | None = None,
+        open_orders: list[PaperOrder] | None = None,
+        closed_orders: list[PaperOrder] | None = None,
+        fill_activities: list[Any] | None = None,
+        closed_truncated: bool = False,
+        fills_truncated: bool = False,
+        fail_close_attempts: dict[str, int] | None = None,
+    ) -> None:
+        super().__init__(
+            positions=positions,
+            open_orders=open_orders,
+            closed_orders=closed_orders,
+            closed_truncated=closed_truncated,
+            fail_close_attempts=fail_close_attempts,
+        )
+        self.account = PaperAccount(
+            account_number=account_number,
+            status="ACTIVE",
+            currency="USD",
+            buying_power=Decimal(equity),
+            cash=Decimal(equity),
+            equity=Decimal(equity),
+            portfolio_value=Decimal(equity),
+            trading_blocked=False,
+            account_blocked=False,
+        )
+        self.fill_activities = list(fill_activities or [])
+        self.fills_truncated = fills_truncated
+        self.submitted_plans: list[BracketOrderPlan] = []
+
+    def get_account(self) -> PaperAccount:
+        return self.account
+
+    def submit_bracket_order(self, plan: BracketOrderPlan) -> SubmittedOrder:
+        self.submitted_plans.append(plan)
+        return SubmittedOrder(
+            order_id=f"ord-{len(self.submitted_plans)}",
+            client_order_id=plan.client_order_id,
+            symbol=plan.symbol,
+            status="accepted",
+            qty=str(plan.qty),
+            limit_price=f"{plan.limit_price:.2f}",
+            leg_count=2,
+        )
+
+    def list_fill_activities(
+        self,
+        *,
+        after: datetime | None = None,
+        page_size: int = 100,
+        max_pages: int = 10,
+    ) -> tuple[list[Any], bool]:
+        return list(self.fill_activities), self.fills_truncated
+
+
+def test_automation_lifecycle_integration_failure_propagation_and_markdown_sections():
+    from scripts.paper_trading import MacroSnapshot
+
+    nvda_pos = PaperPosition(
+        symbol="NVDA",
+        qty=Decimal("5"),
+        side="long",
+        avg_entry_price=Decimal("120.00"),
+        current_price=Decimal("130.00"),
+        market_value=Decimal("650.00"),
+        unrealized_pl=Decimal("50.00"),
+    )
+    nvda_sl_open = PaperOrder(
+        order_id="nvda-sl-open",
+        client_order_id="uuid-nvda-sl",
+        symbol="NVDA",
+        side="sell",
+        order_type="stop",
+        qty="5",
+        status="new",
+        time_in_force="gtc",
+        stop_price="112.00",
+    )
+    msft_closed_exit = PaperOrder(
+        order_id="msft-tp-exit",
+        client_order_id="uuid-msft-tp",
+        symbol="MSFT",
+        side="sell",
+        order_type="limit",
+        qty="2",
+        status="filled",
+        time_in_force="gtc",
+        limit_price="440.00",
+        filled_at=datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("2"),
+        filled_avg_price=Decimal("440.00"),
+    )
+    msft_closed_buy = PaperOrder(
+        order_id="msft-buy-1",
+        client_order_id="forseti-msft-snap-1",
+        symbol="MSFT",
+        side="buy",
+        order_type="limit",
+        qty="2",
+        status="filled",
+        time_in_force="gtc",
+        limit_price="400.00",
+        filled_at=datetime(2026, 12, 4, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("2"),
+        filled_avg_price=Decimal("400.00"),
+        legs=(msft_closed_exit,),
+    )
+    snapshots = [
+        {
+            "client_order_id": "forseti-nvda-snap-1",
+            "ticker": "NVDA",
+            "order_plan": {"time_stop_at": "2026-12-09"},
+        },
+        {
+            "client_order_id": "forseti-msft-snap-1",
+            "ticker": "MSFT",
+            "trace_id": "trace-msft-1",
+            "order_plan": {
+                "stop_loss_price": "380.00",
+                "take_profit_price": "440.00",
+                "critic_cohort": "clean",
+            },
+        },
+    ]
+    forseti = FakeForsetiReader(
+        screening_payload={
+            "generated_at": "2026-12-09T00:15:00Z",
+            "engine_version": "v1.rules.0",
+            "items": [{"ticker": "LMT", "status": "ok", "decision": "no_trade", "warnings": []}],
+        },
+        macro_snapshot=MacroSnapshot(obs_date=date(2026, 12, 9), vix=Decimal("15.0"), eur_usd=Decimal("1.10")),
+        snapshot_items=snapshots,
+    )
+    nvda_parent_closed = PaperOrder(
+        order_id="nvda-parent-1",
+        client_order_id="forseti-nvda-snap-1",
+        symbol="NVDA",
+        side="buy",
+        order_type="limit",
+        qty="5",
+        status="filled",
+        time_in_force="gtc",
+        filled_at=datetime(2026, 10, 1, 15, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("5"),
+        legs=(nvda_sl_open,),
+    )
+    failing_broker = FakeFullBroker(
+        positions=[nvda_pos],
+        open_orders=[nvda_sl_open],
+        closed_orders=[nvda_parent_closed, msft_closed_buy],
+        closed_truncated=True,
+        fail_close_attempts={"NVDA": 5},
+    )
+
+    report = run_screen_and_trade(
+        forseti=forseti,
+        broker=failing_broker,
+        execute=True,
+        now_utc=datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc),
+    )
+    assert report.has_failures is True
+    assert report.lifecycle_report is not None
+    assert report.attribution is not None
+    assert report.attribution.total_closed_trades == 1
+    assert report.attribution.history_truncated is True
+
+    md = render_auto_markdown(report)
+    assert "### Lifecycle Actions" in md
+    assert "time_stop_close_failed_unprotected" in md
+    assert "ERROR (UNPROTECTED)" in md
+    assert "### Realized P&L & Order Attribution" in md
+    assert "MSFT" in md
+    assert "history_truncated=true" in md
+    assert "PA3SECRET999" not in md
+
+    as_dict = report.to_dict()
+    assert as_dict["lifecycle"]["has_failures"] is True
+    assert as_dict["attribution"]["total_closed_trades"] == 1
+
+
+def test_cli_new_flags_status_attribution_redaction_and_makefile_env(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    monkeypatch.setenv("ALPACA_PAPER_API_KEY", "PK-STATUS-KEY-123")
+    monkeypatch.setenv("ALPACA_PAPER_API_SECRET", "STATUS-SECRET-999")
+    monkeypatch.setenv("FORSETI_API_BASE_URL", "https://forseti-private.a.run.app")
+    monkeypatch.setenv("FORSETI_API_ID_TOKEN", "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJ0ZXN0In0.sig")
+
+    def forseti_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/backtests/trade-snapshots":
+            return httpx.Response(200, json={
+                "items": [{
+                    "client_order_id": "forseti-nvda-1",
+                    "ticker": "NVDA",
+                    "trace_id": "trace-nvda-status",
+                    "order_plan": {
+                        "stop_loss_price": "110.00",
+                        "take_profit_price": "140.00",
+                        "critic_cohort": "clean",
+                    },
+                }],
+                "total": 1,
+            })
+        return httpx.Response(404)
+
+    def alpaca_handler(request: httpx.Request) -> httpx.Response:
+        params = dict(request.url.params)
+        if request.url.path == "/v2/account":
+            return httpx.Response(200, json={
+                "account_number": "PA3STATUSSECRET",
+                "status": "ACTIVE",
+                "currency": "USD",
+                "buying_power": "50000.00",
+                "cash": "50000.00",
+                "equity": "50000.00",
+                "portfolio_value": "50000.00",
+                "trading_blocked": False,
+                "account_blocked": False,
+            })
+        if request.url.path == "/v2/positions":
+            return httpx.Response(200, json=[])
+        if request.url.path == "/v2/orders" and params.get("status") == "open":
+            return httpx.Response(200, json=[])
+        if request.url.path == "/v2/orders" and params.get("status") == "closed":
+            return httpx.Response(200, json=[{
+                "id": "ord-buy-1",
+                "client_order_id": "forseti-nvda-1",
+                "symbol": "NVDA",
+                "side": "buy",
+                "type": "limit",
+                "qty": "5",
+                "status": "filled",
+                "time_in_force": "gtc",
+                "limit_price": "120.00",
+                "filled_at": "2026-12-01T15:00:00Z",
+                "filled_qty": "5",
+                "filled_avg_price": "120.00",
+                "legs": [{
+                    "id": "ord-tp-1",
+                    "client_order_id": "uuid-tp",
+                    "symbol": "NVDA",
+                    "side": "sell",
+                    "type": "limit",
+                    "qty": "5",
+                    "status": "filled",
+                    "time_in_force": "gtc",
+                    "limit_price": "140.00",
+                    "filled_at": "2026-12-05T15:00:00Z",
+                    "filled_qty": "5",
+                    "filled_avg_price": "140.00",
+                }],
+            }])
+        if request.url.path == "/v2/account/activities/FILL":
+            return httpx.Response(200, json=[])
+        return httpx.Response(404)
+
+    original_forseti = cli_main.ForsetiApiClient
+    original_alpaca = cli_main.AlpacaPaperClient
+    monkeypatch.setattr(
+        cli_main,
+        "ForsetiApiClient",
+        lambda base_url, **kwargs: original_forseti(base_url, transport=httpx.MockTransport(forseti_handler), **kwargs),
+    )
+    monkeypatch.setattr(
+        cli_main,
+        "AlpacaPaperClient",
+        lambda creds, **kwargs: original_alpaca(creds, transport=httpx.MockTransport(alpaca_handler), **kwargs),
+    )
+
+    assert cli_main.main(["--status"]) == 0
+    text_out = capsys.readouterr().out
+    assert "Realized P&L Attribution (1 closed" in text_out
+    assert "Total Realized P/L: USD 100.00" in text_out
+    for secret in ("PA3STATUSSECRET", "PK-STATUS-KEY-123", "STATUS-SECRET-999", "forseti-private.a.run.app"):
+        assert secret not in text_out
+
+    assert cli_main.main(["--status", "--json"]) == 0
+    json_raw = capsys.readouterr().out
+    parsed = json.loads(json_raw)
+    assert "account_number" not in parsed["account"]
+    assert parsed["attribution"]["total_closed_trades"] == 1
+    assert parsed["attribution"]["total_realized_pnl_usd"] == "100.00"
+    assert "PA3STATUSSECRET" not in json_raw
+
+    # Verify all M4 CLI flags parse cleanly
+    args = cli_main.build_parser().parse_args([
+        "--screen-and-analyze",
+        "--split-tp2",
+        "--tp1-partial-exit-pct", "0.4",
+        "--trailing-stop-policy", "breakeven_after_tp1",
+        "--stale-gtc-sessions", "5",
+        "--max-position-pct", "0.2",
+        "--risk-percentage", "0.015",
+        "--fx-usd-per-eur", "1.12",
+        "--no-manage-lifecycle",
+    ])
+    assert args.split_tp2 is True
+    assert args.tp1_partial_exit_pct == Decimal("0.4")
+    assert args.trailing_stop_policy == "breakeven_after_tp1"
+    assert args.stale_gtc_sessions == 5
+    assert args.max_position_pct == 0.2
+    assert args.risk_percentage == 0.015
+    assert args.fx_usd_per_eur == 1.12
+    assert args.no_manage_lifecycle is True
+
+    # Verify Makefile paper-status target forwards Forseti env vars
+    makefile_text = (Path(__file__).resolve().parents[1] / "Makefile").read_text(encoding="utf-8")
+    status_section = makefile_text.split("paper-status: check-compose", 1)[1].split("\n\n", 1)[0]
+    assert "FORSETI_API_BASE_URL" in status_section
+    assert "FORSETI_API_BEARER_TOKEN" in status_section
+    assert "FORSETI_API_ID_TOKEN" in status_section

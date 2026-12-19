@@ -163,7 +163,8 @@ class MacroDaily(SQLModel, table=True):
     __tablename__ = "macro_daily"
 
     obs_date: date = Field(sa_column=Column(sa.Date, primary_key=True, nullable=False))
-    vix: Optional[Decimal] = Field(sa_column=Column(sa.Numeric(8, 3), nullable=True))
+    vix: Optional[Decimal] = Field(default=None, sa_column=Column(sa.Numeric(8, 3), nullable=True))
+    eur_usd: Optional[Decimal] = Field(default=None, sa_column=Column(sa.Numeric(10, 6), nullable=True))
 
 
 class TechnicalFeature(SQLModel, table=True):
@@ -275,7 +276,7 @@ class Recommendation(SQLModel, table=True):
     take_profit_1: Optional[Decimal] = Field(sa_column=Column(sa.Numeric(14, 4), nullable=True))
     take_profit_2: Optional[Decimal] = Field(sa_column=Column(sa.Numeric(14, 4), nullable=True))
     risk_reward: Optional[Decimal] = Field(sa_column=Column(sa.Numeric(10, 4), nullable=True))
-    position_size: Optional[Decimal] = Field(sa_column=Column(sa.Numeric(10, 4), nullable=True))
+    position_size: Optional[Decimal] = Field(sa_column=Column(sa.Numeric(14, 4), nullable=True))
     confidence: Optional[Decimal] = Field(sa_column=Column(sa.Numeric(4, 3), nullable=True))
     reasons: List[str] = Field(sa_column=Column(JSONB, nullable=False), default_factory=list)
     warnings: List[str] = Field(sa_column=Column(JSONB, nullable=False), default_factory=list)

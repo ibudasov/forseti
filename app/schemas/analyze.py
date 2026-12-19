@@ -108,6 +108,9 @@ class AnalyzeResponse(BaseModel):
     take_profit: Optional[Tuple[float, float]] = None
     risk_reward: Optional[float] = None
     position_size_eur: Optional[float] = None
+    shares: Optional[int] = Field(default=None, exclude_if=lambda value: value is None)
+    position_size_usd: Optional[float] = Field(default=None, exclude_if=lambda value: value is None)
+    fx_usd_per_eur: Optional[float] = Field(default=None, exclude_if=lambda value: value is None)
     confidence: float = Field(ge=0, le=1)
     reasons: list[str]
     warnings: list[str]

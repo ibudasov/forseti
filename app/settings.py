@@ -4,9 +4,9 @@ from functools import lru_cache
 from typing import Literal, Optional
 
 try:
-    from pydantic import BaseSettings, Field, field_validator
+    from pydantic import BaseSettings, Field, field_validator, model_validator
 except Exception:  # pydantic v2 moved BaseSettings into pydantic-settings
-    from pydantic import Field, field_validator
+    from pydantic import Field, field_validator, model_validator
     from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -76,6 +76,35 @@ class Settings(BaseSettings):
     BACKTEST_REQUIRE_AUTH: bool = Field(default=False, validation_alias="BACKTEST_REQUIRE_AUTH")
     ACCOUNT_CAPITAL_EUR: float = Field(default=10000.0, validation_alias="ACCOUNT_CAPITAL_EUR")
     RISK_PER_TRADE_PCT: float = Field(default=0.01, validation_alias="RISK_PER_TRADE_PCT")
+    MAX_POSITION_SIZE_EUR: Optional[float] = Field(
+        default=None,
+        gt=0,
+        validation_alias="MAX_POSITION_SIZE_EUR",
+    )
+    PHASE1_MAX_RISK_EUR: Optional[float] = Field(
+        default=1000.0,
+        gt=0,
+        validation_alias="PHASE1_MAX_RISK_EUR",
+    )
+    RISK_REWARD_MIN: float = Field(
+        default=1.5,
+        gt=0,
+        validation_alias="RISK_REWARD_MIN",
+    )
+    TP1_POLICY: Literal["swing_high_60", "r_multiple"] = Field(
+        default="swing_high_60",
+        validation_alias="TP1_POLICY",
+    )
+    TP1_R_MULTIPLE: float = Field(
+        default=1.5,
+        gt=0,
+        validation_alias="TP1_R_MULTIPLE",
+    )
+    TP2_R_MULTIPLE: float = Field(
+        default=2.0,
+        gt=0,
+        validation_alias="TP2_R_MULTIPLE",
+    )
 
     # RAG / vector database settings
     EMBEDDING_DIM: int = Field(default=768, validation_alias="EMBEDDING_DIM")
@@ -133,6 +162,21 @@ class Settings(BaseSettings):
         default=None,
         validation_alias="EARNINGS_TRANSCRIPT_URL_TEMPLATE",
     )
+
+    @field_validator("MAX_POSITION_SIZE_EUR", "PHASE1_MAX_RISK_EUR", mode="before")
+    @classmethod
+    def _empty_str_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @model_validator(mode="after")
+    def _validate_exit_policy(self) -> "Settings":
+        if self.TP1_POLICY == "r_multiple" and self.TP1_R_MULTIPLE < self.RISK_REWARD_MIN:
+            raise ValueError(
+                "TP1_R_MULTIPLE must be >= RISK_REWARD_MIN when TP1_POLICY == 'r_multiple'"
+            )
+        return self
 
     # Agentic workflow (ADK) settings
     PIPELINE_MODE: str = Field(default="linear", validation_alias="PIPELINE_MODE")

@@ -1097,10 +1097,10 @@ class TestScreeningRealDbEndToEnd:
         from datetime import timedelta
         from decimal import Decimal
 
-        from app.db.models import EarningsEvent, Fundamental, TechnicalFeature
+        from app.db.models import EarningsEvent, Fundamental, MacroDaily, TechnicalFeature
         from tests.fixtures.golden.price_series import build_trade_ready_series, build_uptrend_series
 
-        trade_bars = build_trade_ready_series(bars=260, end_date=today)
+        trade_bars = build_trade_ready_series(bars=250, end_date=today)
         riskd_bars = build_uptrend_series(bars=260, end_date=today)
         short_bars = build_uptrend_series(bars=10, end_date=today)
 
@@ -1121,6 +1121,7 @@ class TestScreeningRealDbEndToEnd:
             riskd_close = Decimal(str(riskd_bars[-1]["close"]))
             session.add_all(
                 [
+                    MacroDaily(obs_date=today, vix=None, eur_usd=Decimal("1.10")),
                     TechnicalFeature(
                         security_id=trde.id,
                         as_of_date=today,
@@ -1279,7 +1280,7 @@ class TestAgenticAnalyzeHardeningIntegration:
             _seed_bars_from_dicts(session, sec.id, bars)
             session.add_all(
                 [
-                    MacroDaily(obs_date=today, vix=Decimal("18.5")),
+                    MacroDaily(obs_date=today, vix=Decimal("18.5"), eur_usd=Decimal("1.10")),
                     TechnicalFeature(
                         security_id=sec.id,
                         as_of_date=today,
@@ -1444,3 +1445,124 @@ class TestAgenticAnalyzeHardeningIntegration:
         assert fund_step["output"]["reason"] == "insufficient_evidence"
         assert tech_step["status"] == "degraded"
         assert tech_step["output"]["reason"] == "insufficient_coverage"
+
+
+class TestSizingOverridesAndMacroEndpoint:
+    def test_get_macro_latest_returns_404_when_empty_and_200_when_seeded(self, db_client, db_engine):
+        from datetime import date
+        from decimal import Decimal
+        from app.db.models import MacroDaily
+
+        empty_resp = db_client.get("/macro/latest")
+        assert empty_resp.status_code == 404
+
+        with Session(db_engine) as session:
+            session.add(MacroDaily(obs_date=date(2026, 4, 15), vix=Decimal("18.500"), eur_usd=Decimal("1.105000")))
+            session.commit()
+
+        ok_resp = db_client.get("/macro/latest")
+        assert ok_resp.status_code == 200
+        assert ok_resp.json() == {
+            "obs_date": "2026-04-15",
+            "vix": 18.5,
+            "eur_usd": 1.105,
+        }
+
+    def test_post_analyze_and_get_screening_honor_sizing_overrides_and_fx(self, db_client, db_engine):
+        from datetime import date, timedelta, timezone
+        from decimal import Decimal
+        from app.db.models import EarningsEvent, Fundamental, MacroDaily, TechnicalFeature
+        from tests.fixtures.golden.price_series import build_trade_ready_series
+
+        today = datetime.now(timezone.utc).date()
+        latest_bar_date = today - timedelta(days=1)
+        bars = build_trade_ready_series(bars=250, start=100.0, end_date=latest_bar_date)
+
+        with Session(db_engine) as session:
+            sec = Security(
+                ticker="TRDU",
+                name="Tradeup US",
+                exchange="NASDAQ",
+                sector_tag="robotics",
+                currency="USD",
+            )
+            session.add(sec)
+            session.commit()
+            session.refresh(sec)
+            for bar in bars:
+                session.add(
+                    PriceBar(
+                        security_id=sec.id,
+                        bar_date=date.fromisoformat(str(bar["bar_date"])),
+                        open=Decimal(str(bar["open"])),
+                        high=Decimal(str(bar["high"])),
+                        low=Decimal(str(bar["low"])),
+                        close=Decimal(str(bar["close"])),
+                        volume=int(bar["volume"]),
+                    )
+                )
+            session.add_all(
+                [
+                    MacroDaily(obs_date=today, vix=Decimal("19.0"), eur_usd=Decimal("1.10")),
+                    TechnicalFeature(
+                        security_id=sec.id,
+                        as_of_date=latest_bar_date,
+                        rsi_14=Decimal("55.0"),
+                        sma_50=Decimal("168.0"),
+                        sma_200=Decimal("140.0"),
+                        volume_trend=Decimal("1.12"),
+                    ),
+                    Fundamental(
+                        security_id=sec.id,
+                        as_of_date=date(2025, 12, 31),
+                        revenue_growth=Decimal("0.32"),
+                        fcf=Decimal("21000000.0"),
+                        debt_to_equity=Decimal("0.4"),
+                        eps_trend=Decimal("0.18"),
+                        margins=Decimal("0.29"),
+                        raw_payload={},
+                    ),
+                    EarningsEvent(
+                        security_id=sec.id,
+                        report_date=today + timedelta(days=60),
+                        confirmed=False,
+                    ),
+                ]
+            )
+            session.commit()
+
+        default_resp = db_client.post(
+            "/analyze",
+            json={"ticker": "TRDU", "as_of_date": today.isoformat()},
+        )
+        assert default_resp.status_code == 200
+        default_body = default_resp.json()
+        assert default_body["decision"] == "trade"
+        assert default_body["shares"] == 9
+        assert default_body["fx_usd_per_eur"] == 1.1
+
+        overridden_resp = db_client.post(
+            "/analyze",
+            json={
+                "ticker": "TRDU",
+                "as_of_date": today.isoformat(),
+                "account_size_eur": 30000.0,
+                "risk_percentage": 0.02,
+                "max_position_size_eur": 2000.0,
+            },
+        )
+        assert overridden_resp.status_code == 200
+        overridden_body = overridden_resp.json()
+        assert overridden_body["decision"] == "trade"
+        assert overridden_body["shares"] == 12
+        assert overridden_body["position_size_eur"] <= 2000.0
+        assert overridden_body["position_size_usd"] == pytest.approx(12 * 181.56, abs=0.01)
+
+        screen_resp = db_client.get(
+            "/screening?account_size_eur=30000&risk_percentage=0.02&max_position_size_eur=2000"
+        )
+        assert screen_resp.status_code == 200
+        screen_body = screen_resp.json()
+        assert screen_body["fx_usd_per_eur"] == 1.1
+        assert screen_body["items"][0]["shares"] == 12
+        assert screen_body["items"][0]["position_size_eur"] <= 2000.0

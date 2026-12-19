@@ -58,7 +58,8 @@ class GoldenCase:
                 [
                     MacroDaily(
                         obs_date=date.fromisoformat(macro_daily["obs_date"]),
-                        vix=_decimal_or_none(macro_daily["vix"]),
+                        vix=_decimal_or_none(macro_daily.get("vix")),
+                        eur_usd=_decimal_or_none(macro_daily.get("eur_usd")),
                     )
                 ],
                 engine=session.bind,
@@ -129,6 +130,12 @@ class GoldenCase:
             if actual[field_name] != expected[field_name]:
                 mismatches.append(
                     f"{field_name}: expected {expected[field_name]!r}, got {actual[field_name]!r}"
+                )
+        for optional_field in ("shares", "position_size_usd", "fx_usd_per_eur"):
+            if optional_field in expected and getattr(response, optional_field) != expected[optional_field]:
+                mismatches.append(
+                    f"{optional_field}: expected {expected[optional_field]!r}, "
+                    f"got {getattr(response, optional_field)!r}"
                 )
         if mismatches:
             raise AssertionError(f"Golden case '{self.name}' diverged:\n" + "\n".join(mismatches))

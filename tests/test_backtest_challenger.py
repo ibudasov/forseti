@@ -445,7 +445,10 @@ def test_simulator_zero_single_bar_expensive_stock_and_differential_parity(db_en
     )
     upsert_price_bars(diff_bars, engine=db_engine)
     upsert_fundamental(_healthy_fundamental(sec.id, dates[0]), engine=db_engine)
-    upsert_macro_daily_rows([MacroDaily(obs_date=dates[0], vix=Decimal("16.50"))], engine=db_engine)
+    upsert_macro_daily_rows(
+        [MacroDaily(obs_date=dates[0], vix=Decimal("16.50"), eur_usd=Decimal("1.0"))],
+        engine=db_engine,
+    )
     upsert_earnings_events(
         [EarningsEvent(security_id=sec.id, report_date=dates[205] + timedelta(days=45), confirmed=True)],
         engine=db_engine,
@@ -468,6 +471,7 @@ def test_simulator_zero_single_bar_expensive_stock_and_differential_parity(db_en
     assert Decimal(str(ref.take_profit[0])) == trade.take_profit_1
     assert Decimal(str(ref.take_profit[1])) == trade.take_profit_2
     assert Decimal(str(ref.risk_reward)) == trade.risk_reward
+    assert ref.shares == trade.shares
     assert Decimal(str(ref.confidence)) == trade.confidence
     assert ref.time_stop_at == trade.time_stop_at
 
@@ -735,7 +739,10 @@ def test_concurrent_portfolio_cache_and_snapshot_replay_idempotency(db_engine: A
     )
     upsert_price_bars(bars, engine=db_engine)
     upsert_fundamental(_healthy_fundamental(sec.id, dates[0]), engine=db_engine)
-    upsert_macro_daily_rows([MacroDaily(obs_date=dates[0], vix=Decimal("16.50"))], engine=db_engine)
+    upsert_macro_daily_rows(
+        [MacroDaily(obs_date=dates[0], vix=Decimal("16.50"), eur_usd=Decimal("1.0"))],
+        engine=db_engine,
+    )
     upsert_earnings_events(
         [EarningsEvent(security_id=sec.id, report_date=dates[205] + timedelta(days=45), confirmed=True)],
         engine=db_engine,
@@ -1235,7 +1242,7 @@ def test_challenger_310_scale_risk_unfilled_preserves_pending_shares_and_ablatio
     lim = (sig_close * Decimal("1.02")).quantize(Decimal("0.01"))
 
     # 1. Verify scale_risk floor(1 * 0.5) == 0 leaves pending order unmutated until drawdown recovers
-    aaa_bars = _make_signal_bars(dates, signal_idx=sig_idx, security_id=1, spike_high=Decimal("145.00"))
+    aaa_bars = _make_signal_bars(dates, signal_idx=sig_idx, security_id=1, spike_high=Decimal("155.00"))
     aaa_bars[sig_idx - 5] = PriceBar(
         security_id=1,
         bar_date=dates[sig_idx - 5],
@@ -1354,11 +1361,11 @@ def test_challenger_310_scale_risk_unfilled_preserves_pending_shares_and_ablatio
     # 2. Realistic-cost ablation: capped portfolio preserves <= EUR 1,000 phase-1 cap under correlated sector shock
     ablation_tickers: list[TickerMarketData] = []
     for sec_id, ticker, sector, spike in [
-        (1, "NVDA", "ai", Decimal("180.00")),
-        (2, "AMD", "ai", Decimal("178.00")),
-        (3, "PLTR", "ai", Decimal("176.00")),
-        (4, "MRVL", "ai", Decimal("175.00")),
-        (5, "LMT", "defence", Decimal("177.00")),
+        (1, "NVDA", "ai", Decimal("186.00")),
+        (2, "AMD", "ai", Decimal("184.00")),
+        (3, "PLTR", "ai", Decimal("182.00")),
+        (4, "MRVL", "ai", Decimal("180.00")),
+        (5, "LMT", "defence", Decimal("183.00")),
     ]:
         t_bars = _make_signal_bars(dates, signal_idx=sig_idx, security_id=sec_id, spike_high=spike)
         t_bars[sig_idx - 5] = PriceBar(

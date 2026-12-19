@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from app.db.models import EarningsEvent, Fundamental, PriceBar, TechnicalFeature
-from app.services.analyzer import analyze, validate_and_normalize_ticker
+from app.schemas.analyze import AnalyzeRequest
+from app.services.analyzer import analyze, analyze_request, validate_and_normalize_ticker
 
 
 def test_validate_and_normalize_ticker_uppercases_and_trims():
@@ -70,6 +71,7 @@ def _patch_analyzer_dependencies(
     technical_feature=None,
     fundamental=None,
     vix=None,
+    eur_usd: Decimal | None = Decimal("1.10"),
     earnings_event=None,
 ):
     monkeypatch.setattr("app.services.analyzer.get_security", lambda symbol, engine=None: security)
@@ -88,6 +90,10 @@ def _patch_analyzer_dependencies(
     monkeypatch.setattr(
         "app.services.analyzer.get_latest_macro_daily",
         lambda engine=None, as_of_date=None: SimpleNamespace(vix=vix) if vix is not None else None,
+    )
+    monkeypatch.setattr(
+        "app.services.analyzer.get_latest_eur_usd",
+        lambda engine=None, as_of_date=None: eur_usd,
     )
     monkeypatch.setattr(
         "app.services.analyzer.get_next_earnings_event",
@@ -243,6 +249,7 @@ def test_analyze_passes_as_of_date_to_repository_queries(monkeypatch):
         "technical": [],
         "fundamental": [],
         "macro": [],
+        "fx": [],
     }
     technical_feature = TechnicalFeature(
         security_id=1,
@@ -289,6 +296,12 @@ def test_analyze_passes_as_of_date_to_repository_queries(monkeypatch):
             seen_as_of["macro"].append(as_of_date) or SimpleNamespace(vix=Decimal("20"))
         ),
     )
+    monkeypatch.setattr(
+        "app.services.analyzer.get_latest_eur_usd",
+        lambda engine=None, as_of_date=None: (
+            seen_as_of["fx"].append(as_of_date) or Decimal("1.10")
+        ),
+    )
     monkeypatch.setattr("app.services.analyzer.get_next_earnings_event", lambda symbol, on_or_after, engine=None: None)
 
     analyze("NVDA", today=today)
@@ -297,6 +310,7 @@ def test_analyze_passes_as_of_date_to_repository_queries(monkeypatch):
     assert seen_as_of["technical"] == [today, today]
     assert seen_as_of["fundamental"] == [today, today]
     assert seen_as_of["macro"] == [today]
+    assert seen_as_of["fx"] == [today]
 
 
 def test_analyze_past_only_earnings_flags_no_upcoming_earnings(monkeypatch):
@@ -468,3 +482,125 @@ def test_analyze_risk_downgrade_preserves_checklist_score_and_missing_data(monke
     assert "earnings" in response.diagnosis.missing_data
     assert "no_vix" in response.diagnosis.missing_data
     assert "missing_metric:vix_calm" in response.diagnosis.missing_data
+
+
+def _trade_ready_bars(today: date = date(2026, 1, 1)) -> list[PriceBar]:
+    bars = _build_bars(250, latest_close=Decimal("100"), latest_bar_date=today)
+    bars[-10] = PriceBar(
+        security_id=1,
+        bar_date=bars[-10].bar_date,
+        open=Decimal("100"),
+        high=Decimal("120"),
+        low=Decimal("99"),
+        close=Decimal("100"),
+        volume=1_000_000,
+    )
+    return bars
+
+
+def _trade_ready_inputs(today: date = date(2026, 1, 1)):
+    technical_feature = TechnicalFeature(
+        security_id=1,
+        as_of_date=today,
+        rsi_14=Decimal("55"),
+        sma_50=Decimal("95"),
+        sma_200=Decimal("90"),
+        volume_trend=Decimal("1.2"),
+    )
+    fundamental = Fundamental(
+        security_id=1,
+        as_of_date=date(2025, 12, 31),
+        revenue_growth=Decimal("0.25"),
+        fcf=Decimal("1000000"),
+        debt_to_equity=Decimal("0.4"),
+        eps_trend=Decimal("0.2"),
+        margins=Decimal("0.3"),
+        raw_payload={},
+    )
+    earnings = EarningsEvent(security_id=1, report_date=today + timedelta(days=30), confirmed=True)
+    return technical_feature, fundamental, earnings
+
+
+def test_analyze_missing_fx_fails_closed_for_usd_and_bypasses_for_eur(monkeypatch):
+    today = date(2026, 1, 1)
+    tech, fund, earnings = _trade_ready_inputs(today)
+    bars = _trade_ready_bars(today)
+
+    _patch_analyzer_dependencies(
+        monkeypatch,
+        security=SimpleNamespace(id=1, is_active=True, currency="USD"),
+        bars=bars,
+        technical_feature=tech,
+        fundamental=fund,
+        vix=Decimal("18"),
+        eur_usd=None,
+        earnings_event=earnings,
+    )
+    usd_resp = analyze("NVDA", today=today)
+    assert usd_resp.decision == "watchlist"
+    assert "missing_fx_rate" in usd_resp.warnings
+    assert usd_resp.diagnosis is not None
+    assert usd_resp.diagnosis.stage == "risk_math"
+    assert usd_resp.diagnosis.rule_id == "missing_fx_rate"
+    assert usd_resp.shares is None
+
+    _patch_analyzer_dependencies(
+        monkeypatch,
+        security=SimpleNamespace(id=1, is_active=True, currency="EUR"),
+        bars=bars,
+        technical_feature=tech,
+        fundamental=fund,
+        vix=Decimal("18"),
+        eur_usd=None,
+        earnings_event=earnings,
+    )
+    eur_resp = analyze("SAP", today=today)
+    assert eur_resp.decision == "trade"
+    assert eur_resp.fx_usd_per_eur == 1.0
+    assert eur_resp.position_size_usd is None
+    assert eur_resp.shares is not None and eur_resp.shares >= 1
+
+
+def test_analyze_request_forwards_sizing_overrides_and_persists_payload(monkeypatch):
+    today = date(2026, 1, 1)
+    tech, fund, earnings = _trade_ready_inputs(today)
+    bars = _trade_ready_bars(today)
+    saved_records = []
+
+    _patch_analyzer_dependencies(
+        monkeypatch,
+        security=SimpleNamespace(id=1, is_active=True, currency="USD"),
+        bars=bars,
+        technical_feature=tech,
+        fundamental=fund,
+        vix=Decimal("18"),
+        eur_usd=Decimal("1.10"),
+        earnings_event=earnings,
+    )
+    monkeypatch.setattr(
+        "app.services.analyzer.save_recommendation",
+        lambda rec, engine=None: saved_records.append(rec) or rec,
+    )
+
+    resp = analyze_request(
+        AnalyzeRequest(
+            ticker="NVDA",
+            as_of_date=today,
+            account_size_eur=25000.0,
+            risk_percentage=0.02,
+            max_position_size_eur=1500.0,
+        )
+    )
+    assert resp.decision == "trade"
+    assert resp.shares is not None
+    assert resp.position_size_eur is not None and resp.position_size_eur <= 1500.0
+    assert resp.position_size_usd == pytest.approx(resp.shares * 102.0, abs=0.01)
+    assert resp.fx_usd_per_eur == 1.1
+    assert len(saved_records) == 1
+    payload = saved_records[0].full_payload
+    assert payload["shares"] == resp.shares
+    assert payload["position_size_usd"] == resp.position_size_usd
+    assert payload["fx_usd_per_eur"] == 1.1
+    assert payload["account_size_eur"] == 25000.0
+    assert payload["risk_percentage"] == 0.02
+    assert payload["max_position_size_eur"] == 1500.0

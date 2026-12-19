@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR, ROUND_HALF_UP
 from typing import Any, Literal
@@ -16,6 +17,7 @@ from scripts.paper_trading.models import (
     TimeInForce,
     TradeSignal,
     WatchlistRunnerUp,
+    derive_critic_cohort,
 )
 
 PRICE_PRECISION = Decimal("0.01")
@@ -54,7 +56,11 @@ def parse_forseti_payload(payload: Any) -> list[TradeSignal]:
         if not isinstance(items, list):
             raise SignalParseError("Screening payload 'items' must be a list.")
         generated_at = _optional_str(payload.get("generated_at"))
-        return [_parse_signal_item(item, generated_at=generated_at) for item in items]
+        default_fx = _parse_payload_fx(payload)
+        return [
+            _parse_signal_item(item, generated_at=generated_at, default_fx_usd_per_eur=default_fx)
+            for item in items
+        ]
 
     return [_parse_signal_item(payload, generated_at=None)]
 
@@ -66,7 +72,11 @@ def extract_screening_summary(payload: Any) -> ScreeningSummary:
 
     generated_at = _optional_str(payload.get("generated_at"))
     engine_version = _optional_str(payload.get("engine_version"))
-    signals = [_parse_signal_item(item, generated_at=generated_at) for item in payload["items"]]
+    default_fx = _parse_payload_fx(payload)
+    signals = [
+        _parse_signal_item(item, generated_at=generated_at, default_fx_usd_per_eur=default_fx)
+        for item in payload["items"]
+    ]
 
     trade_candidates = tuple(
         signal.ticker for signal in signals if signal.status == "ok" and signal.decision == "trade"
@@ -134,7 +144,6 @@ def build_order_plan(
     assert signal.entry_range is not None
     assert signal.stop_loss is not None
     assert signal.take_profit is not None
-    assert signal.position_size_eur is not None
 
     entry_low = _quantize_price(signal.entry_range[0])
     limit_price = _quantize_price(signal.entry_range[1])
@@ -156,13 +165,22 @@ def build_order_plan(
             is_error=True,
         )
 
-    qty = compute_whole_shares(signal.position_size_eur, limit_price)
+    qty = compute_whole_shares(
+        signal.position_size_eur,
+        limit_price,
+        shares=signal.shares,
+        position_size_usd=signal.position_size_usd,
+        fx_usd_per_eur=signal.fx_usd_per_eur,
+    )
     if qty < 1:
         return SkippedSignal(
             ticker=signal.ticker,
             reason="computed_shares_zero",
             detail=(
-                f"Derived whole-share quantity is 0 from position_size_eur={signal.position_size_eur} "
+                f"Derived whole-share quantity is 0 from shares={signal.shares}, "
+                f"position_size_usd={signal.position_size_usd}, "
+                f"position_size_eur={signal.position_size_eur}, "
+                f"fx_usd_per_eur={signal.fx_usd_per_eur}, "
                 f"and limit_price={limit_price} (Alpaca bracket orders require >= 1 whole share)."
             ),
             is_error=True,
@@ -190,6 +208,7 @@ def build_order_plan(
         time_stop_at=signal.time_stop_at,
         trace_id=signal.trace_id,
         warnings=signal.warnings,
+        critic_cohort=derive_critic_cohort(signal.critic_effect),
     )
 
 
@@ -216,20 +235,11 @@ def scale_order_plan(
     suffix_token = f"-{clean_suffix}" if clean_suffix else ""
     new_client_order_id = _append_scaled_order_id_suffix(plan.client_order_id, suffix_token)
 
-    return BracketOrderPlan(
-        symbol=plan.symbol,
+    return replace(
+        plan,
         qty=scaled_qty,
-        limit_price=plan.limit_price,
-        stop_loss_price=plan.stop_loss_price,
-        take_profit_price=plan.take_profit_price,
-        time_in_force=plan.time_in_force,
         client_order_id=new_client_order_id,
-        entry_range=plan.entry_range,
-        take_profit_2=plan.take_profit_2,
         position_size_eur=scaled_position_size,
-        time_stop_at=plan.time_stop_at,
-        trace_id=plan.trace_id,
-        warnings=plan.warnings,
     )
 
 
@@ -244,12 +254,84 @@ def _append_scaled_order_id_suffix(client_order_id: str, suffix_token: str) -> s
     return f"{client_order_id[:max_prefix]}{tail}"
 
 
-def compute_whole_shares(position_size_eur: Decimal, limit_price: Decimal) -> int:
-    """Derive whole share quantity from Forseti's position_size_eur and entry_high limit price."""
-    if position_size_eur <= 0 or limit_price <= 0:
+def split_order_plan(
+    base_plan: BracketOrderPlan,
+    *,
+    split_tp2: bool = False,
+    tp1_partial_exit_pct: Decimal = Decimal("0.5"),
+) -> list[BracketOrderPlan]:
+    """Optionally split a multi-share BracketOrderPlan into TP1 and TP2 legs."""
+    can_split = (
+        split_tp2
+        and base_plan.qty >= 2
+        and base_plan.take_profit_2 is not None
+        and base_plan.take_profit_2 > base_plan.take_profit_price
+        and Decimal("0") < tp1_partial_exit_pct < Decimal("1")
+    )
+    if not can_split:
+        return [base_plan]
+
+    raw_tp1 = int((Decimal(base_plan.qty) * tp1_partial_exit_pct).to_integral_value(rounding=ROUND_FLOOR))
+    qty_tp1 = max(1, min(raw_tp1, base_plan.qty - 1))
+    qty_tp2 = base_plan.qty - qty_tp1
+    assert base_plan.take_profit_2 is not None
+
+    plan_tp1 = replace(
+        base_plan,
+        qty=qty_tp1,
+        client_order_id=_append_client_order_suffix(base_plan.client_order_id, "-tp1"),
+    )
+    plan_tp2 = replace(
+        base_plan,
+        qty=qty_tp2,
+        take_profit_price=base_plan.take_profit_2,
+        client_order_id=_append_client_order_suffix(base_plan.client_order_id, "-tp2"),
+    )
+    return [plan_tp1, plan_tp2]
+
+
+def build_order_plans(
+    signal: TradeSignal,
+    *,
+    time_in_force: TimeInForce = "gtc",
+    id_suffix: str | None = None,
+    split_tp2: bool = False,
+    tp1_partial_exit_pct: Decimal = Decimal("0.5"),
+) -> list[BracketOrderPlan] | SkippedSignal:
+    """Build 1 or 2 bracket order plans (optional TP1/TP2 split when qty >= 2 and TP2 > TP1)."""
+    base_plan = build_order_plan(signal, time_in_force=time_in_force, id_suffix=id_suffix)
+    if isinstance(base_plan, SkippedSignal):
+        return base_plan
+    return split_order_plan(
+        base_plan,
+        split_tp2=split_tp2,
+        tp1_partial_exit_pct=tp1_partial_exit_pct,
+    )
+
+
+def compute_whole_shares(
+    position_size_eur: Decimal | None,
+    limit_price: Decimal,
+    *,
+    shares: int | None = None,
+    position_size_usd: Decimal | None = None,
+    fx_usd_per_eur: Decimal | None = None,
+) -> int:
+    """Derive whole share quantity from explicit shares, USD sizing, FX-converted EUR, or legacy EUR."""
+    if limit_price <= 0:
         return 0
-    raw_shares = position_size_eur / limit_price
-    return int(raw_shares.to_integral_value(rounding=ROUND_FLOOR))
+    if shares is not None and shares >= 1:
+        return shares
+    if position_size_usd is not None and position_size_usd > 0:
+        return int((position_size_usd / limit_price).to_integral_value(rounding=ROUND_FLOOR))
+    if position_size_eur is not None and position_size_eur > 0:
+        notional_usd = (
+            position_size_eur * fx_usd_per_eur
+            if (fx_usd_per_eur is not None and fx_usd_per_eur > 0)
+            else position_size_eur
+        )
+        return int((notional_usd / limit_price).to_integral_value(rounding=ROUND_FLOOR))
+    return 0
 
 
 def build_client_order_id(
@@ -285,7 +367,12 @@ def build_client_order_id(
     return candidate[:MAX_CLIENT_ORDER_ID_LENGTH]
 
 
-def _parse_signal_item(raw: Any, *, generated_at: str | None) -> TradeSignal:
+def _parse_signal_item(
+    raw: Any,
+    *,
+    generated_at: str | None,
+    default_fx_usd_per_eur: Decimal | None = None,
+) -> TradeSignal:
     if not isinstance(raw, dict):
         raise SignalParseError("Each Forseti signal item must be a JSON object.")
 
@@ -302,6 +389,7 @@ def _parse_signal_item(raw: Any, *, generated_at: str | None) -> TradeSignal:
         if raw.get("ranking_score") is not None
         else raw.get("cross_sectional_score")
     )
+    item_fx = _parse_payload_fx(raw)
     return TradeSignal(
         ticker=ticker,
         decision=decision,
@@ -326,7 +414,18 @@ def _parse_signal_item(raw: Any, *, generated_at: str | None) -> TradeSignal:
         synthesizer_fallback=_parse_optional_bool(synthesizer_payload.get("fallback_used")),
         estimated_cost_usd=_parse_lenient_decimal(trace_payload.get("estimated_cost_usd")),
         ranking_score=_parse_lenient_decimal(raw_ranking_score),
+        shares=_parse_optional_int(raw.get("shares")),
+        position_size_usd=_parse_optional_decimal(raw.get("position_size_usd"), "position_size_usd"),
+        fx_usd_per_eur=item_fx if item_fx is not None else default_fx_usd_per_eur,
     )
+
+
+def _parse_payload_fx(raw: dict[str, Any]) -> Decimal | None:
+    if raw.get("fx_usd_per_eur") is not None:
+        return _parse_optional_decimal(raw.get("fx_usd_per_eur"), "fx_usd_per_eur")
+    if raw.get("fx_rate_eur_usd") is not None:
+        return _parse_optional_decimal(raw.get("fx_rate_eur_usd"), "fx_rate_eur_usd")
+    return None
 
 
 def _parse_ticker(value: Any) -> str:
@@ -462,7 +561,7 @@ def _missing_trade_fields(signal: TradeSignal) -> list[str]:
         missing.append("stop_loss")
     if signal.take_profit is None:
         missing.append("take_profit")
-    if signal.position_size_eur is None:
+    if signal.shares is None and signal.position_size_usd is None and signal.position_size_eur is None:
         missing.append("position_size_eur")
     return missing
 
@@ -499,3 +598,8 @@ def _quantize_price(value: Decimal) -> Decimal:
 
 def _sanitize_order_id_segment(raw: str) -> str:
     return SAFE_ORDER_ID_CHARS.sub("-", raw.strip()).strip("-")
+
+
+def _append_client_order_suffix(client_order_id: str, suffix: str) -> str:
+    max_prefix_len = MAX_CLIENT_ORDER_ID_LENGTH - len(suffix)
+    return f"{client_order_id[:max_prefix_len]}{suffix}"

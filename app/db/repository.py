@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timezone
+from decimal import Decimal
 from typing import Iterable, List, Optional
 
 import sqlalchemy as sa
@@ -134,14 +135,20 @@ def upsert_macro_daily(row: MacroDaily, engine=None) -> None:
 
 def upsert_macro_daily_rows(rows: Iterable[MacroDaily], engine=None) -> None:
     engine = engine or get_engine()
-    payloads = [row.model_dump(exclude_none=True) for row in rows]
+    payloads = [
+        {"obs_date": row.obs_date, "vix": row.vix, "eur_usd": row.eur_usd}
+        for row in rows
+    ]
     if not payloads:
         return
 
     stmt = pg_insert(MacroDaily.__table__).values(payloads)
     stmt = stmt.on_conflict_do_update(
         index_elements=[MacroDaily.obs_date],
-        set_={"vix": stmt.excluded.vix},
+        set_={
+            "vix": sa.func.coalesce(stmt.excluded.vix, MacroDaily.__table__.c.vix),
+            "eur_usd": sa.func.coalesce(stmt.excluded.eur_usd, MacroDaily.__table__.c.eur_usd),
+        },
     )
 
     with get_session(engine) as session:
@@ -464,7 +471,17 @@ def get_next_earnings_event(ticker: str, on_or_after: date, engine=None) -> Opti
 
 def get_latest_macro_daily(engine=None, as_of_date: Optional[date] = None) -> Optional[MacroDaily]:
     engine = engine or get_engine()
-    stmt = select(MacroDaily)
+    stmt = select(MacroDaily).where(MacroDaily.vix.is_not(None))
+    if as_of_date is not None:
+        stmt = stmt.where(MacroDaily.obs_date <= as_of_date)
+    stmt = stmt.order_by(MacroDaily.obs_date.desc()).limit(1)
+    with get_session(engine) as session:
+        return session.exec(stmt).first()
+
+
+def get_latest_eur_usd(engine=None, as_of_date: Optional[date] = None) -> Optional[Decimal]:
+    engine = engine or get_engine()
+    stmt = select(MacroDaily.eur_usd).where(MacroDaily.eur_usd.is_not(None))
     if as_of_date is not None:
         stmt = stmt.where(MacroDaily.obs_date <= as_of_date)
     stmt = stmt.order_by(MacroDaily.obs_date.desc()).limit(1)

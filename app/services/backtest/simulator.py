@@ -846,16 +846,17 @@ def _compute_configured_trade_levels(
     stop_loss = _quantize_price(min(swing_low_20, close - (ATR_STOP_MULTIPLE * atr)))
 
     entry_risk_per_share = entry_high - stop_loss
-    trade_risk_per_share = close - stop_loss
-    if entry_risk_per_share <= Decimal("0") or trade_risk_per_share <= Decimal("0"):
+    if entry_risk_per_share < PRICE_PRECISION:
         return None
 
-    tp1_raw = _resolve_tp1_raw(close, trade_risk_per_share, highs, config)
+    tp1_raw = _resolve_tp1_raw(entry_high, entry_risk_per_share, highs, config)
     tp1 = _quantize_price(tp1_raw)
-    tp2 = _quantize_price(close + (config.tp2_r_multiple * trade_risk_per_share))
+    tp2 = _quantize_price(entry_high + (config.tp2_r_multiple * entry_risk_per_share))
 
-    risk_reward = (tp1_raw - close) / trade_risk_per_share
+    risk_reward = (tp1_raw - entry_high) / entry_risk_per_share
     if risk_reward < RISK_REWARD_MIN:
+        return None
+    if tp1 < entry_high + PRICE_PRECISION or stop_loss > entry_high - PRICE_PRECISION:
         return None
 
     shares = _compute_shares(entry_high, entry_risk_per_share, equity_for_sizing, config)
@@ -866,16 +867,19 @@ def _compute_configured_trade_levels(
 
 
 def _resolve_tp1_raw(
-    close: Decimal,
-    trade_risk_per_share: Decimal,
+    entry_high: Decimal,
+    entry_risk_per_share: Decimal,
     highs: list[Decimal],
     config: BacktestStrategyConfig,
 ) -> Decimal:
     if config.tp1_policy == "r_multiple":
         if config.tp1_r_multiple is None:
             raise ValueError("tp1_r_multiple is required when tp1_policy == 'r_multiple'.")
-        return close + (config.tp1_r_multiple * trade_risk_per_share)
+        return entry_high + (config.tp1_r_multiple * entry_risk_per_share)
     return max(highs[-SWING_HIGH_LOOKBACK:])
+
+
+_FLOOR_EPSILON = Decimal("1e-18")
 
 
 def _compute_shares(
@@ -886,11 +890,13 @@ def _compute_shares(
 ) -> int:
     entry_risk_eur = entry_risk_per_share * config.fx_eur_per_usd
     risk_budget_eur = equity_for_sizing * config.risk_percentage
-    raw_shares = int((risk_budget_eur / entry_risk_eur).to_integral_value(rounding=ROUND_FLOOR))
+    raw_shares = int(
+        ((risk_budget_eur / entry_risk_eur) + _FLOOR_EPSILON).to_integral_value(rounding=ROUND_FLOOR)
+    )
     if config.max_position_size_eur is None:
         return raw_shares
     cap_shares = int(
-        (config.max_position_size_eur / (limit_price * config.fx_eur_per_usd)).to_integral_value(
+        ((config.max_position_size_eur / (limit_price * config.fx_eur_per_usd)) + _FLOOR_EPSILON).to_integral_value(
             rounding=ROUND_FLOOR
         )
     )
