@@ -16,6 +16,7 @@ on:
       - 'docker-compose.yml'
       - '.github/workflows/infra.yml'
       - '.github/workflows/ops.yml'
+      - '.github/workflows/cloud-scorecard.yml'
       - '.github/workflows/deploy.yml'
   push:
     branches: [main]
@@ -28,6 +29,7 @@ on:
       - 'docs/gcp-access.md'
       - '.github/workflows/infra.yml'
       - '.github/workflows/ops.yml'
+      - '.github/workflows/cloud-scorecard.yml'
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
     inputs:

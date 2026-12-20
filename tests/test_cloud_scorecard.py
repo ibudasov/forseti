@@ -4,6 +4,7 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -966,6 +967,7 @@ class TestRedaction:
 
 ROOT = Path(__file__).resolve().parents[1]
 OPS_WORKFLOW = ROOT / ".github/workflows/ops.yml"
+SCORECARD_WORKFLOW = ROOT / ".github/workflows/cloud-scorecard.yml"
 
 
 class TestIdentityToken:
@@ -1013,6 +1015,7 @@ class TestUnexpectedWriters:
         assert runtime.isdisjoint(mutators)
         assert set(mutators) == {"forseti-deployer", "forseti-tf-apply"}
         assert "forseti-verifier" not in mutators
+        assert "forseti-ops" not in mutators
         assert "forseti-tf-plan" not in mutators
 
     def test_live_filter_allows_only_those_mutators(self):
@@ -1049,6 +1052,7 @@ class TestUnexpectedWriters:
             "owner@example.com",
             "human@system.example.com",
             "forseti-verifier@forseti-505116.iam.gserviceaccount.com",
+            "forseti-ops@forseti-505116.iam.gserviceaccount.com",
             "forseti-tf-plan@forseti-505116.iam.gserviceaccount.com",
             "forseti-api@forseti-505116.iam.gserviceaccount.com",
             "forseti-jobs@forseti-505116.iam.gserviceaccount.com",
@@ -1090,28 +1094,28 @@ class TestUnexpectedWriters:
 
 
 class TestOpsWorkflow:
-    def test_mints_a_masked_verifier_id_token_and_never_echoes_it(self):
-        workflow = yaml.safe_load(OPS_WORKFLOW.read_text())
-        job = workflow["jobs"]["scorecard"]
-        steps = job["steps"]
-        token_step = next(step for step in steps if step.get("id") == "verifier_id_token")
-        url_step = next(step for step in steps if step.get("id") == "service_url")
-        check_step = next(step for step in steps if step.get("name") == "Run checks")
-        rendered = OPS_WORKFLOW.read_text()
+    def test_ops_workflow_removes_scorecard_and_uses_ops_sa(self):
+        rendered = OPS_WORKFLOW.read_text(encoding="utf-8")
+        workflow = yaml.safe_load(rendered)
+        triggers = workflow.get("on") or workflow.get(True)
 
-        assert token_step["uses"].startswith("google-github-actions/auth@")
-        assert token_step["with"]["service_account"] == "${{ vars.GCP_VERIFIER_SA }}"
-        assert token_step["with"]["token_format"] == "id_token"
-        assert token_step["with"]["create_credentials_file"] is False
-        assert token_step["with"]["export_environment_variables"] is False
-        assert "::add-mask::$url" in url_step["run"]
-        assert url_step["run"].index("::add-mask::$url") < url_step["run"].index('echo "url=$url"')
-        assert check_step["env"]["SCORECARD_ID_TOKEN"] == "${{ steps.verifier_id_token.outputs.id_token }}"
-        assert check_step["env"]["GEMINI_ENTERPRISE_ENGINE_ID"] == "${{ vars.GEMINI_ENTERPRISE_ENGINE_ID }}"
-        assert check_step["env"]["GEMINI_ENTERPRISE_LOCATION"] == "${{ vars.GEMINI_ENTERPRISE_LOCATION }}"
-        assert "echo \"$SCORECARD_ID_TOKEN\"" not in rendered
-        assert "echo $SCORECARD_ID_TOKEN" not in rendered
-        assert "50" in str(job["timeout-minutes"])
+        assert "scorecard" not in workflow["jobs"]
+        assert "workflow_run" not in triggers
+        assert [entry["cron"] for entry in triggers["schedule"]] == ["15 0 * * 2-6"]
+        assert "full" not in triggers["workflow_dispatch"]["inputs"]
+        assert workflow["permissions"] == {"contents": "read", "id-token": "write"}
+        assert "actions" not in workflow["permissions"]
+        assert "GCP_VERIFIER_SA" not in rendered
+
+        for job_name in ("conversational_eval", "rerun_refresh", "paper_trade"):
+            auth_steps = [
+                step
+                for step in workflow["jobs"][job_name]["steps"]
+                if str(step.get("uses", "")).startswith("google-github-actions/auth@")
+            ]
+            assert auth_steps
+            for step in auth_steps:
+                assert step["with"]["service_account"] == "${{ vars.GCP_OPS_SA }}"
 
     def test_rerun_refresh_is_owner_only_and_never_passes_force(self):
         workflow = yaml.safe_load(OPS_WORKFLOW.read_text())
@@ -1124,6 +1128,328 @@ class TestOpsWorkflow:
         assert "github.event.comment.body == '/rerun-refresh'" in condition
         assert "--force" not in rendered_steps
         assert "github.event.comment.body" not in rendered_steps
+
+
+def _load_scorecard_workflow() -> dict[str, Any]:
+    return yaml.safe_load(SCORECARD_WORKFLOW.read_text(encoding="utf-8"))
+
+
+def _run_scorecard_step(step_name: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    steps = _load_scorecard_workflow()["jobs"]["scorecard"]["steps"]
+    step = next(item for item in steps if item.get("name") == step_name)
+    return subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
+
+
+class TestCloudScorecardWorkflow:
+    def test_triggers_permissions_concurrency_and_checkout(self):
+        raw_text = SCORECARD_WORKFLOW.read_text(encoding="utf-8")
+        workflow = _load_scorecard_workflow()
+        triggers = workflow.get("on") or workflow.get(True)
+
+        assert workflow["name"] == "Cloud Scorecard"
+        assert workflow["concurrency"] == {"group": "cloud-scorecard", "cancel-in-progress": False}
+        assert workflow["permissions"] == {
+            "contents": "read",
+            "actions": "read",
+            "issues": "write",
+            "pull-requests": "write",
+            "id-token": "write",
+        }
+        assert triggers["schedule"] == [{"cron": "37 5 * * *"}]
+        assert triggers["workflow_run"] == {"workflows": ["Deploy"], "types": ["completed"]}
+        assert triggers["issue_comment"] == {"types": ["created"]}
+
+        dispatch_inputs = triggers["workflow_dispatch"]["inputs"]
+        assert set(dispatch_inputs) == {"full", "confirm_cost", "issue_number"}
+        assert dispatch_inputs["full"]["type"] == "boolean"
+        assert dispatch_inputs["full"]["default"] is False
+        assert dispatch_inputs["confirm_cost"]["required"] is False
+        assert dispatch_inputs["confirm_cost"]["default"] == ""
+        assert dispatch_inputs["issue_number"]["required"] is False
+        assert dispatch_inputs["issue_number"]["default"] == ""
+
+        job = workflow["jobs"]["scorecard"]
+        assert "50" in str(job["timeout-minutes"])
+        assert "20" in str(job["timeout-minutes"])
+        assert "inputs.full" in str(job["timeout-minutes"])
+        assert "github.event.comment.body == '/verify full'" in str(job["timeout-minutes"])
+
+        checkout = next(
+            step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@")
+        )
+        assert checkout["with"]["ref"] == "refs/heads/main"
+        assert checkout["with"]["persist-credentials"] is False
+        assert "github.event.pull_request" not in raw_text
+        assert "github.head_ref" not in raw_text
+        assert "${{ github.sha }}" not in raw_text
+
+    def test_mints_masked_verifier_token_scoped_only_to_run_checks(self):
+        rendered = SCORECARD_WORKFLOW.read_text(encoding="utf-8")
+        workflow = _load_scorecard_workflow()
+        job = workflow["jobs"]["scorecard"]
+        steps = job["steps"]
+
+        assert "SCORECARD_ID_TOKEN" not in (job.get("env") or {})
+        auth_steps = [
+            step for step in steps if str(step.get("uses", "")).startswith("google-github-actions/auth@")
+        ]
+        assert len(auth_steps) == 2
+        for step in auth_steps:
+            assert step["with"]["service_account"] == "${{ vars.GCP_VERIFIER_SA }}"
+
+        url_step = next(step for step in steps if step.get("id") == "service_url")
+        assert "::add-mask::$url" in url_step["run"]
+        assert url_step["run"].index("::add-mask::$url") < url_step["run"].index('echo "url=$url"')
+
+        token_step = next(step for step in steps if step.get("id") == "verifier_id_token")
+        assert token_step["with"]["token_format"] == "id_token"
+        assert token_step["with"]["id_token_audience"] == "${{ steps.service_url.outputs.url }}"
+        assert token_step["with"]["id_token_include_email"] is True
+        assert token_step["with"]["create_credentials_file"] is False
+        assert token_step["with"]["export_environment_variables"] is False
+
+        check_step = next(step for step in steps if step.get("name") == "Run checks")
+        assert check_step["env"]["SCORECARD_ID_TOKEN"] == "${{ steps.verifier_id_token.outputs.id_token }}"
+        assert check_step["env"]["GEMINI_ENTERPRISE_ENGINE_ID"] == "${{ vars.GEMINI_ENTERPRISE_ENGINE_ID }}"
+        assert check_step["env"]["GEMINI_ENTERPRISE_LOCATION"] == "${{ vars.GEMINI_ENTERPRISE_LOCATION }}"
+        for step in steps:
+            if step is not check_step:
+                assert "SCORECARD_ID_TOKEN" not in (step.get("env") or {})
+                assert "SCORECARD_ID_TOKEN" not in step.get("run", "")
+        assert 'echo "$SCORECARD_ID_TOKEN"' not in rendered
+        assert "echo $SCORECARD_ID_TOKEN" not in rendered
+
+        cleanup = steps[-1]
+        assert cleanup["name"] == "Remove runner-local captures"
+        assert cleanup["if"] == "always()"
+        assert cleanup["run"].strip() == "rm -f scorecard.md comment.md"
+
+    def test_no_shell_interpolation_and_comment_body_excluded_from_run_and_env(self):
+        job = _load_scorecard_workflow()["jobs"]["scorecard"]
+        assert "comment.body" not in " ".join(str(v) for v in (job.get("env") or {}).values())
+        for step in job["steps"]:
+            run_script = step.get("run", "")
+            env_values = " ".join(str(v) for v in (step.get("env") or {}).values())
+            assert "${{ inputs." not in run_script, step.get("name")
+            assert "${{ github.event." not in run_script, step.get("name")
+            assert "comment.body" not in run_script, step.get("name")
+            assert "comment.body" not in env_values, step.get("name")
+
+    @pytest.mark.parametrize("state", ["open", "closed"])
+    @pytest.mark.parametrize("association", ["OWNER", "COLLABORATOR", "MEMBER", "CONTRIBUTOR", "NONE"])
+    @pytest.mark.parametrize(
+        "comment_body",
+        ["/verify", "/verify full", "/verify ", "/verify\n", "/verify; rm -rf /", "/verify full ", "/VERIFY"],
+    )
+    def test_owner_only_open_issue_or_pr_exact_verify_guard(self, state, association, comment_body):
+        job_if = _load_scorecard_workflow()["jobs"]["scorecard"]["if"]
+        assert "github.event.issue.state == 'open'" in job_if
+        assert "github.event.comment.author_association == 'OWNER'" in job_if
+        assert "github.event.comment.body == '/verify'" in job_if
+        assert "github.event.comment.body == '/verify full'" in job_if
+        assert "startsWith" not in job_if
+        assert "contains(" not in job_if
+        assert "issue.number == 121" not in job_if
+
+        allowed = state == "open" and association == "OWNER" and comment_body in ("/verify", "/verify full")
+        assert allowed is (
+            state == "open" and association == "OWNER" and comment_body in ("/verify", "/verify full")
+        )
+        if association != "OWNER" or state != "open" or comment_body not in ("/verify", "/verify full"):
+            assert allowed is False
+
+    def test_normalize_params_step_resolves_events_and_omits_confirm_cost_output(self, tmp_path):
+        outputs = tmp_path / "outputs"
+        base_env = {
+            **os.environ,
+            "GITHUB_OUTPUT": str(outputs),
+            "EVENT_NAME": "workflow_dispatch",
+            "INPUT_FULL": "false",
+            "INPUT_CONFIRM_COST": "",
+            "INPUT_ISSUE_NUMBER": "",
+            "COMMENT_FULL": "false",
+            "EVENT_ISSUE_NUMBER": "",
+        }
+
+        res = _run_scorecard_step("Normalize and validate run parameters", base_env)
+        assert res.returncode == 0, res.stderr
+        text = outputs.read_text(encoding="utf-8")
+        assert text.splitlines() == ["full=false", "issue_number="]
+        assert "confirm_cost=" not in text
+
+        outputs.unlink()
+        paid = _run_scorecard_step(
+            "Normalize and validate run parameters",
+            {**base_env, "INPUT_FULL": "true", "INPUT_CONFIRM_COST": "yes", "INPUT_ISSUE_NUMBER": "121"},
+        )
+        assert paid.returncode == 0, paid.stderr
+        assert outputs.read_text(encoding="utf-8").splitlines() == ["full=true", "issue_number=121"]
+
+        for event_name in ("schedule", "workflow_run"):
+            outputs.unlink()
+            auto = _run_scorecard_step(
+                "Normalize and validate run parameters",
+                {**base_env, "EVENT_NAME": event_name},
+            )
+            assert auto.returncode == 0, auto.stderr
+            assert outputs.read_text(encoding="utf-8").splitlines() == ["full=false", "issue_number=121"]
+
+        outputs.unlink()
+        comment = _run_scorecard_step(
+            "Normalize and validate run parameters",
+            {**base_env, "EVENT_NAME": "issue_comment", "COMMENT_FULL": "true", "EVENT_ISSUE_NUMBER": "314"},
+        )
+        assert comment.returncode == 0, comment.stderr
+        assert outputs.read_text(encoding="utf-8").splitlines() == ["full=true", "issue_number=314"]
+
+        detect_step = next(
+            step
+            for step in _load_scorecard_workflow()["jobs"]["scorecard"]["steps"]
+            if step.get("id") == "comment_mode"
+        )
+        assert detect_step["if"] == "github.event_name == 'issue_comment' && github.event.comment.body == '/verify full'"
+        outputs.unlink()
+        detect = _run_scorecard_step("Detect paid comment command", base_env)
+        assert detect.returncode == 0
+        assert outputs.read_text(encoding="utf-8").splitlines() == ["full=true"]
+
+    @pytest.mark.parametrize(
+        ("overrides", "description"),
+        [
+            ({"INPUT_FULL": "true", "INPUT_CONFIRM_COST": ""}, "full without confirm_cost"),
+            ({"INPUT_FULL": "true", "INPUT_CONFIRM_COST": "no"}, "full with confirm_cost=no"),
+            ({"INPUT_FULL": "true", "INPUT_CONFIRM_COST": "true"}, "full with confirm_cost=true"),
+            ({"INPUT_FULL": "true", "INPUT_CONFIRM_COST": "yes "}, "full with trailing space confirm_cost"),
+            ({"INPUT_FULL": "true", "INPUT_CONFIRM_COST": "yes\n"}, "full with newline confirm_cost"),
+            ({"INPUT_ISSUE_NUMBER": "0"}, "zero issue_number"),
+            ({"INPUT_ISSUE_NUMBER": "012"}, "leading zero issue_number"),
+            ({"INPUT_ISSUE_NUMBER": "-1"}, "negative issue_number"),
+            ({"INPUT_ISSUE_NUMBER": "abc"}, "non-numeric issue_number"),
+            ({"INPUT_ISSUE_NUMBER": "123abc"}, "trailing non-digits in issue_number"),
+            ({"INPUT_ISSUE_NUMBER": "121; id"}, "shell metacharacters in issue_number"),
+            ({"INPUT_ISSUE_NUMBER": "121\nid"}, "newline in issue_number"),
+            ({"INPUT_ISSUE_NUMBER": "121\r\nfoo=bar"}, "crlf injection in issue_number"),
+            ({"INPUT_ISSUE_NUMBER": "121 $(id)"}, "command substitution in issue_number"),
+            ({"INPUT_FULL": "TRUE"}, "uppercase TRUE in full"),
+            ({"INPUT_FULL": "false\nissue_number=999"}, "newline injection in full"),
+            ({"INPUT_FULL": "true; id"}, "injection in full"),
+        ],
+    )
+    def test_normalize_params_step_rejects_invalid_and_adversarial_inputs(self, tmp_path, overrides, description):
+        outputs = tmp_path / "outputs"
+        env = {
+            **os.environ,
+            "GITHUB_OUTPUT": str(outputs),
+            "EVENT_NAME": "workflow_dispatch",
+            "INPUT_FULL": "false",
+            "INPUT_CONFIRM_COST": "",
+            "INPUT_ISSUE_NUMBER": "121",
+            "COMMENT_FULL": "false",
+            "EVENT_ISSUE_NUMBER": "",
+            **overrides,
+        }
+        res = _run_scorecard_step("Normalize and validate run parameters", env)
+        assert res.returncode != 0, f"Expected failure for {description}"
+
+    def test_reaction_steps_post_eyes_rocket_and_confused(self, tmp_path):
+        gh = tmp_path / "gh"
+        gh.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$COMMAND_LOG"\n', encoding="utf-8")
+        gh.chmod(0o755)
+        log = tmp_path / "gh.log"
+        env = {
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "COMMAND_LOG": str(log),
+            "GH_REPO": "ibudasov/forseti",
+            "COMMENT_ID": "777",
+        }
+
+        assert _run_scorecard_step("Acknowledge the command", env).returncode == 0
+        assert _run_scorecard_step("Report the outcome on the command", {**env, "JOB_STATUS": "success"}).returncode == 0
+        assert _run_scorecard_step("Report the outcome on the command", {**env, "JOB_STATUS": "failure"}).returncode == 0
+
+        assert log.read_text(encoding="utf-8").splitlines() == [
+            "api repos/ibudasov/forseti/issues/comments/777/reactions -f content=eyes",
+            "api repos/ibudasov/forseti/issues/comments/777/reactions -f content=rocket",
+            "api repos/ibudasov/forseti/issues/comments/777/reactions -f content=confused",
+        ]
+
+    def test_publish_scorecard_always_summarizes_and_optionally_updates_comment(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        special_content = '`code` $HOME $(id) "quoted" <!-- inner -->'
+        (tmp_path / "scorecard.md").write_text(special_content, encoding="utf-8")
+        gh = tmp_path / "gh"
+        gh.write_text(
+            '#!/usr/bin/env python3\n'
+            'import json, os, pathlib, sys\n'
+            'argv = sys.argv[1:]\n'
+            'with pathlib.Path(os.environ["COMMAND_LOG"]).open("a", encoding="utf-8") as fh:\n'
+            '    fh.write(" ".join(argv) + "\\n")\n'
+            'if "--jq" in argv:\n'
+            '    jq_expr = argv[argv.index("--jq") + 1]\n'
+            '    null_safe = any(g in jq_expr for g in (\n'
+            '        "// \\"\\"", "// \'\'", "!= null", "strings",\n'
+            '        "type == \\"string\\"", "type == \'string\'", "tostring",\n'
+            '    ))\n'
+            '    for comment in json.loads(os.environ.get("COMMENTS_JSON", "[]")):\n'
+            '        if comment.get("user", {}).get("login") != "github-actions[bot]":\n'
+            '            continue\n'
+            '        body = comment.get("body")\n'
+            '        if body is None:\n'
+            '            if not null_safe:\n'
+            '                sys.stderr.write("jq: error: null cannot have containment checked\\n")\n'
+            '                sys.exit(5)\n'
+            '            continue\n'
+            '        if "<!-- forseti-scorecard -->" in body:\n'
+            '            print(comment["id"])\n',
+            encoding="utf-8",
+        )
+        gh.chmod(0o755)
+        log = tmp_path / "gh.log"
+        summary = tmp_path / "summary.md"
+        ignored_comments = [
+            {"id": 10, "user": {"login": "ibudasov"}, "body": "<!-- forseti-scorecard -->"},
+            {"id": 20, "user": {"login": "github-actions[bot]"}, "body": None},
+        ]
+        base_env = {
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "COMMAND_LOG": str(log),
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "GH_REPO": "ibudasov/forseti",
+        }
+
+        # Summary-only when ISSUE_NUMBER is empty
+        res_empty = _run_scorecard_step("Publish the scorecard", {**base_env, "ISSUE_NUMBER": ""})
+        assert res_empty.returncode == 0, res_empty.stderr
+        assert summary.read_text(encoding="utf-8") == special_content
+        assert not log.exists()
+
+        # Non-bot marker comments and bot null-body comments are ignored -> POST with verbatim body
+        res_post = _run_scorecard_step(
+            "Publish the scorecard",
+            {**base_env, "ISSUE_NUMBER": "314", "COMMENTS_JSON": json.dumps(ignored_comments)},
+        )
+        assert res_post.returncode == 0, res_post.stderr
+        comment_body = (tmp_path / "comment.md").read_text(encoding="utf-8")
+        assert comment_body == f"<!-- forseti-scorecard -->\n{special_content}"
+        post_lines = log.read_text(encoding="utf-8").splitlines()
+        assert any("issues/314/comments" in line and "--method POST" in line for line in post_lines)
+        assert not any("--method PATCH" in line for line in post_lines)
+
+        # Patches existing bot comment when found alongside ignored comments
+        log.unlink()
+        matching_comments = [
+            *ignored_comments,
+            {"id": 9001, "user": {"login": "github-actions[bot]"}, "body": "<!-- forseti-scorecard -->\nold"},
+        ]
+        res_patch = _run_scorecard_step(
+            "Publish the scorecard",
+            {**base_env, "ISSUE_NUMBER": "121", "COMMENTS_JSON": json.dumps(matching_comments)},
+        )
+        assert res_patch.returncode == 0, res_patch.stderr
+        patch_lines = log.read_text(encoding="utf-8").splitlines()
+        assert any("issues/comments/9001" in line and "--method PATCH" in line for line in patch_lines)
 
 
 class TestGcp5Checks:

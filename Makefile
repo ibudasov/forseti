@@ -668,7 +668,7 @@ doc-coverage: check-compose
 	$(DOCKER_COMPOSE) run --rm --no-deps infra-tools python -c 'import sys; from pathlib import Path; from scripts import doc_coverage; doc = "docs/architecture-gcp.md"; declared = sorted(doc_coverage.declared_resources(Path("infra/terraform/main"))); missing = doc_coverage.undocumented(declared, Path(doc).read_text()); [print(f"Not mentioned in {doc}: {r}") for r in missing]; (print("No Terraform resources found in infra/terraform/main", file=sys.stderr) if not declared else None); sys.exit(1 if not declared or missing else 0)'
 
 infra-check: check-compose
-	$(DOCKER_COMPOSE) run --rm --no-deps actionlint .github/workflows/infra.yml .github/workflows/ops.yml .github/workflows/deploy.yml .github/workflows/release-eval.yml
+	$(DOCKER_COMPOSE) run --rm --no-deps actionlint .github/workflows/infra.yml .github/workflows/ops.yml .github/workflows/cloud-scorecard.yml .github/workflows/deploy.yml .github/workflows/release-eval.yml
 	$(DOCKER_COMPOSE) run --rm --no-deps --user $(HOST_USER) terraform fmt -check -recursive
 	@for layer in bootstrap main; do \
 		$(DOCKER_COMPOSE) run --rm --no-deps --user $(HOST_USER) \

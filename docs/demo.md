@@ -28,7 +28,8 @@ minutes. Run it from a Codespace where `make gcloud-login` has been done.
 
 `scripts/demo_check.py` runs steps 2 and 4 against the live service with an ID
 token for the calling identity. In CI that token is minted for
-`forseti-verifier` by the Ops auth action (`SCORECARD_ID_TOKEN`); a local owner
+`forseti-verifier` by the Cloud Scorecard auth action
+(`.github/workflows/cloud-scorecard.yml`, `SCORECARD_ID_TOKEN`); a local owner
 session still uses `gcloud auth print-identity-token`. The checked tickers are
 `NVDA`, `LMT` and `OKLO`:
 
@@ -38,4 +39,6 @@ python -m scripts.demo_check --url "$SERVICE_URL" [--tickers NVDA,LMT,OKLO]
 
 For each ticker it requires HTTP 200, a known decision, a non-empty trace and
 a `GET /runs/{run_id}` that returns the persisted run with steps. It is the
-paid scorecard check `exit.demo`, run by `/verify full` on #121.
+paid scorecard check `exit.demo`, run by `/verify full` on any open issue or
+pull request (or via `workflow_dispatch` with `full=true` and
+`confirm_cost=yes` in `.github/workflows/cloud-scorecard.yml`).

@@ -385,11 +385,20 @@ def test_offline_pr_and_ops_workflows_remain_separated_from_release_eval():
     for path in (
         ROOT / ".github" / "workflows" / "test.yml",
         ROOT / ".github" / "workflows" / "ops.yml",
+        ROOT / ".github" / "workflows" / "cloud-scorecard.yml",
         ROOT / "scripts" / "scorecard.py",
     ):
         text = path.read_text(encoding="utf-8")
         for marker in ("release-eval", "calibrate_judges", "cloud_system_judges", "--component-judge", "release_eval_report"):
             assert marker not in text, f"Unexpected marker {marker} in {path}"
+
+    scorecard_text = (ROOT / ".github" / "workflows" / "cloud-scorecard.yml").read_text(encoding="utf-8")
+    for marker in ("GCP_RELEASE_EVAL_SA", "GCP_OPS_SA", "forseti-release-eval", "<!-- forseti-release-eval -->"):
+        assert marker not in scorecard_text
+
+    release_eval_text = WORKFLOW.read_text(encoding="utf-8")
+    for marker in ("GCP_VERIFIER_SA", "GCP_OPS_SA", "<!-- forseti-scorecard -->", "scripts.cloud_scorecard"):
+        assert marker not in release_eval_text
 
 
 def test_workflow_uses_node24_artifact_actions():

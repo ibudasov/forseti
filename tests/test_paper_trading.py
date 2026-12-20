@@ -1322,15 +1322,13 @@ def test_cli_screen_and_analyze_supports_id_token_and_markdown_output(
 
 def test_ops_workflow_schedules_and_gates_paper_trade_job():
     ops_path = Path(__file__).resolve().parents[1] / ".github/workflows/ops.yml"
-    workflow = yaml.safe_load(ops_path.read_text(encoding="utf-8"))
+    ops_text = ops_path.read_text(encoding="utf-8")
+    workflow = yaml.safe_load(ops_text)
     on_block = workflow.get("on") or workflow.get(True)
     crons = [entry["cron"] for entry in on_block["schedule"]]
-    assert "37 5 * * *" in crons
+    assert "37 5 * * *" not in crons
     assert "15 0 * * 2-6" in crons
-
-    scorecard_if = workflow["jobs"]["scorecard"]["if"]
-    assert "github.event.schedule == '37 5 * * *'" in scorecard_if
-    assert "!inputs.run_paper_trade" in scorecard_if
+    assert "scorecard" not in workflow["jobs"]
 
     job = workflow["jobs"]["paper_trade"]
     assert "environment" not in job
@@ -1338,14 +1336,20 @@ def test_ops_workflow_schedules_and_gates_paper_trade_job():
     assert "inputs.run_paper_trade" in job["if"]
 
     steps = job["steps"]
+    auth_step = next(
+        step for step in steps if str(step.get("uses", "")).startswith("google-github-actions/auth@") and "id" not in step
+    )
+    assert auth_step["with"]["service_account"] == "${{ vars.GCP_OPS_SA }}"
     url_step = next(step for step in steps if step.get("id") == "service_url")
     assert "::add-mask::$url" in url_step["run"]
-    token_step = next(step for step in steps if step.get("id") == "verifier_id_token")
-    assert token_step["with"]["service_account"] == "${{ vars.GCP_VERIFIER_SA }}"
+    token_step = next(step for step in steps if step.get("id") == "ops_id_token")
+    assert token_step["with"]["service_account"] == "${{ vars.GCP_OPS_SA }}"
     assert token_step["with"]["token_format"] == "id_token"
     assert token_step["with"]["create_credentials_file"] is False
+    assert "GCP_VERIFIER_SA" not in ops_text
 
     run_step = next(step for step in steps if step.get("name") == "Run cloud screening and paper trading")
+    assert run_step["env"]["FORSETI_API_ID_TOKEN"] == "${{ steps.ops_id_token.outputs.id_token }}"
     assert run_step["env"]["ALPACA_PAPER_BASE_URL"] == ALPACA_PAPER_BASE_URL
     assert "--screen-and-analyze" in run_step["run"]
     assert "--trading-days-only" in run_step["run"]

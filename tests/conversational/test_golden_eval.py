@@ -798,14 +798,16 @@ def test_eval_script_collects_guardrail_logs_when_root_logger_silenced(monkeypat
 
 
 def test_ops_workflow_preserves_scorecard_cleanup_and_eval_gating():
-    ops_path = Path(__file__).resolve().parents[2] / ".github/workflows/ops.yml"
-    workflow = yaml.safe_load(ops_path.read_text(encoding="utf-8"))
-    jobs = workflow["jobs"]
-
-    scorecard_steps = jobs["scorecard"]["steps"]
+    workflows_dir = Path(__file__).resolve().parents[2] / ".github/workflows"
+    scorecard_workflow = yaml.safe_load((workflows_dir / "cloud-scorecard.yml").read_text(encoding="utf-8"))
+    scorecard_steps = scorecard_workflow["jobs"]["scorecard"]["steps"]
     assert scorecard_steps[-1]["name"] == "Remove runner-local captures"
     assert scorecard_steps[-1]["if"] == "always()"
     assert scorecard_steps[-1]["run"].strip() == "rm -f scorecard.md comment.md"
+
+    workflow = yaml.safe_load((workflows_dir / "ops.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    assert "scorecard" not in jobs
 
     eval_job = jobs["conversational_eval"]
     eval_condition = eval_job["if"]
@@ -816,6 +818,18 @@ def test_ops_workflow_preserves_scorecard_cleanup_and_eval_gating():
     assert "inputs.confirm_cost == 'true'" in eval_condition
 
     eval_steps = eval_job["steps"]
+    auth_steps = [
+        step for step in eval_steps if str(step.get("uses", "")).startswith("google-github-actions/auth@")
+    ]
+    assert len(auth_steps) == 2
+    for step in auth_steps:
+        assert step["with"]["service_account"] == "${{ vars.GCP_OPS_SA }}"
+    token_step = next(step for step in eval_steps if step.get("id") == "ops_id_token")
+    assert token_step["with"]["token_format"] == "id_token"
+
+    run_step = next(step for step in eval_steps if step.get("name") == "Run conversational agent live evaluation")
+    assert run_step["env"]["FORSETI_API_ID_TOKEN"] == "${{ steps.ops_id_token.outputs.id_token }}"
+
     cleanup_steps = [step for step in eval_steps if step.get("name") == "Remove runner-local captures"]
     assert len(cleanup_steps) == 1
     assert eval_steps[-1] is cleanup_steps[0]

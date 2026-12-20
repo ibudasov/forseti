@@ -44,6 +44,7 @@ locals {
     GCP_TF_APPLY_SA     = local.account_emails["forseti-tf-apply"]
     GCP_DEPLOYER_SA     = local.account_emails["forseti-deployer"]
     GCP_VERIFIER_SA     = local.account_emails["forseti-verifier"]
+    GCP_OPS_SA          = local.account_emails["forseti-ops"]
     GCP_RELEASE_EVAL_SA = local.account_emails["forseti-release-eval"]
     GCP_ARTIFACT_REPO   = "${var.region}-docker.pkg.dev/${var.project_id}/forseti"
     TF_STATE_BUCKET     = local.state_bucket

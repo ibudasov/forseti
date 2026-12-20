@@ -5,7 +5,7 @@ Check relevant instructions in the folder `./.github/instructions/*.*` and refer
 ## Cloud access
 
 - Read-only `gcloud` diagnostics are allowed through an existing owner-authorized session: list/describe resources and read relevant Cloud Logging entries. Prefer a least-privilege read-only identity. Never change cloud resources, IAM, secrets, or authentication configuration, run `terraform apply`, or ask for credentials.
-- Start cloud checks with the scorecard comment on ibudasov/forseti#121; use read-only diagnostics when it lacks the necessary detail. An assistant acting with the owner's GitHub account can post `/verify`.
+- Start cloud checks with the Cloud Scorecard (`.github/workflows/cloud-scorecard.yml`, e.g. the nightly/post-`Deploy` comment on `ibudasov/forseti#121` or the `$GITHUB_STEP_SUMMARY` / comment from a run); use read-only diagnostics when it lacks the necessary detail. An assistant acting with the owner's GitHub account can post `/verify` (or `/verify full`) on any open issue or PR, or dispatch `cloud-scorecard.yml` (summary-only unless `issue_number` is set).
 - Never print tokens, read secret values or application table data, or publish raw private logs. Redact credentials, personal data, and private infrastructure identifiers from diagnostic summaries and PRs.
 - Tick a Validation box only with a link to evidence: a CI run, a PR plan comment or the scorecard.
 - Every new cloud resource comes with its scorecard checks (`scripts/cloud_scorecard/`) and its `identities.json` entries.

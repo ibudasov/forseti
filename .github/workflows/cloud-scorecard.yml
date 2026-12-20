@@ -1,0 +1,187 @@
+name: Cloud Scorecard
+
+on:
+  schedule:
+    - cron: '37 5 * * *'
+  workflow_run:
+    workflows: [Deploy]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Also run the paid checks
+        type: boolean
+        default: false
+      confirm_cost:
+        description: Type yes to confirm paid Cloud Scorecard spend
+        type: string
+        required: false
+        default: ''
+      issue_number:
+        description: Optional tracking issue or PR number for idempotent report comment
+        type: string
+        required: false
+        default: ''
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+  pull-requests: write
+  id-token: write
+
+concurrency:
+  group: cloud-scorecard
+  cancel-in-progress: false
+
+jobs:
+  scorecard:
+    name: Cloud scorecard
+    # Comment commands are owner-only and exact. The comment body is only compared here, never passed to a shell.
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.state == 'open' &&
+      github.event.comment.author_association == 'OWNER' &&
+      (github.event.comment.body == '/verify' || github.event.comment.body == '/verify full'))
+    runs-on: ubuntu-latest
+    # Paid checks poll the trust job for up to 1800s, then run three demo analyses.
+    timeout-minutes: "${{ ((github.event_name == 'workflow_dispatch' && inputs.full) || (github.event_name == 'issue_comment' && github.event.comment.body == '/verify full')) && 50 || 20 }}"
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      COMMENT_ID: ${{ github.event.comment.id }}
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      GCP_REGION: ${{ vars.GCP_REGION }}
+      GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
+      GITHUB_REPOSITORY_OWNER_ID: ${{ github.repository_owner_id }}
+      CLOUDSDK_CORE_DISABLE_PROMPTS: '1'
+    steps:
+      - name: Acknowledge the command
+        if: github.event_name == 'issue_comment'
+        run: gh api "repos/$GH_REPO/issues/comments/$COMMENT_ID/reactions" -f content=eyes > /dev/null
+      - name: Detect paid comment command
+        id: comment_mode
+        if: github.event_name == 'issue_comment' && github.event.comment.body == '/verify full'
+        run: echo "full=true" >> "$GITHUB_OUTPUT"
+      - name: Normalize and validate run parameters
+        id: params
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_FULL: ${{ inputs.full }}
+          INPUT_CONFIRM_COST: ${{ inputs.confirm_cost }}
+          INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
+          COMMENT_FULL: ${{ steps.comment_mode.outputs.full || 'false' }}
+          EVENT_ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          case "$INPUT_FULL$INPUT_ISSUE_NUMBER" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::Parameters must not contain newline or carriage-return characters."
+              exit 1
+              ;;
+          esac
+          if [ "$EVENT_NAME" = "issue_comment" ]; then
+            full="$COMMENT_FULL"
+            issue_number="$EVENT_ISSUE_NUMBER"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            full="${INPUT_FULL:-false}"
+            confirm_cost="${INPUT_CONFIRM_COST:-}"
+            issue_number="${INPUT_ISSUE_NUMBER:-}"
+            if [ "$full" = "true" ] && [ "$confirm_cost" != "yes" ]; then
+              echo "::error::Paid Cloud Scorecard checks spend GCP/Gemini budget; set confirm_cost=yes when full=true."
+              exit 1
+            fi
+          else
+            full="false"
+            issue_number="121"
+          fi
+          case "$full$issue_number" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::Parameters must not contain newline or carriage-return characters."
+              exit 1
+              ;;
+          esac
+          if [ "$full" != "true" ] && [ "$full" != "false" ]; then
+            echo "::error::full must be 'true' or 'false'."
+            exit 1
+          fi
+          if [ -n "$issue_number" ] && ! [[ "$issue_number" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::issue_number must be a positive integer when provided."
+            exit 1
+          fi
+          {
+            echo "full=$full"
+            echo "issue_number=$issue_number"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_VERIFIER_SA }}
+      - name: Resolve the private API URL
+        id: service_url
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_REGION }}
+        run: |
+          set -euo pipefail
+          url="$(gcloud run services describe forseti-api --region "$GCP_REGION" --project "$GCP_PROJECT_ID" --format='value(status.url)' --quiet)"
+          echo "::add-mask::$url"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - name: Mint the verifier identity token
+        id: verifier_id_token
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_VERIFIER_SA }}
+          token_format: id_token
+          id_token_audience: ${{ steps.service_url.outputs.url }}
+          id_token_include_email: true
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Install scorecard dependencies
+        run: python3 -m pip install --quiet exchange-calendars pandas
+      - name: Run checks
+        env:
+          RUN_PAID_CHECKS: ${{ steps.params.outputs.full }}
+          SCORECARD_ID_TOKEN: ${{ steps.verifier_id_token.outputs.id_token }}
+          GEMINI_ENTERPRISE_ENGINE_ID: ${{ vars.GEMINI_ENTERPRISE_ENGINE_ID }}
+          GEMINI_ENTERPRISE_LOCATION: ${{ vars.GEMINI_ENTERPRISE_LOCATION }}
+        run: |
+          set -euo pipefail
+          full=()
+          if [ "$RUN_PAID_CHECKS" = true ]; then full=(--full); fi
+          python3 -m scripts.cloud_scorecard "${full[@]}" > scorecard.md
+      - name: Publish the scorecard
+        env:
+          ISSUE_NUMBER: ${{ steps.params.outputs.issue_number }}
+        run: |
+          set -euo pipefail
+          cat scorecard.md >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$ISSUE_NUMBER" ]; then
+            { echo '<!-- forseti-scorecard -->'; cat scorecard.md; } > comment.md
+            ids=$(gh api --paginate "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" \
+              --jq '.[] | select(.user.login == "github-actions[bot]" and ((.body // "") | contains("<!-- forseti-scorecard -->"))) | .id')
+            existing=${ids%%$'\n'*}
+            if [ -n "$existing" ]; then
+              gh api --method PATCH "repos/$GH_REPO/issues/comments/$existing" -F body=@comment.md > /dev/null
+            else
+              gh api --method POST "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" -F body=@comment.md > /dev/null
+            fi
+          fi
+      - name: Report the outcome on the command
+        if: always() && github.event_name == 'issue_comment'
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          reaction=confused
+          if [ "$JOB_STATUS" = success ]; then reaction=rocket; fi
+          gh api "repos/$GH_REPO/issues/comments/$COMMENT_ID/reactions" -f content="$reaction" > /dev/null
+      - name: Remove runner-local captures
+        if: always()
+        run: rm -f scorecard.md comment.md

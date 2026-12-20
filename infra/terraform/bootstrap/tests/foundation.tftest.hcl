@@ -28,8 +28,8 @@ run "foundation_plan" {
   }
   assert {
     condition = (
-      length(google_service_account.accounts) == 10 &&
-      length(google_service_account_iam_member.federation) == 5 &&
+      length(google_service_account.accounts) == 11 &&
+      length(google_service_account_iam_member.federation) == 6 &&
       !contains(keys(google_service_account_iam_member.federation), "forseti-api") &&
       !contains(keys(google_service_account_iam_member.federation), "forseti-conversational-agent")
     )
@@ -110,6 +110,7 @@ run "foundation_plan" {
         forseti-deployer     = "repo:ibudasov@3657892/forseti@1323914036:environment:gcp-dev"
         forseti-tf-plan      = "repo:ibudasov@3657892/forseti@1323914036:ref:refs/heads/main"
         forseti-verifier     = "repo:ibudasov@3657892/forseti@1323914036:ref:refs/heads/main"
+        forseti-ops          = "repo:ibudasov@3657892/forseti@1323914036:ref:refs/heads/main"
         forseti-release-eval = "repo:ibudasov@3657892/forseti@1323914036:ref:refs/heads/main"
       } :
       strcontains(local.workflow_conditions[name], "assertion.sub == '${subject}'") &&
@@ -149,6 +150,34 @@ run "foundation_plan" {
       contains(keys(github_actions_variable.configuration), "GCP_RELEASE_EVAL_SA")
     )
     error_message = "forseti-release-eval must stay bound to release-eval.yml on main with least-privilege Vertex AI judge and Cloud Run viewer roles."
+  }
+  assert {
+    condition = (
+      local.federated_accounts["forseti-verifier"].workflow.file == "cloud-scorecard.yml" &&
+      local.federated_accounts["forseti-verifier"].workflow.environment == null &&
+      toset(local.federated_accounts["forseti-verifier"].workflow.events) == toset(["workflow_dispatch", "schedule", "workflow_run", "issue_comment"]) &&
+      length(local.accounts["forseti-verifier"].act_as) == 0 &&
+      contains(keys(github_actions_variable.configuration), "GCP_VERIFIER_SA")
+    )
+    error_message = "forseti-verifier must be bound exclusively to cloud-scorecard.yml on main with its four verification events."
+  }
+  assert {
+    condition = (
+      local.federated_accounts["forseti-ops"].workflow.file == "ops.yml" &&
+      local.federated_accounts["forseti-ops"].workflow.environment == null &&
+      toset(local.federated_accounts["forseti-ops"].workflow.events) == toset(["workflow_dispatch", "schedule", "issue_comment"]) &&
+      length(local.accounts["forseti-ops"].act_as) == 0 &&
+      toset(local.accounts["forseti-ops"].project_roles) == toset(["aiplatform.user", "run.viewer"]) &&
+      contains(keys(google_project_iam_member.project_roles), "forseti-ops/aiplatform.user") &&
+      contains(keys(google_project_iam_member.project_roles), "forseti-ops/run.viewer") &&
+      length([
+        for role in local.accounts["forseti-ops"].project_roles : role
+        if strcontains(role, "admin") || strcontains(role, "developer") || strcontains(role, "editor") || strcontains(role, "writer") || startswith(role, "secretmanager.") || startswith(role, "cloudsql.") || startswith(role, "storage.")
+      ]) == 0 &&
+      contains(keys(google_service_account.accounts), "forseti-ops") &&
+      contains(keys(github_actions_variable.configuration), "GCP_OPS_SA")
+    )
+    error_message = "forseti-ops must stay bound to ops.yml on main with least-privilege aiplatform.user and run.viewer roles."
   }
   assert {
     condition = alltrue([

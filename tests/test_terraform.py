@@ -589,7 +589,8 @@ def test_daily_refresh_job_and_scheduler_configuration():
 
     grants = {(g["kind"], g["resource"], g["member"], g["role"]) for g in identities["resource_grants"]}
     assert ("job", "forseti-daily-refresh", "forseti-scheduler", "run.invoker") in grants
-    assert ("job", "forseti-daily-refresh", "forseti-verifier", "run.invoker") in grants
+    assert ("job", "forseti-daily-refresh", "forseti-ops", "run.invoker") in grants
+    assert ("job", "forseti-daily-refresh", "forseti-verifier", "run.invoker") not in grants
     assert ("bucket", "forseti-505116-artifacts", "forseti-verifier", "storage.legacyBucketReader") in grants
     assert ("bucket", "forseti-505116-artifacts", "forseti-verifier", "storage.objectViewer") in grants
 
@@ -749,3 +750,33 @@ def test_release_eval_identity_and_job_configuration():
     assert 'mount_path = "/cloudsql"' in release_eval_tf
     assert re.search(r'"forseti-release-eval"\s*=\s*google_cloud_run_v2_job\.release_eval\.name', access_tf)
     assert 'resource "google_cloud_run_v2_job_iam_binding" "release_eval_invoker"' in access_tf
+
+
+def test_verifier_and_ops_workflow_separation():
+    manifest = json.loads((ROOT / "infra/terraform/bootstrap/identities.json").read_text())
+    accounts = manifest["service_accounts"]
+    github_tf = (ROOT / "infra/terraform/bootstrap/github.tf").read_text()
+    grants = {(g["kind"], g["resource"], g["member"], g["role"]) for g in manifest["resource_grants"]}
+
+    verifier = accounts["forseti-verifier"]
+    assert verifier["workflow"] == {
+        "file": "cloud-scorecard.yml",
+        "environment": None,
+        "events": ["workflow_dispatch", "schedule", "workflow_run", "issue_comment"],
+    }
+    assert verifier["act_as"] == []
+
+    ops = accounts["forseti-ops"]
+    assert ops["workflow"] == {
+        "file": "ops.yml",
+        "environment": None,
+        "events": ["workflow_dispatch", "schedule", "issue_comment"],
+    }
+    assert set(ops["project_roles"]) == {"aiplatform.user", "run.viewer"}
+    assert ops["act_as"] == []
+    assert ("service", "forseti-api", "forseti-ops", "run.invoker") in grants
+    assert ("job", "forseti-daily-refresh", "forseti-ops", "run.invoker") in grants
+    assert "GCP_OPS_SA" in github_tf
+    assert 'local.account_emails["forseti-ops"]' in github_tf
+    assert "forseti-ops" not in exit_criteria._resource_mutators(manifest)
+    assert "forseti-verifier" not in exit_criteria._resource_mutators(manifest)
