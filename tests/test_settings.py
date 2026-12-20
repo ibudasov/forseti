@@ -141,7 +141,7 @@ def test_risk_and_exit_policy_defaults_and_env_overrides(monkeypatch):
     assert settings.MAX_POSITION_SIZE_EUR is None
     assert settings.PHASE1_MAX_RISK_EUR == 1000.0
     assert settings.RISK_REWARD_MIN == 1.5
-    assert settings.TP1_POLICY == "swing_high_60"
+    assert settings.TP1_POLICY == "r_multiple"
     assert settings.TP1_R_MULTIPLE == 1.5
     assert settings.TP2_R_MULTIPLE == 2.0
 
@@ -154,16 +154,20 @@ def test_risk_and_exit_policy_defaults_and_env_overrides(monkeypatch):
     monkeypatch.setenv("MAX_POSITION_SIZE_EUR", "2500")
     monkeypatch.setenv("PHASE1_MAX_RISK_EUR", "750")
     monkeypatch.setenv("RISK_REWARD_MIN", "1.6")
-    monkeypatch.setenv("TP1_POLICY", "r_multiple")
+    monkeypatch.setenv("TP1_POLICY", "swing_high_60")
     monkeypatch.setenv("TP1_R_MULTIPLE", "1.8")
     monkeypatch.setenv("TP2_R_MULTIPLE", "2.5")
     overridden = Settings(_env_file=None)
     assert overridden.MAX_POSITION_SIZE_EUR == 2500.0
     assert overridden.PHASE1_MAX_RISK_EUR == 750.0
     assert overridden.RISK_REWARD_MIN == 1.6
-    assert overridden.TP1_POLICY == "r_multiple"
+    assert overridden.TP1_POLICY == "swing_high_60"
     assert overridden.TP1_R_MULTIPLE == 1.8
     assert overridden.TP2_R_MULTIPLE == 2.5
+
+    monkeypatch.setenv("TP1_POLICY", "r_multiple")
+    r_multiple_overridden = Settings(_env_file=None)
+    assert r_multiple_overridden.TP1_POLICY == "r_multiple"
 
 
 def test_settings_rejects_r_multiple_tp1_below_risk_reward_min():

@@ -9,10 +9,12 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from scripts.paper_trading.lifecycle import (
+    DEFAULT_STALE_GTC_SESSIONS,
     ParentLegEntry,
     build_parent_leg_index,
     nth_trading_session_after,
     trading_sessions_between,
+    validate_stale_gtc_sessions,
 )
 from scripts.paper_trading.models import (
     AccountFillActivity,
@@ -186,10 +188,11 @@ def build_realized_attribution(
     open_orders: Sequence[PaperOrder],
     snapshots: Sequence[Mapping[str, Any]],
     trading_date_et: date,
-    stale_gtc_sessions: int = 3,
+    stale_gtc_sessions: int = DEFAULT_STALE_GTC_SESSIONS,
     history_truncated: bool = False,
 ) -> AttributionSummary:
     """Compute exclusive FIFO realized P&L attribution and open overdue/stale flags."""
+    validate_stale_gtc_sessions(stale_gtc_sessions)
     snap_ctx = _build_snapshot_context(snapshots)
     parent_leg_index = _build_combined_leg_index(closed_orders, open_orders, snapshots)
     pool = _build_exit_pool(closed_orders, fill_activities)

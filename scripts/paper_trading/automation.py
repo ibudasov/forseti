@@ -15,7 +15,11 @@ import httpx
 from scripts.paper_trading.alpaca_client import AlpacaApiError
 from scripts.paper_trading.attribution import AttributionSummary, build_realized_attribution
 from scripts.paper_trading.forseti_client import ForsetiApiError
-from scripts.paper_trading.lifecycle import reconcile_lifecycle
+from scripts.paper_trading.lifecycle import (
+    DEFAULT_STALE_GTC_SESSIONS,
+    reconcile_lifecycle,
+    validate_stale_gtc_sessions,
+)
 from scripts.paper_trading.models import (
     AccountFillActivity,
     AccountMode,
@@ -170,13 +174,14 @@ def run_screen_and_trade(
     split_tp2: bool = False,
     tp1_partial_exit_pct: Decimal = Decimal("0.5"),
     trailing_stop_policy: Literal["none", "breakeven_after_tp1"] = "none",
-    stale_gtc_sessions: int = 3,
+    stale_gtc_sessions: int = DEFAULT_STALE_GTC_SESSIONS,
     max_position_pct: float = 0.25,
     risk_percentage: float | None = None,
     fx_usd_per_eur: float | None = None,
     manage_lifecycle: bool = True,
 ) -> DetailedAutoRunReport:
     """Execute the full two-stage screening -> agentic analysis -> Alpaca Paper loop."""
+    validate_stale_gtc_sessions(stale_gtc_sessions)
     timestamp = now_utc or datetime.now(timezone.utc)
     trading_date_et = timestamp.astimezone(ET_ZONE).date()
     mode: Literal["dry_run", "execute"] = "execute" if execute else "dry_run"
@@ -272,6 +277,7 @@ def run_screen_and_trade(
         sector_by_ticker=merged_sectors,
         split_tp2=split_tp2,
         tp1_partial_exit_pct=tp1_partial_exit_pct,
+        stale_gtc_sessions=None,
     )
     account_after = _capture_account_snapshot(broker, notes)
     attribution = _build_attribution_safely(

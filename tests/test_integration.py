@@ -1172,62 +1172,70 @@ class TestScreeningRealDbEndToEnd:
             )
             session.commit()
 
-    def test_get_screening_real_db_verbose_false_vs_true(self, db_client, db_engine):
+    def test_get_screening_real_db_verbose_false_vs_true(self, db_client, db_engine, monkeypatch):
         from datetime import datetime, timezone
+
+        from app.settings import get_settings
 
         today = datetime.now(timezone.utc).date()
         self._seed_screening_universe(db_engine, today)
 
-        brief_response = db_client.get("/screening")
-        assert brief_response.status_code == 200
-        brief_body = brief_response.json()
-        assert brief_body["summary"] == {"total": 3, "trade": 1, "watchlist": 2, "no_trade": 0, "errors": 0}
-        assert [item["ticker"] for item in brief_body["items"]] == ["TRDE", "RISKD", "SHORT"]
-        for item in brief_body["items"]:
-            assert item["diagnosis"] is None
-            assert item["reasons"] is None
-            assert item["time_stop_at"] is None
-        brief_by_ticker = {item["ticker"]: item for item in brief_body["items"]}
-        assert brief_by_ticker["SHORT"]["warnings"] == ["insufficient_price_data"]
+        monkeypatch.setenv("TP1_POLICY", "swing_high_60")
+        get_settings.cache_clear()
+        try:
+            brief_response = db_client.get("/screening")
+            assert brief_response.status_code == 200
+            brief_body = brief_response.json()
+            assert brief_body["summary"] == {"total": 3, "trade": 1, "watchlist": 2, "no_trade": 0, "errors": 0}
+            assert [item["ticker"] for item in brief_body["items"]] == ["TRDE", "RISKD", "SHORT"]
+            for item in brief_body["items"]:
+                assert item["diagnosis"] is None
+                assert item["reasons"] is None
+                assert item["time_stop_at"] is None
+            brief_by_ticker = {item["ticker"]: item for item in brief_body["items"]}
+            assert brief_by_ticker["SHORT"]["warnings"] == ["insufficient_price_data"]
 
-        analyze_short = db_client.post("/analyze", json={"ticker": "SHORT", "as_of_date": today.isoformat()})
-        assert analyze_short.status_code == 200
-        assert analyze_short.json()["warnings"] == ["insufficient_price_data"]
+            analyze_short = db_client.post("/analyze", json={"ticker": "SHORT", "as_of_date": today.isoformat()})
+            assert analyze_short.status_code == 200
+            assert analyze_short.json()["warnings"] == ["insufficient_price_data"]
 
-        verbose_response = db_client.get("/screening?verbose=true")
-        assert verbose_response.status_code == 200
-        by_ticker = {item["ticker"]: item for item in verbose_response.json()["items"]}
+            verbose_response = db_client.get("/screening?verbose=true")
+            assert verbose_response.status_code == 200
+            by_ticker = {item["ticker"]: item for item in verbose_response.json()["items"]}
 
-        trde = by_ticker["TRDE"]
-        assert trde["decision"] == "trade"
-        assert trde["time_stop_at"] is not None
-        assert trde["reasons"]
-        assert trde["diagnosis"]["stage"] == "checklist"
-        assert trde["diagnosis"]["rule_id"] == "checklist_passed"
-        assert trde["diagnosis"]["checklist_score"] == 10
-        assert "no_vix" in trde["diagnosis"]["missing_data"]
+            trde = by_ticker["TRDE"]
+            assert trde["decision"] == "trade"
+            assert trde["time_stop_at"] is not None
+            assert trde["reasons"]
+            assert trde["diagnosis"]["stage"] == "checklist"
+            assert trde["diagnosis"]["rule_id"] == "checklist_passed"
+            assert trde["diagnosis"]["checklist_score"] == 10
+            assert "no_vix" in trde["diagnosis"]["missing_data"]
 
-        riskd = by_ticker["RISKD"]
-        assert riskd["decision"] == "watchlist"
-        assert riskd["time_stop_at"] is None
-        assert any(reason.startswith("risk_reward_below_min:") for reason in riskd["reasons"])
-        assert riskd["diagnosis"]["stage"] == "risk_math"
-        assert riskd["diagnosis"]["rule_id"] == "risk_reward_below_min"
-        assert riskd["diagnosis"]["checklist_score"] == 9
-        assert riskd["checklist_score"] == 9
-        assert {
-            "no_vix",
-            "missing_metric:eps_trend",
-            "no_upcoming_earnings",
-        } <= set(riskd["diagnosis"]["missing_data"])
+            riskd = by_ticker["RISKD"]
+            assert riskd["decision"] == "watchlist"
+            assert riskd["time_stop_at"] is None
+            assert any(reason.startswith("risk_reward_below_min:") for reason in riskd["reasons"])
+            assert riskd["diagnosis"]["stage"] == "risk_math"
+            assert riskd["diagnosis"]["rule_id"] == "risk_reward_below_min"
+            assert riskd["diagnosis"]["checklist_score"] == 9
+            assert riskd["checklist_score"] == 9
+            assert {
+                "no_vix",
+                "missing_metric:eps_trend",
+                "no_upcoming_earnings",
+            } <= set(riskd["diagnosis"]["missing_data"])
 
-        short = by_ticker["SHORT"]
-        assert short["decision"] == "watchlist"
-        assert short["warnings"] == ["insufficient_price_data"]
-        assert short["time_stop_at"] is None
-        assert short["reasons"] == ["insufficient_price_data: fewer than 200 price bars available"]
-        assert short["diagnosis"]["stage"] == "data_gate"
-        assert short["diagnosis"]["rule_id"] == "insufficient_price_data"
+            short = by_ticker["SHORT"]
+            assert short["decision"] == "watchlist"
+            assert short["warnings"] == ["insufficient_price_data"]
+            assert short["time_stop_at"] is None
+            assert short["reasons"] == ["insufficient_price_data: fewer than 200 price bars available"]
+            assert short["diagnosis"]["stage"] == "data_gate"
+            assert short["diagnosis"]["rule_id"] == "insufficient_price_data"
+        finally:
+            monkeypatch.delenv("TP1_POLICY", raising=False)
+            get_settings.cache_clear()
 
 
 class TestAgenticAnalyzeHardeningIntegration:

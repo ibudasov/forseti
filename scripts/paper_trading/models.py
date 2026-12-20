@@ -34,6 +34,7 @@ VALID_SLOT_RANKINGS: frozenset[str] = frozenset(
     }
 )
 VALID_DRAWDOWN_MODES: frozenset[str] = frozenset({"scale_risk", "halt"})
+SOFT_CRITIC_PENALTY_MAX = Decimal("0.10")
 _DISABLED_ENV_TOKENS: frozenset[str] = frozenset({"", "none", "null", "off", "disabled"})
 
 _URL_RE = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'<>\\]+")
@@ -143,15 +144,19 @@ class CriticSummary:
 
     @property
     def blocks_auto_execute(self) -> bool:
-        """Return True when Critic penalized, revised, or proposed downgrading a trade."""
-        if self.applied_confidence_penalty > 0:
+        """Return True when Critic rejected, revised, downgraded, or applied a high-severity penalty."""
+        if not self.applied_confidence_penalty.is_finite() or self.applied_confidence_penalty < Decimal("0"):
             return True
         if self.decision_changed:
             return True
         normalized_verdict = (self.verdict or "").strip().lower()
         if normalized_verdict in {"revise", "reject", "downgrade"}:
             return True
-        if self.proposed_decision is not None and self.proposed_decision != "trade":
+        if self.proposed_decision is not None and self.proposed_decision.strip().lower() != "trade":
+            return True
+        if self.applied_confidence_penalty > SOFT_CRITIC_PENALTY_MAX:
+            return True
+        if self.applied_confidence_penalty > Decimal("0") and normalized_verdict != "accept":
             return True
         return False
 
@@ -988,10 +993,13 @@ class ExecutionReport:
     notes: tuple[str, ...] = field(default_factory=tuple)
     portfolio_risk_before: PortfolioRiskSnapshot | None = None
     portfolio_risk_after: PortfolioRiskSnapshot | None = None
+    lifecycle_actions: tuple[LifecycleAction, ...] = ()
 
     @property
     def has_failures(self) -> bool:
-        return any(item.outcome == "failed" for item in self.results)
+        return any(item.outcome == "failed" for item in self.results) or any(
+            action.is_error for action in self.lifecycle_actions
+        )
 
     def to_dict(self) -> dict[str, Any]:
         counts: dict[str, int] = {
@@ -1014,6 +1022,7 @@ class ExecutionReport:
             "portfolio_risk_after": (
                 self.portfolio_risk_after.to_dict() if self.portfolio_risk_after is not None else None
             ),
+            "lifecycle_actions": [action.to_dict() for action in self.lifecycle_actions],
             "notes": list(self.notes),
             "results": [item.to_dict() for item in self.results],
         }

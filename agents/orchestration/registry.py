@@ -131,9 +131,17 @@ class AgentRegistry:
 
 def _default_risk_config() -> RiskConfig:
     settings = get_settings()
+    raw_max_pos = getattr(settings, "MAX_POSITION_SIZE_EUR", None)
+    raw_phase1_cap = getattr(settings, "PHASE1_MAX_RISK_EUR", 1000.0)
     return RiskConfig(
         capital_eur=Decimal(str(settings.ACCOUNT_CAPITAL_EUR)),
         risk_per_trade_pct=Decimal(str(settings.RISK_PER_TRADE_PCT)),
+        max_position_size_eur=Decimal(str(raw_max_pos)) if raw_max_pos is not None else None,
+        max_risk_per_trade_eur=Decimal(str(raw_phase1_cap)) if raw_phase1_cap is not None else None,
+        tp1_policy=getattr(settings, "TP1_POLICY", "r_multiple"),
+        tp1_r_multiple=Decimal(str(getattr(settings, "TP1_R_MULTIPLE", 1.5))),
+        tp2_r_multiple=Decimal(str(getattr(settings, "TP2_R_MULTIPLE", 2.0))),
+        risk_reward_min=Decimal(str(getattr(settings, "RISK_REWARD_MIN", 1.5))),
     )
 
 
