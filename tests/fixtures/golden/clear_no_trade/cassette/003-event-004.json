@@ -21,7 +21,7 @@
           "rule_id": "score_below_watchlist",
           "stage": "checklist"
         },
-        "engine_version": "v1.rules.0",
+        "engine_version": "v1.rules.1",
         "entry_range": null,
         "evidence": null,
         "fundamental_agent_effect": null,

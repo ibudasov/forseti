@@ -611,3 +611,43 @@ def test_analyze_request_forwards_sizing_overrides_and_persists_payload(monkeypa
     assert payload["account_size_eur"] == 25000.0
     assert payload["risk_percentage"] == 0.02
     assert payload["max_position_size_eur"] == 1500.0
+
+
+@pytest.mark.parametrize("sma_50_value", [Decimal("100"), Decimal("105"), None])
+def test_analyze_caps_high_score_at_watchlist_when_not_above_sma50(monkeypatch, sma_50_value):
+    today = date(2026, 1, 1)
+    _, fund, earnings = _trade_ready_inputs(today)
+    bars = _trade_ready_bars(today)
+    tech = TechnicalFeature(
+        security_id=1,
+        as_of_date=today,
+        rsi_14=Decimal("55"),
+        sma_50=sma_50_value,
+        sma_200=Decimal("90"),
+        volume_trend=Decimal("1.2"),
+    )
+    _patch_analyzer_dependencies(
+        monkeypatch,
+        security=SimpleNamespace(id=1, is_active=True, currency="USD"),
+        bars=bars,
+        technical_feature=tech,
+        fundamental=fund,
+        vix=Decimal("18"),
+        eur_usd=Decimal("1.10"),
+        earnings_event=earnings,
+    )
+
+    resp = analyze("NVDA", today=today)
+
+    assert resp.engine_version == "v1.rules.1"
+    assert resp.decision == "watchlist"
+    assert resp.warnings == []
+    assert resp.confidence == pytest.approx(10 / 11, abs=0.01)
+    assert resp.entry_range is None
+    assert resp.shares is None
+    assert "below_sma50: close <= sma_50 or missing (capped at watchlist)" in resp.reasons
+    assert resp.diagnosis is not None
+    assert resp.diagnosis.stage == "checklist"
+    assert resp.diagnosis.rule_id == "below_sma50"
+    assert resp.diagnosis.checklist_score == 10
+    assert resp.diagnosis.debug_reason.startswith("checklist/below_sma50:")

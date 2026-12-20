@@ -35,7 +35,7 @@ from app.services.backtest.data_loader import (
     resolve_technical_feature,
     resolve_vix_as_of,
 )
-from app.services.checklist import evaluate_checklist_with_diagnostics
+from app.services.checklist import evaluate_checklist_with_diagnostics, has_short_term_uptrend
 from app.services.risk import (
     ATR_STOP_MULTIPLE,
     ENTRY_BUFFER_PCT,
@@ -706,7 +706,7 @@ def _evaluate_ticker_signal(
     if veto is not None:
         return None
 
-    score, _, _ = evaluate_checklist_with_diagnostics(
+    score, checklist_results, _ = evaluate_checklist_with_diagnostics(
         latest_bar=latest_bar,
         fundamental=fundamental,
         technical_feature=technical_feature,
@@ -715,6 +715,8 @@ def _evaluate_ticker_signal(
     if score < SCORE_TRADE_MIN:
         return None
     if "stale_price_data" in warnings or "no_fundamentals" in warnings:
+        return None
+    if not has_short_term_uptrend(checklist_results):
         return None
 
     confidence = _calculate_confidence(score, warnings)

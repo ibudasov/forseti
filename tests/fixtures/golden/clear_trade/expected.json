@@ -9,7 +9,7 @@
   "position_size_usd": 1634.04,
   "fx_usd_per_eur": 1.1,
   "confidence": 1.0,
-  "engine_version": "v1.rules.0",
+  "engine_version": "v1.rules.1",
   "warnings": [],
   "reasons": [
     "revenue_growth: revenue_growth: 0.32 > 0.15 min",

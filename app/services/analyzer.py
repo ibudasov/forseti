@@ -21,6 +21,7 @@ from app.db.repository import (
 from app.services.checklist import (
     collect_checklist_missing_data,
     evaluate_checklist_with_diagnostics,
+    has_short_term_uptrend,
 )
 from app.services.risk import RiskConfig, calculate_risk_levels, RiskDowngrade
 from app.services.time_stop import calculate_time_stop_at
@@ -42,7 +43,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # Frozen constants
-ENGINE_VERSION = "v1.rules.0"
+ENGINE_VERSION = "v1.rules.1"
 MIN_TICKER_LENGTH = 1
 MAX_TICKER_LENGTH = 10
 SAFE_TICKER_RE = re.compile(r"^[A-Z0-9.-]+$")
@@ -318,8 +319,9 @@ def _evaluate_trade(
     )
     extra_missing = [*gate_extra_missing, *checklist_missing]
 
+    has_uptrend = has_short_term_uptrend(checklist_results)
     warnings = list(gate_warnings)
-    decision = _decision_for_score(score, warnings)
+    decision = _decision_for_score(score, warnings, checklist_results)
     decision, risk_levels, risk_downgrade = _risk_decision(
         decision,
         latest_bar,
@@ -347,15 +349,16 @@ def _evaluate_trade(
             checklist_results,
             warnings,
             extra_missing_data=extra_missing,
+            below_sma50=not has_uptrend,
         )
     )
 
-    # Build reasons
-    reasons = []
-    for check in checklist_results:
-        reasons.append(f"{check.rule_id}: {check.detail}")
-    if risk_downgrade:
-        reasons.append(f"{risk_downgrade.reason}: {risk_downgrade.detail}")
+    reasons = _build_trade_reasons(
+        checklist_results,
+        score=score,
+        has_uptrend=has_uptrend,
+        risk_downgrade=risk_downgrade,
+    )
 
     # Step 5: Confidence
     confidence = _calculate_confidence(score, warnings)
@@ -406,18 +409,33 @@ def _evaluate_trade(
     )
 
 
-def _decision_for_score(score, gate_warnings):
-    if score >= SCORE_TRADE_MIN:
-        decision = "trade"
-    elif score >= SCORE_WATCHLIST_MIN:
-        decision = "watchlist"
-    else:
-        decision = "no_trade"
+def _build_trade_reasons(
+    checklist_results,
+    *,
+    score: int,
+    has_uptrend: bool,
+    risk_downgrade,
+) -> list[str]:
+    reasons = [f"{check.rule_id}: {check.detail}" for check in checklist_results]
+    if score >= SCORE_TRADE_MIN and not has_uptrend:
+        reasons.append("below_sma50: close <= sma_50 or missing (capped at watchlist)")
+    if risk_downgrade:
+        reasons.append(f"{risk_downgrade.reason}: {risk_downgrade.detail}")
+    return reasons
 
-    has_trade_cap = "stale_price_data" in gate_warnings or "no_fundamentals" in gate_warnings
-    if decision == "trade" and has_trade_cap:
+
+def _decision_for_score(score, gate_warnings, checklist_results=()):
+    if score < SCORE_WATCHLIST_MIN:
+        return "no_trade"
+    if score < SCORE_TRADE_MIN:
         return "watchlist"
-    return decision
+
+    has_trade_cap = (
+        "stale_price_data" in gate_warnings
+        or "no_fundamentals" in gate_warnings
+        or not has_short_term_uptrend(checklist_results)
+    )
+    return "watchlist" if has_trade_cap else "trade"
 
 
 def _risk_decision(

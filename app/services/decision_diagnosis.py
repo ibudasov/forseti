@@ -104,16 +104,22 @@ def from_checklist(
     checklist_results,
     warnings: Iterable[str],
     extra_missing_data: Iterable[str] = (),
+    below_sma50: bool = False,
 ):
-    if score < 5:
-        rule_id = "score_below_watchlist"
-    elif score < 8:
-        rule_id = "score_below_trade"
-    else:
-        rule_id = "checklist_passed"
     missing = _missing_data(warnings, extra_missing_data=extra_missing_data)
     missing_text = ", ".join(missing) if missing else "none"
-    detail = f"score {score}/{MAX_SCORE}, missing: {missing_text}"
+    if score < 5:
+        rule_id = "score_below_watchlist"
+        detail = f"score {score}/{MAX_SCORE}, missing: {missing_text}"
+    elif score < 8:
+        rule_id = "score_below_trade"
+        detail = f"score {score}/{MAX_SCORE}, missing: {missing_text}"
+    elif below_sma50:
+        rule_id = "below_sma50"
+        detail = f"score {score}/{MAX_SCORE}, close <= sma_50 or missing, missing: {missing_text}"
+    else:
+        rule_id = "checklist_passed"
+        detail = f"score {score}/{MAX_SCORE}, missing: {missing_text}"
     return _build(
         "checklist",
         rule_id,

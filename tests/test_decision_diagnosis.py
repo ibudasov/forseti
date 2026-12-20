@@ -43,6 +43,13 @@ def test_checklist_score_boundaries():
     assert from_checklist(5, [], []).rule_id == "score_below_trade"
     assert from_checklist(7, [], []).rule_id == "score_below_trade"
     assert from_checklist(8, [], []).rule_id == "checklist_passed"
+    assert from_checklist(7, [], [], below_sma50=True).rule_id == "score_below_trade"
+    below = from_checklist(9, [], [], below_sma50=True)
+    assert below.stage == "checklist"
+    assert below.rule_id == "below_sma50"
+    assert below.debug_reason == (
+        "checklist/below_sma50: score 9/11, close <= sma_50 or missing, missing: none"
+    )
 
 
 def test_veto_and_risk_downgrade_diagnoses():
