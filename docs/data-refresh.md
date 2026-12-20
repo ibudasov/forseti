@@ -28,7 +28,7 @@ Forseti refreshes structured market data and RAG documents automatically after e
 
 ## Reruns and Backfill
 
-- **Routine rerun (owner-only)**: Comment `/rerun-refresh` on tracking issue #121. `ops.yml` executes `forseti-daily-refresh` as `forseti-verifier` without `--force` and posts a sanitized result.
+- **Routine rerun (owner-only)**: Comment `/rerun-refresh` on tracking issue #121. `.github/workflows/ops.yml` executes `forseti-daily-refresh` as `forseti-ops` (`GCP_OPS_SA`) without `--force` and posts a sanitized result.
 - **Forced backfill (owner-authorized)**: Execute with `--force` (and optionally `--skip-rag`) via `gcloud run jobs execute forseti-daily-refresh --args="--force"`.
 
 ## Troubleshooting & Upstream Limitations

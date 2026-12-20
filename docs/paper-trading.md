@@ -177,9 +177,9 @@ make paper-screen-trade url=http://host.docker.internal:8080 execute=1 allow_cri
 
 ### Scheduled GitHub Actions Job (`ops.yml` -> `paper_trade`)
 
-`.github/workflows/ops.yml` includes a `paper_trade` job that reuses the
-existing `forseti-verifier` WIF identity (`roles/run.invoker` on `forseti-api`,
-zero Terraform bootstrap changes required):
+`.github/workflows/ops.yml` includes a `paper_trade` job that authenticates
+as the `forseti-ops` (`GCP_OPS_SA`) WIF identity (`roles/run.invoker` on
+`forseti-api`, `roles/run.viewer`):
 
 - **Schedule:** `15 0 * * 2-6` UTC (`19:15 EST` / `20:15 EDT` Mon–Fri, right
   after the `18:30 America/New_York` `forseti-daily-refresh` job) with
@@ -197,7 +197,7 @@ zero Terraform bootstrap changes required):
   `run_paper_trade=true` (dry-run by default; optionally set
   `paper_trade_execute=true` and/or `allow_critic_penalty=true`).
 - **One-time GitHub setup:** Add two **Repository Secrets** (not Environment
-  secrets, because `forseti-verifier`'s WIF binding uses no environment) under
+  secrets, because `forseti-ops`'s WIF binding uses no environment) under
   **Settings -> Secrets and variables -> Actions**:
   - `ALPACA_PAPER_API_KEY`
   - `ALPACA_PAPER_API_SECRET`

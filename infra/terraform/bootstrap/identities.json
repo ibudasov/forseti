@@ -53,7 +53,13 @@
       "purpose": "Read-only verification; may execute the trust job with CONFIRM_COST; no secret values or table data",
       "project_roles": ["run.viewer", "cloudsql.viewer", "secretmanager.viewer", "iam.securityReviewer", "iam.workloadIdentityPoolViewer", "logging.viewer", "monitoring.viewer", "cloudtrace.user", "cloudscheduler.viewer", "artifactregistry.reader", "aiplatform.viewer", "discoveryengine.viewer", "serviceusage.serviceUsageViewer"],
       "act_as": [],
-      "workflow": {"file": "ops.yml", "environment": null, "events": ["workflow_dispatch", "schedule", "workflow_run", "issue_comment"]}
+      "workflow": {"file": "cloud-scorecard.yml", "environment": null, "events": ["workflow_dispatch", "schedule", "workflow_run", "issue_comment"]}
+    },
+    "forseti-ops": {
+      "purpose": "Operational workflows (paper trading, daily-refresh rerun, live conversational eval); invokes private API, daily-refresh job, and Vertex AI",
+      "project_roles": ["aiplatform.user", "run.viewer"],
+      "act_as": [],
+      "workflow": {"file": "ops.yml", "environment": null, "events": ["workflow_dispatch", "schedule", "issue_comment"]}
     },
     "forseti-release-eval": {
       "purpose": "Owner-triggered release-eval workflow; Vertex AI LLM judges and Cloud Run eval job execution",
@@ -78,11 +84,12 @@
     {"kind": "service", "resource": "forseti-api", "member": "owner", "role": "run.invoker"},
     {"kind": "service", "resource": "forseti-api", "member": "forseti-deployer", "role": "run.invoker"},
     {"kind": "service", "resource": "forseti-api", "member": "forseti-verifier", "role": "run.invoker"},
+    {"kind": "service", "resource": "forseti-api", "member": "forseti-ops", "role": "run.invoker"},
     {"kind": "service", "resource": "forseti-api", "member": "forseti-conversational-agent", "role": "run.invoker"},
     {"kind": "job", "resource": "forseti-trust-check", "member": "forseti-verifier", "role": "run.jobsExecutorWithOverrides"},
     {"kind": "job", "resource": "forseti-release-eval", "member": "forseti-release-eval", "role": "run.jobsExecutorWithOverrides"},
     {"kind": "job", "resource": "forseti-daily-refresh", "member": "forseti-scheduler", "role": "run.invoker"},
-    {"kind": "job", "resource": "forseti-daily-refresh", "member": "forseti-verifier", "role": "run.invoker"},
+    {"kind": "job", "resource": "forseti-daily-refresh", "member": "forseti-ops", "role": "run.invoker"},
     {"kind": "bucket", "resource": "forseti-505116-artifacts", "member": "forseti-jobs", "role": "storage.objectUser"},
     {"kind": "bucket", "resource": "forseti-505116-artifacts", "member": "forseti-verifier", "role": "storage.legacyBucketReader"},
     {"kind": "bucket", "resource": "forseti-505116-artifacts", "member": "forseti-verifier", "role": "storage.objectViewer"},

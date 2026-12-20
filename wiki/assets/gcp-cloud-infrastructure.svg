@@ -173,10 +173,10 @@
         <line x1="14" y1="17" x2="16" y2="20.5" stroke="#5F6368" stroke-width="1.6"/>
         <line x1="20" y1="17" x2="18" y2="20.5" stroke="#5F6368" stroke-width="1.6"/>
         </g></g>
-<text x="96" y="887" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Ops &amp; Scorecard (ops.yml)</text>
-<text x="96" y="901.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#137333">forseti-verifier (read-only)</text>
-<text x="58" y="916.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Nightly / /verify scorecard → #121</text>
-<text x="58" y="929.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">Runs trust-check &amp; paper-trade</text>
+<text x="96" y="887" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#202124">Scorecard &amp; Ops</text>
+<text x="96" y="901.5" font-family="'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.6" font-weight="500" fill="#137333">cloud-scorecard.yml · ops.yml</text>
+<text x="58" y="916.0" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">forseti-verifier: /verify &amp; trust</text>
+<text x="58" y="929.8" font-family="'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.9" fill="#5F6368">forseti-ops: paper-trade &amp; refresh</text>
 </g>
 <g>
 <rect x="44" y="956" width="250" height="86" rx="8" fill="#FFFFFF" stroke="#DADCE0" stroke-width="1" filter="url(#cardShadow)"/>

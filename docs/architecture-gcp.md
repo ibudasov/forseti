@@ -11,7 +11,7 @@ infrastructure is Terraform applied through reviewed pipelines.
 flowchart LR
     subgraph CALLERS["Callers & Conversational Layer"]
         direction TB
-        Owner(["<b>Owner / Verifier</b><br/>Direct CLI · Ops"])
+        Owner(["<b>Owner / Verifier / Ops</b><br/>Direct CLI · Scorecard · Ops"])
         AuthorizedUser(["<b>Authorized User / Group</b><br/>Enterprise Identity"])
         GeminiEnt("<b>Gemini Enterprise</b><br/>Discovery Engine (eu)")
         AgentEngine("<b>Vertex AI Agent Engine</b><br/>forseti-conversational-agent")
@@ -77,7 +77,7 @@ flowchart LR
         direction TB
         Scheduler(["<b>Cloud Scheduler</b><br/>Daily Refresh Trigger"])
         Secrets("<b>Secret Manager</b><br/>DB URLs · API Keys")
-        Deploy(["<b>GitHub Actions</b><br/>deploy · infra · ops"])
+        Deploy(["<b>GitHub Actions</b><br/>deploy · infra · cloud-scorecard · ops"])
     end
 
     subgraph JOBS["Cloud Run Jobs"]
@@ -190,7 +190,7 @@ Every resource in `infra/terraform/main` must be mentioned here; the nightly
 | `google_cloud_run_v2_job.daily_refresh` | Scheduled daily market-data and RAG refresh |
 | `google_cloud_scheduler_job.daily_refresh` | Daily trigger for `forseti-daily-refresh` (heartbeat-only on non-trading days) |
 | `google_cloud_run_v2_service_iam_member.grants` | API invokers |
-| `google_cloud_run_v2_job_iam_member.grants` | Job invokers and override executors (verifier runs trust check; release-eval workflow runs system judges) |
+| `google_cloud_run_v2_job_iam_member.grants` | Job invokers and override executors (verifier runs trust check; ops runs daily refresh; release-eval workflow runs system judges) |
 | `google_cloud_run_v2_job_iam_binding.trust_check_invoker` | Prevents the broader job invoker role |
 | `google_cloud_run_v2_job_iam_binding.release_eval_invoker` | Prevents the broader job invoker role on `forseti-release-eval` |
 | `google_storage_bucket.artifacts` | Private artifacts bucket for trust reports |

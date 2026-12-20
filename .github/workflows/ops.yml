@@ -2,17 +2,9 @@ name: Ops
 
 on:
   schedule:
-    - cron: '37 5 * * *'
     - cron: '15 0 * * 2-6'
-  workflow_run:
-    workflows: [Deploy]
-    types: [completed]
   workflow_dispatch:
     inputs:
-      full:
-        description: Also run the paid checks
-        type: boolean
-        default: false
       eval_conversational_agent:
         description: Run the opt-in live conversational agent evaluation
         type: boolean
@@ -38,8 +30,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
-  issues: write
   id-token: write
 
 concurrency:
@@ -47,102 +37,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  scorecard:
-    name: Cloud scorecard
-    # Comment commands are owner-only and exact. The comment body is only compared here, never passed to a shell.
-    if: >-
-      (github.event_name != 'schedule' || github.event.schedule == '37 5 * * *') &&
-      (github.event_name != 'workflow_dispatch' || (!inputs.eval_conversational_agent && !inputs.run_paper_trade)) &&
-      (github.event_name != 'issue_comment' ||
-      (github.event.issue.number == 121 &&
-      github.event.comment.author_association == 'OWNER' &&
-      (github.event.comment.body == '/verify' || github.event.comment.body == '/verify full')))
-    runs-on: ubuntu-latest
-    # Paid checks poll the trust job for up to 1800s, then run three demo analyses.
-    timeout-minutes: "${{ ((github.event_name == 'workflow_dispatch' && inputs.full) || (github.event_name == 'issue_comment' && github.event.comment.body == '/verify full')) && 50 || 20 }}"
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      SCORECARD_ISSUE: '121'
-      COMMENT_ID: ${{ github.event.comment.id }}
-      RUN_PAID_CHECKS: ${{ (github.event_name == 'workflow_dispatch' && inputs.full) || (github.event_name == 'issue_comment' && github.event.comment.body == '/verify full') }}
-      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
-      GCP_REGION: ${{ vars.GCP_REGION }}
-      GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
-      GITHUB_REPOSITORY_OWNER_ID: ${{ github.repository_owner_id }}
-      CLOUDSDK_CORE_DISABLE_PROMPTS: '1'
-    steps:
-      - name: Acknowledge the command
-        if: github.event_name == 'issue_comment'
-        run: gh api "repos/$GH_REPO/issues/comments/$COMMENT_ID/reactions" -f content=eyes > /dev/null
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
-        with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_VERIFIER_SA }}
-      - name: Resolve the private API URL
-        id: service_url
-        env:
-          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
-          GCP_REGION: ${{ vars.GCP_REGION }}
-        run: |
-          set -euo pipefail
-          url="$(gcloud run services describe forseti-api --region "$GCP_REGION" --project "$GCP_PROJECT_ID" --format='value(status.url)' --quiet)"
-          echo "::add-mask::$url"
-          echo "url=$url" >> "$GITHUB_OUTPUT"
-      - name: Mint the verifier identity token
-        id: verifier_id_token
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
-        with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_VERIFIER_SA }}
-          token_format: id_token
-          id_token_audience: ${{ steps.service_url.outputs.url }}
-          id_token_include_email: true
-          create_credentials_file: false
-          export_environment_variables: false
-      - name: Install scorecard dependencies
-        run: python3 -m pip install --quiet exchange-calendars pandas
-      - name: Run checks
-        env:
-          SCORECARD_ID_TOKEN: ${{ steps.verifier_id_token.outputs.id_token }}
-          GEMINI_ENTERPRISE_ENGINE_ID: ${{ vars.GEMINI_ENTERPRISE_ENGINE_ID }}
-          GEMINI_ENTERPRISE_LOCATION: ${{ vars.GEMINI_ENTERPRISE_LOCATION }}
-        run: |
-          full=()
-          if [ "$RUN_PAID_CHECKS" = true ]; then full=(--full); fi
-          python3 -m scripts.cloud_scorecard "${full[@]}" > scorecard.md
-      - name: Publish the scorecard
-        run: |
-          cat scorecard.md >> "$GITHUB_STEP_SUMMARY"
-          { echo '<!-- forseti-scorecard -->'; cat scorecard.md; } > comment.md
-          ids=$(gh api --paginate "repos/$GH_REPO/issues/$SCORECARD_ISSUE/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- forseti-scorecard -->"))) | .id')
-          existing=${ids%%$'\n'*}
-          if [ -n "$existing" ]; then
-            gh api --method PATCH "repos/$GH_REPO/issues/comments/$existing" -F body=@comment.md > /dev/null
-          else
-            gh api --method POST "repos/$GH_REPO/issues/$SCORECARD_ISSUE/comments" -F body=@comment.md > /dev/null
-          fi
-      - name: Report the outcome on the command
-        if: always() && github.event_name == 'issue_comment'
-        env:
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          reaction=confused
-          if [ "$JOB_STATUS" = success ]; then reaction=rocket; fi
-          gh api "repos/$GH_REPO/issues/comments/$COMMENT_ID/reactions" -f content="$reaction" > /dev/null
-      - name: Remove runner-local captures
-        if: always()
-        run: rm -f scorecard.md comment.md
-
   conversational_eval:
     name: Conversational agent live eval
-    # Live Vertex AI execution requires an identity with roles/aiplatform.user (aiplatform.endpoints.predict).
-    # vars.GCP_VERIFIER_SA (forseti-verifier) currently holds only roles/aiplatform.viewer in
-    # infra/terraform/bootstrap/identities.json unless expanded or an eval SA/API key is configured for live dispatch.
     if: >-
       github.event_name == 'workflow_dispatch' &&
       inputs.eval_conversational_agent &&
@@ -156,6 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: refs/heads/main
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
@@ -163,7 +60,7 @@ jobs:
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_VERIFIER_SA }}
+          service_account: ${{ vars.GCP_OPS_SA }}
       - name: Resolve the private API URL
         id: service_url
         run: |
@@ -171,12 +68,12 @@ jobs:
           url="$(gcloud run services describe forseti-api --region "$GCP_REGION" --project "$GCP_PROJECT_ID" --format='value(status.url)' --quiet)"
           echo "::add-mask::$url"
           echo "url=$url" >> "$GITHUB_OUTPUT"
-      - name: Mint the verifier identity token
-        id: verifier_id_token
+      - name: Mint the ops identity token
+        id: ops_id_token
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_VERIFIER_SA }}
+          service_account: ${{ vars.GCP_OPS_SA }}
           token_format: id_token
           id_token_audience: ${{ steps.service_url.outputs.url }}
           id_token_include_email: true
@@ -189,7 +86,7 @@ jobs:
           CONFIRM_COST: ${{ inputs.confirm_cost }}
           FORSETI_API_BASE_URL: ${{ steps.service_url.outputs.url }}
           FORSETI_API_AUTH_MODE: gcp_id_token
-          FORSETI_API_ID_TOKEN: ${{ steps.verifier_id_token.outputs.id_token }}
+          FORSETI_API_ID_TOKEN: ${{ steps.ops_id_token.outputs.id_token }}
           GOOGLE_GENAI_USE_VERTEXAI: 'TRUE'
           GOOGLE_CLOUD_PROJECT: ${{ vars.GCP_PROJECT_ID }}
           GOOGLE_CLOUD_LOCATION: ${{ vars.GCP_REGION }}
@@ -211,6 +108,10 @@ jobs:
       github.event.comment.body == '/rerun-refresh'
     runs-on: ubuntu-latest
     timeout-minutes: 65
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -225,7 +126,7 @@ jobs:
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_VERIFIER_SA }}
+          service_account: ${{ vars.GCP_OPS_SA }}
       - name: Execute daily refresh job without overrides
         id: execute
         run: |
@@ -274,6 +175,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: refs/heads/main
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
@@ -281,7 +183,7 @@ jobs:
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_VERIFIER_SA }}
+          service_account: ${{ vars.GCP_OPS_SA }}
       - name: Resolve the private API URL
         id: service_url
         run: |
@@ -289,12 +191,12 @@ jobs:
           url="$(gcloud run services describe forseti-api --region "$GCP_REGION" --project "$GCP_PROJECT_ID" --format='value(status.url)' --quiet)"
           echo "::add-mask::$url"
           echo "url=$url" >> "$GITHUB_OUTPUT"
-      - name: Mint the verifier identity token
-        id: verifier_id_token
+      - name: Mint the ops identity token
+        id: ops_id_token
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_VERIFIER_SA }}
+          service_account: ${{ vars.GCP_OPS_SA }}
           token_format: id_token
           id_token_audience: ${{ steps.service_url.outputs.url }}
           id_token_include_email: true
@@ -308,7 +210,7 @@ jobs:
           PAPER_TRADE_EXECUTE: ${{ inputs.paper_trade_execute }}
           ALLOW_CRITIC_PENALTY: ${{ inputs.allow_critic_penalty }}
           FORSETI_API_BASE_URL: ${{ steps.service_url.outputs.url }}
-          FORSETI_API_ID_TOKEN: ${{ steps.verifier_id_token.outputs.id_token }}
+          FORSETI_API_ID_TOKEN: ${{ steps.ops_id_token.outputs.id_token }}
           ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
           ALPACA_PAPER_API_SECRET: ${{ secrets.ALPACA_PAPER_API_SECRET }}
           ALPACA_PAPER_BASE_URL: https://paper-api.alpaca.markets

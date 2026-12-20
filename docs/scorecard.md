@@ -26,10 +26,18 @@ Forseti tracks quality across three complementary scorecards:
      latency, estimated cost).
    - Forward-return usefulness backtest for Technical shadow runs
      (`scripts/technical_backtest.py`).
-3. **Cloud Scorecard (`scripts/cloud_scorecard`)** — runs in `.github/workflows/ops.yml`
-   and posts to issue `#121`, including `gcp5.universe-coverage`, which queries
-   `GET /diagnostics/universe` on the deployed Cloud Run service so live cloud
-   coverage numbers appear directly on the tracking issue.
+3. **Cloud Scorecard (`scripts/cloud_scorecard`)** — runs in
+   `.github/workflows/cloud-scorecard.yml` (**Cloud Scorecard**) as
+   `forseti-verifier` (`GCP_VERIFIER_SA`) on the `37 5 * * *` nightly schedule,
+   after `Deploy` completes, on manual `workflow_dispatch` (`full`,
+   `confirm_cost`, optional `issue_number` defaulting to `''` for summary-only
+   unless specified), and on owner-only `/verify` or `/verify full` comments on
+   any open issue or pull request. It always publishes the redacted report to
+   `$GITHUB_STEP_SUMMARY` and optionally updates an idempotent
+   `<!-- forseti-scorecard -->` comment on `#121` (for nightly and post-`Deploy`
+   runs) or the targeted issue/PR, including `gcp5.universe-coverage`, which
+   queries `GET /diagnostics/universe` on the deployed Cloud Run service so live
+   cloud coverage numbers appear directly in the scorecard.
 
 **The PR merge rule this enables:** an iteration is successful iff CI is green,
 the metric the issue promised to move actually moved, and no other metric

@@ -47,7 +47,7 @@ As defined in `infra/terraform/bootstrap/identities.json` (see [`docs/gcp-access
 - `forseti-tf-plan`: `discoveryengine.viewer` (read-only plan and drift checks).
 - `forseti-tf-apply`: `discoveryengine.admin`, `aiplatform.admin` (creates gated Discovery Engine resources and IAM member bindings in `infra/terraform/main/`).
 - `forseti-deployer`: `discoveryengine.editor` (runs `scripts/register_gemini_enterprise.py` in `.github/workflows/deploy.yml` to reconcile `assistants/default_assistant/agents` via `v1alpha` REST and verify `:getIamPolicy` read-only; cannot call `:setIamPolicy`).
-- `forseti-verifier`: `discoveryengine.viewer`, `serviceusage.serviceUsageViewer` (read-only Cloud Scorecard checks on `#121`).
+- `forseti-verifier`: `discoveryengine.viewer`, `serviceusage.serviceUsageViewer` (read-only Cloud Scorecard checks in `.github/workflows/cloud-scorecard.yml`).
 
 ---
 
@@ -80,7 +80,7 @@ End-to-end auditability connects an enterprise user's prompt in Gemini Enterpris
 
 ### Cloud Scorecard checks (`scripts/cloud_scorecard/gemini_enterprise.py`)
 
-Six read-only, zero-cost (`Cost.FREE`) checks run in `.github/workflows/ops.yml` under group `Gemini Enterprise` and post redacted results to `#121`:
+Six read-only, zero-cost (`Cost.FREE`) checks run in `.github/workflows/cloud-scorecard.yml` under group `Gemini Enterprise`, publish redacted results to `$GITHUB_STEP_SUMMARY`, and optionally post to `#121` (or the targeted open issue/PR):
 
 | Check ID | What it verifies | Pre-activation state |
 |---|---|---|

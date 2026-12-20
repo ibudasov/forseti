@@ -12,7 +12,7 @@
 
 ## After an epic is merged and deployed
 
-Once an epic PR is merged to `main` and all post-merge `main` pipelines (`Build-n-test`, `Sync Wiki` if docs changed, `Deploy`, and the automatic `Ops` Cloud scorecard) complete `success`, run the full cost-confirmed live verification pass against the deployed revision before considering the epic closed out:
+Once an epic PR is merged to `main` and all post-merge `main` pipelines (`Build-n-test`, `Sync Wiki` if docs changed, `Deploy`, and the automatic Cloud Scorecard (`cloud-scorecard.yml`)) complete `success`, run the full cost-confirmed live verification pass against the deployed revision before considering the epic closed out:
 
 1. **Cloud Release Eval (`component` + `system` judges):** Post `/release-eval` (exact comment body, owner account) on the epic issue (or dispatch `release-eval.yml` on `main` with `confirm_cost=yes`, `suite=all`) and verify `Deterministic gates`, `Component & calibration judges`, `System judges (Cloud Run Job forseti-release-eval)`, and `Aggregate & publish release report` all pass with zero regressions.
 2. **Cloud Release Eval (`calibration` suite):** Dispatch `gh workflow run release-eval.yml --ref main -f confirm_cost=yes -f suite=calibration` and verify `bad_claim_recall`, `cohens_kappa`, and the release report gate pass.

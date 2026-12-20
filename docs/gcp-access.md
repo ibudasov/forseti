@@ -66,7 +66,8 @@ both layers, this generated documentation, and future live IAM verification
 | `forseti-tf-plan` | Read-only infrastructure plans and drift checks | viewer, iam.securityReviewer, discoveryengine.viewer | None | infra.yml on main; no environment |
 | `forseti-tf-apply` | Approved infrastructure applies; no identity or billing administration | run.admin, cloudsql.admin, secretmanager.admin, artifactregistry.admin, cloudscheduler.admin, monitoring.editor, logging.configWriter, discoveryengine.admin, aiplatform.admin, storage.admin (exclude_state_bucket) | forseti-api, forseti-jobs, forseti-housekeeping, forseti-scheduler | infra.yml on main; gcp-infra |
 | `forseti-deployer` | Deploy application images and conversational agent from main | run.developer, artifactregistry.writer, aiplatform.user, discoveryengine.editor | forseti-api, forseti-jobs, forseti-housekeeping, forseti-conversational-agent | deploy.yml on main; gcp-dev |
-| `forseti-verifier` | Read-only verification; may execute the trust job with CONFIRM_COST; no secret values or table data | run.viewer, cloudsql.viewer, secretmanager.viewer, iam.securityReviewer, iam.workloadIdentityPoolViewer, logging.viewer, monitoring.viewer, cloudtrace.user, cloudscheduler.viewer, artifactregistry.reader, aiplatform.viewer, discoveryengine.viewer, serviceusage.serviceUsageViewer | None | ops.yml on main; no environment |
+| `forseti-verifier` | Read-only verification; may execute the trust job with CONFIRM_COST; no secret values or table data | run.viewer, cloudsql.viewer, secretmanager.viewer, iam.securityReviewer, iam.workloadIdentityPoolViewer, logging.viewer, monitoring.viewer, cloudtrace.user, cloudscheduler.viewer, artifactregistry.reader, aiplatform.viewer, discoveryengine.viewer, serviceusage.serviceUsageViewer | None | cloud-scorecard.yml on main; no environment |
+| `forseti-ops` | Operational workflows (paper trading, daily-refresh rerun, live conversational eval); invokes private API, daily-refresh job, and Vertex AI | aiplatform.user, run.viewer | None | ops.yml on main; no environment |
 | `forseti-release-eval` | Owner-triggered release-eval workflow; Vertex AI LLM judges and Cloud Run eval job execution | aiplatform.user, run.viewer, logging.viewer | None | release-eval.yml on main; no environment |
 
 | State identity | Role | Object prefix |
@@ -87,11 +88,12 @@ both layers, this generated documentation, and future live IAM verification
 | service | forseti-api | owner | run.invoker |
 | service | forseti-api | forseti-deployer | run.invoker |
 | service | forseti-api | forseti-verifier | run.invoker |
+| service | forseti-api | forseti-ops | run.invoker |
 | service | forseti-api | forseti-conversational-agent | run.invoker |
 | job | forseti-trust-check | forseti-verifier | run.jobsExecutorWithOverrides |
 | job | forseti-release-eval | forseti-release-eval | run.jobsExecutorWithOverrides |
 | job | forseti-daily-refresh | forseti-scheduler | run.invoker |
-| job | forseti-daily-refresh | forseti-verifier | run.invoker |
+| job | forseti-daily-refresh | forseti-ops | run.invoker |
 | bucket | forseti-505116-artifacts | forseti-jobs | storage.objectUser |
 | bucket | forseti-505116-artifacts | forseti-verifier | storage.legacyBucketReader |
 | bucket | forseti-505116-artifacts | forseti-verifier | storage.objectViewer |
@@ -141,8 +143,8 @@ single-owner project would deadlock.
 
 Bootstrap configures these repository variables:
 `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WIF_PROVIDER`, `GCP_TF_PLAN_SA`,
-`GCP_TF_APPLY_SA`, `GCP_DEPLOYER_SA`, `GCP_VERIFIER_SA`, `GCP_RELEASE_EVAL_SA`,
-`GCP_ARTIFACT_REPO`, `TF_STATE_BUCKET`.
+`GCP_TF_APPLY_SA`, `GCP_DEPLOYER_SA`, `GCP_VERIFIER_SA`, `GCP_OPS_SA`,
+`GCP_RELEASE_EVAL_SA`, `GCP_ARTIFACT_REPO`, `TF_STATE_BUCKET`.
 It also configures the masked repository secret `OWNER_EMAIL`, passed to
 workload plans/applies as `TF_VAR_owner_email`.
 
@@ -260,33 +262,44 @@ than changing the console by hand.
 ## Scorecard and ops commands
 
 For routine verification and agents without an authorized local session,
-`.github/workflows/ops.yml` checks the cloud. It authenticates as
-`forseti-verifier` (read-only project roles; no secret values or table data)
-and edits **one**
-comment on issue #121, found by the
-hidden marker `<!-- forseti-scorecard -->`. The same Markdown goes to the job
-summary. Everything is redacted first: no URLs, emails, project numbers or
-long identifiers are printed or posted, because the repository is public.
+`.github/workflows/cloud-scorecard.yml` checks the cloud. It authenticates as
+`forseti-verifier` (`GCP_VERIFIER_SA`; read-only project roles; no secret
+values or table data), always writes the redacted Markdown to the workflow job
+summary, and creates or edits **one** comment (found by the hidden marker
+`<!-- forseti-scorecard -->`) when running on schedule/post-Deploy (`#121`),
+on `/verify` comments (the target open issue or pull request), or on
+`workflow_dispatch` with an explicit `issue_number`. Everything is redacted
+first: no URLs, emails, project numbers or long identifiers are printed or
+posted, because the repository is public.
 
 | Trigger | What it does | Who | Cost |
 |---|---|---|---|
-| nightly schedule, after the Deploy workflow, `workflow_dispatch` | free checks | automatic / owner | none |
-| `/verify` comment on #121 | free checks | repository owner only | none |
-| `/verify full` comment on #121 | free and `paid` checks (demo and trust, #129) | repository owner only | a few cents per run |
+| nightly schedule, after the Deploy workflow | free checks (step summary + `#121`) | automatic | none |
+| `workflow_dispatch` | free checks, or `full=true` with `confirm_cost=yes` (step summary; optional `issue_number` comment) | owner | none / a few cents per run |
+| `/verify` comment on an open issue or PR | free checks (step summary + target thread) | repository owner only | none |
+| `/verify full` comment on an open issue or PR | free and `paid` checks (demo and trust, #129; step summary + target thread) | repository owner only | a few cents per run |
 
-Comments must match exactly; other authors and other issues are ignored (the
+Comments must match `/verify` or `/verify full` exactly on an open issue or
+pull request; other authors, closed threads, and other bodies are ignored (the
 job is skipped). The runner reacts 👀 on the command, then 🚀 on success or
 😕 on failure. Statuses: ✅ pass, ❌ exists but is wrong, ⏳ resource not
 created yet (milestone not started), ➖ skipped (paid check on `/verify`).
 
 The private API checks need an ID token. Workload Identity Federation writes
 external-account credentials, and `gcloud auth print-identity-token` cannot
-mint an ID token from those. Ops therefore resolves the service URL, masks it,
-and has `google-github-actions/auth` mint an ID token for `forseti-verifier`
-with that audience. The token is passed only to the check step as
-`SCORECARD_ID_TOKEN`. It is not printed. Local owner runs still fall back to
-`gcloud auth print-identity-token`. The token lasts one hour, which covers the
-trust-job poll plus the demo check.
+mint an ID token from those. The scorecard workflow therefore resolves the
+service URL, masks it, and has `google-github-actions/auth` mint an ID token
+for `forseti-verifier` with that audience. The token is passed only to the
+check step as `SCORECARD_ID_TOKEN`. It is not printed. Local owner runs still
+fall back to `gcloud auth print-identity-token`. The token lasts one hour,
+which covers the trust-job poll plus the demo check.
+
+Operational jobs (`conversational_eval`, `rerun_refresh`, `paper_trade`)
+remain in `.github/workflows/ops.yml`, which authenticates separately as
+`forseti-ops` (`GCP_OPS_SA`). That identity holds only `aiplatform.user` and
+`run.viewer` plus `run.invoker` on `forseti-api` and `forseti-daily-refresh`,
+keeping `ops.yml` isolated from `forseti-verifier`'s project-wide viewer roles
+and `forseti-trust-check` override execution.
 
 `roles/run.invoker` can execute a job but cannot pass `--update-env-vars`.
 `forseti-verifier` therefore holds `roles/run.jobsExecutorWithOverrides` on

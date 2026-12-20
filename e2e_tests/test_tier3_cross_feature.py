@@ -389,10 +389,12 @@ def test_t3_19_deploy_smoke_and_session_header_compatible_with_private_api(
 
 
 def test_t3_20_ops_workflow_runs_scorecard_with_masked_url_and_redacted_output():
+    scorecard_text = e2e.repo_path(".github", "workflows", "cloud-scorecard.yml").read_text(encoding="utf-8")
     ops_text = e2e.repo_path(".github", "workflows", "ops.yml").read_text(encoding="utf-8")
     redaction = e2e.require_module("scripts.cloud_scorecard.redaction")
-    assert "::add-mask::$url" in ops_text
-    assert "SCORECARD_ID_TOKEN" in ops_text
-    assert "echo \"$SCORECARD_ID_TOKEN\"" not in ops_text
+    assert "::add-mask::$url" in scorecard_text
+    assert "SCORECARD_ID_TOKEN" in scorecard_text
+    assert 'echo "$SCORECARD_ID_TOKEN"' not in scorecard_text
+    assert "SCORECARD_ID_TOKEN" not in ops_text
     scrubbed = redaction.redact("https://forseti-api-xyz.run.app projects/123456789012 sa@p.iam.gserviceaccount.com")
     assert "forseti-api-xyz" not in scrubbed and "123456789012" not in scrubbed and "@p.iam" not in scrubbed

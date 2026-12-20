@@ -80,8 +80,9 @@ expected false positive is the November daylight-saving fall-back Sunday, when
 ## Re-running or backfilling the refresh
 
 Routine reruns (respecting the `XNYS` trading calendar) are triggered by
-commenting `/rerun-refresh` on tracking issue #121, which executes
-`forseti-daily-refresh` as `forseti-verifier` without `--force`. For a forced
+commenting `/rerun-refresh` on tracking issue #121, which runs
+`.github/workflows/ops.yml` (`rerun_refresh`) as `forseti-ops` (`GCP_OPS_SA`)
+and executes `forseti-daily-refresh` without `--force`. For a forced
 backfill on a non-trading day or local run against the Cloud SQL proxy, see
 [`docs/data-refresh.md`](data-refresh.md):
 
@@ -237,9 +238,15 @@ history and update the table.
 
 ## Scorecard authentication
 
-`/verify`, `/verify full`, and `/rerun-refresh` on #121 must be the entire comment. Ops mints the
-verifier's Cloud Run ID token with the auth action and does not print the
-service URL or the token. A paid run also needs the main-layer apply that
+`/verify` and `/verify full` on any open issue or pull request must be the entire
+comment; `.github/workflows/cloud-scorecard.yml` (**Cloud Scorecard**)
+authenticates as `forseti-verifier` (`GCP_VERIFIER_SA`), mints its Cloud Run ID
+token with the auth action, and masks/never prints the service URL or token
+(manual `workflow_dispatch` supports `full`, `confirm_cost=yes`, and optional
+`issue_number` defaulting to `''` for `$GITHUB_STEP_SUMMARY`-only unless
+specified). `/rerun-refresh` on `#121` must likewise be the entire comment;
+`.github/workflows/ops.yml` (**Ops**) executes `forseti-daily-refresh` as
+`forseti-ops` (`GCP_OPS_SA`). A paid run also needs the main-layer apply that
 creates the artifacts bucket and grants `run.jobsExecutorWithOverrides` on
 `forseti-trust-check`. See [`docs/gcp-access.md`](gcp-access.md).
 
@@ -248,18 +255,18 @@ creates the artifacts bucket and grants `run.jobsExecutorWithOverrides` on
 1. From a fresh clone and following only this runbook, run the tear-down
    command above.
 2. Approve the pipeline's apply, then let Deploy redeploy.
-3. Post `/verify full` on #121; smoke tests and the scorecard must pass and the
-   next drift check must be clean.
+3. Post `/verify full` on `#121` (or an open tracking issue/PR); smoke tests and
+   the scorecard must pass and the next drift check must be clean.
 4. Optional: restore last night's backup into a temporary instance, then delete it.
 
 ## Post-epic deployment live evaluation checklist
 
-After merging an epic to `main` and confirming `Build-n-test`, `Sync Wiki` (when docs changed), `Deploy`, and the automatic `Ops` Cloud scorecard are all green on the merge commit, run the cost-confirmed live verification pass against the newly deployed Cloud Run revision:
+After merging an epic to `main` and confirming `Build-n-test`, `Sync Wiki` (when docs changed), `Deploy`, and the automatic `Cloud Scorecard` (`cloud-scorecard.yml`) are all green on the merge commit, run the cost-confirmed live verification pass against the newly deployed Cloud Run revision:
 
 1. **Cloud Release Eval (`component` + `system`):** Comment `/release-eval` on the epic issue (or dispatch `release-eval.yml` on `main` with `confirm_cost=yes` and `suite=all`) and confirm zero regressions.
 2. **Cloud Release Eval (`calibration`):** Dispatch `gh workflow run release-eval.yml --ref main -f confirm_cost=yes -f suite=calibration` and confirm judge calibration passes.
-3. **Cloud Trust & Live Demo:** Comment `/verify full` on `#121` and confirm `exit.cloud-trust` (`0` invariant violations, `0` unparsable synthesis) and `exit.demo` pass on the latest revision.
-4. **Live Paper-Trade Dry-Run (`Ops`):** For epics touching trading, risk, sizing, portfolio governance, screening, or API endpoints, dispatch `gh workflow run ops.yml --ref main -f run_paper_trade=true -f paper_trade_execute=false` and inspect the redacted step summary (zero orders submitted).
+3. **Cloud Trust & Live Demo:** Comment `/verify full` on any open issue or PR (such as the epic issue or `#121`), or dispatch `cloud-scorecard.yml` with `full=true` and `confirm_cost=yes`, and confirm `exit.cloud-trust` (`0` invariant violations, `0` unparsable synthesis) and `exit.demo` pass on the latest revision.
+4. **Live Paper-Trade Dry-Run (`Ops`):** For epics touching trading, risk, sizing, portfolio governance, screening, or API endpoints, dispatch `gh workflow run ops.yml --ref main -f run_paper_trade=true -f paper_trade_execute=false` (`forseti-ops` / `GCP_OPS_SA`) and inspect the redacted step summary (zero orders submitted).
 5. **Local Docker Compose live model evals (with GCP ADC):** Run `make eval-fundamental-agent-live CONFIRM_COST=yes`, `make eval-critic-live CONFIRM_COST=yes`, `make eval-technical-agent-live CONFIRM_COST=yes`, and `make eval-synthesizer-live CONFIRM_COST=1` against the merged tree.
 6. **Close out with evidence:** Tick validation boxes on the epic issue only with direct links to the PR, CI runs, Cloud Scorecard, and Release Eval report.
 

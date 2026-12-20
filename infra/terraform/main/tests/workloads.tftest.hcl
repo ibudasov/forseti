@@ -19,7 +19,7 @@ run "workload_plan" {
   assert {
     condition = (
       length(google_secret_manager_secret_iam_member.grants) == 6 &&
-      length(google_cloud_run_v2_service_iam_member.grants) == 4 &&
+      length(google_cloud_run_v2_service_iam_member.grants) == 5 &&
       length(google_cloud_run_v2_job_iam_member.grants) == 4 &&
       length(google_storage_bucket_iam_member.grants) == 9
     )
@@ -30,8 +30,8 @@ run "workload_plan" {
       for grant in local.resource_grants :
       grant.member
       if grant.kind == "job" && grant.resource == "forseti-daily-refresh" && grant.role == "run.invoker"
-    ]) == toset(["forseti-scheduler", "forseti-verifier"])
-    error_message = "Only the scheduler and verifier may invoke the daily-refresh job."
+    ]) == toset(["forseti-scheduler", "forseti-ops"])
+    error_message = "Only the scheduler and ops workflow identity may invoke the daily-refresh job."
   }
   assert {
     condition = (
@@ -48,8 +48,8 @@ run "workload_plan" {
       for grant in local.resource_grants :
       grant.member
       if grant.kind == "service" && grant.resource == "forseti-api" && grant.role == "run.invoker"
-    ]) == toset(["owner", "forseti-deployer", "forseti-verifier", "forseti-conversational-agent"])
-    error_message = "Only the owner, deployer, verifier and conversational agent may invoke the private API."
+    ]) == toset(["owner", "forseti-deployer", "forseti-verifier", "forseti-ops", "forseti-conversational-agent"])
+    error_message = "Only the owner, deployer, verifier, ops and conversational agent may invoke the private API."
   }
   assert {
     condition = toset([
