@@ -5,7 +5,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import lru_cache
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, runtime_checkable
 from zoneinfo import ZoneInfo
 
 from scripts.paper_trading.alpaca_client import AlpacaApiError
@@ -20,7 +20,22 @@ from scripts.paper_trading.models import (
 
 ET_ZONE = ZoneInfo("America/New_York")
 PRICE_PRECISION = Decimal("0.01")
+DEFAULT_STALE_GTC_SESSIONS = 2
 ParentLegEntry = tuple[str, PaperOrder, Mapping[str, Any] | None]
+
+
+@runtime_checkable
+class CancelOrderBroker(Protocol):
+    """Minimal broker contract needed for canceling stale open GTC orders."""
+
+    def cancel_order(self, order_id: str) -> None: ...
+
+
+def validate_stale_gtc_sessions(stale_gtc_sessions: int) -> int:
+    """Validate stale_gtc_sessions >= 1 and reject bool values."""
+    if isinstance(stale_gtc_sessions, bool) or stale_gtc_sessions < 1:
+        raise ValueError("stale_gtc_sessions must be >= 1.")
+    return stale_gtc_sessions
 
 
 class LifecycleBroker(Protocol):
@@ -96,19 +111,50 @@ def build_parent_leg_index(
     return index
 
 
+def reconcile_stale_gtc_orders(
+    *,
+    open_orders: Sequence[PaperOrder],
+    broker: CancelOrderBroker | None,
+    execute: bool,
+    now_utc: datetime | None = None,
+    stale_gtc_sessions: int = DEFAULT_STALE_GTC_SESSIONS,
+) -> tuple[tuple[LifecycleAction, ...], bool]:
+    """Preview or cancel stale unfilled Forseti GTC buy limit orders."""
+    validate_stale_gtc_sessions(stale_gtc_sessions)
+    if execute and broker is None:
+        raise ValueError("broker is required when execute=True.")
+
+    timestamp = now_utc or datetime.now(timezone.utc)
+    trading_date_et = _to_et_date(timestamp)
+    actions: list[LifecycleAction] = []
+    mutated = False
+    for order in open_orders:
+        did_mutate = _process_stale_gtc_order(
+            order=order,
+            trading_date_et=trading_date_et,
+            stale_gtc_sessions=stale_gtc_sessions,
+            execute=execute,
+            broker=broker,
+            actions=actions,
+        )
+        mutated = mutated or did_mutate
+    return tuple(actions), mutated
+
+
 def reconcile_lifecycle(
     *,
     broker: LifecycleBroker,
     snapshots: Sequence[Mapping[str, Any]] = (),
     execute: bool = False,
     now_utc: datetime | None = None,
-    stale_gtc_sessions: int = 3,
+    stale_gtc_sessions: int = DEFAULT_STALE_GTC_SESSIONS,
     time_stop_sessions: int = 40,
     trailing_stop_policy: Literal["none", "breakeven_after_tp1"] = "none",
     closed_orders_limit: int = 100,
     closed_orders_max_pages: int = 10,
 ) -> LifecycleReport:
     """Reconcile stale GTC orders, 40-session time stops, and optional TP1 breakeven stops."""
+    validate_stale_gtc_sessions(stale_gtc_sessions)
     timestamp = now_utc or datetime.now(timezone.utc)
     trading_date_et = _to_et_date(timestamp)
     mode: Literal["dry_run", "execute"] = "execute" if execute else "dry_run"
@@ -128,15 +174,14 @@ def reconcile_lifecycle(
     snapshots_by_symbol = _index_snapshots_by_symbol(snapshots)
     parent_leg_index = build_parent_leg_index(closed_orders, snapshots, open_orders=open_orders)
 
-    actions: list[LifecycleAction] = []
-    mutated = _reconcile_stale_gtc_orders(
+    stale_actions, mutated = reconcile_stale_gtc_orders(
         open_orders=open_orders,
-        trading_date_et=trading_date_et,
-        stale_gtc_sessions=stale_gtc_sessions,
-        execute=execute,
         broker=broker,
-        actions=actions,
+        execute=execute,
+        now_utc=timestamp,
+        stale_gtc_sessions=stale_gtc_sessions,
     )
+    actions: list[LifecycleAction] = list(stale_actions)
 
     closed_symbols, time_stop_mutated = _reconcile_time_stops(
         positions=positions,
@@ -184,51 +229,48 @@ def reconcile_lifecycle(
     )
 
 
-def _reconcile_stale_gtc_orders(
+def _process_stale_gtc_order(
     *,
-    open_orders: Sequence[PaperOrder],
+    order: PaperOrder,
     trading_date_et: date,
     stale_gtc_sessions: int,
     execute: bool,
-    broker: LifecycleBroker,
+    broker: CancelOrderBroker | None,
     actions: list[LifecycleAction],
 ) -> bool:
-    mutated = False
-    for order in open_orders:
-        if not _is_forseti_gtc_buy_limit(order) or order.created_at is None:
-            continue
-        age_sessions = trading_sessions_between(_to_et_date(order.created_at), trading_date_et)
-        if age_sessions < stale_gtc_sessions:
-            continue
+    if not _is_forseti_gtc_buy_limit(order) or order.created_at is None:
+        return False
+    age_sessions = trading_sessions_between(_to_et_date(order.created_at), trading_date_et)
+    if age_sessions < stale_gtc_sessions:
+        return False
 
-        status_lower = order.status.lower()
-        filled_qty = order.filled_qty if order.filled_qty is not None else Decimal("0")
-        if status_lower == "partially_filled" or filled_qty > 0:
-            actions.append(
-                LifecycleAction(
-                    symbol=order.symbol,
-                    action="stale_partial_fill",
-                    detail=(
-                        f"Open GTC order {order.client_order_id} is {age_sessions} sessions old "
-                        f"with partial fill (status={order.status}, qty={filled_qty}); leaving open."
-                    ),
-                    order_id=order.order_id,
-                    client_order_id=order.client_order_id,
-                )
+    status_lower = order.status.lower()
+    filled_qty = order.filled_qty if order.filled_qty is not None else Decimal("0")
+    if status_lower == "partially_filled" or filled_qty > 0:
+        actions.append(
+            LifecycleAction(
+                symbol=order.symbol,
+                action="stale_partial_fill",
+                detail=(
+                    f"Open GTC order {order.client_order_id} is {age_sessions} sessions old "
+                    f"with partial fill (status={order.status}, qty={filled_qty}); leaving open."
+                ),
+                order_id=order.order_id,
+                client_order_id=order.client_order_id,
             )
-            continue
+        )
+        return False
 
-        if status_lower not in {"new", "accepted", "pending_new"}:
-            continue
+    if status_lower not in {"new", "accepted", "pending_new"}:
+        return False
 
-        mutated = _execute_or_preview_cancel(
-            order=order,
-            age_sessions=age_sessions,
-            execute=execute,
-            broker=broker,
-            actions=actions,
-        ) or mutated
-    return mutated
+    return _execute_or_preview_cancel(
+        order=order,
+        age_sessions=age_sessions,
+        execute=execute,
+        broker=broker,
+        actions=actions,
+    )
 
 
 def _execute_or_preview_cancel(
@@ -236,7 +278,7 @@ def _execute_or_preview_cancel(
     order: PaperOrder,
     age_sessions: int,
     execute: bool,
-    broker: LifecycleBroker,
+    broker: CancelOrderBroker | None,
     actions: list[LifecycleAction],
 ) -> bool:
     if not execute:
@@ -254,6 +296,7 @@ def _execute_or_preview_cancel(
         )
         return False
 
+    assert broker is not None
     try:
         broker.cancel_order(order.order_id)
     except AlpacaApiError as exc:

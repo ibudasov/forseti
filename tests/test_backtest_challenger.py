@@ -55,7 +55,7 @@ from app.services.fundamental_pit import resolve_point_in_time_fundamental
 from app.services.redaction import sanitize_payload
 from app.services.risk import RiskConfig, calculate_risk_levels
 from app.services.time_stop import calculate_time_stop_at
-from app.settings import Settings
+from app.settings import Settings, get_settings
 from scripts.paper_trading import __main__ as cli_main
 from scripts.paper_trading.automation import render_auto_markdown, run_screen_and_trade
 from scripts.paper_trading.forseti_client import ForsetiApiClient
@@ -357,7 +357,10 @@ def test_pit_boundaries_and_cross_loader_parity(db_engine: Any) -> None:
     assert [obs.accession_number for obs in pre_restatement] == ["fy25-explicit", "q3-explicit"]
 
 
-def test_simulator_zero_single_bar_expensive_stock_and_differential_parity(db_engine: Any) -> None:
+def test_simulator_zero_single_bar_expensive_stock_and_differential_parity(
+    db_engine: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     dates = _xnys_sessions(date(2025, 1, 2), 215)
     empty_ds = BacktestDataset(
         start_date=dates[0],
@@ -455,7 +458,15 @@ def test_simulator_zero_single_bar_expensive_stock_and_differential_parity(db_en
     )
     upsert_technical_features([_feature(sec.id, dates[205])], engine=db_engine)
 
-    ref = analyze("DIFF", engine=db_engine, today=dates[205])
+    with monkeypatch.context() as mp:
+        mp.setenv("TP1_POLICY", "swing_high_60")
+        get_settings.cache_clear()
+        try:
+            ref = analyze("DIFF", engine=db_engine, today=dates[205])
+        finally:
+            get_settings.cache_clear()
+    get_settings.cache_clear()
+
     bt = run_backtest(
         mode="single_ticker",
         ticker="DIFF",
@@ -474,6 +485,36 @@ def test_simulator_zero_single_bar_expensive_stock_and_differential_parity(db_en
     assert ref.shares == trade.shares
     assert Decimal(str(ref.confidence)) == trade.confidence
     assert ref.time_stop_at == trade.time_stop_at
+
+    with monkeypatch.context() as mp:
+        mp.setenv("TP1_POLICY", "r_multiple")
+        mp.setenv("TP1_R_MULTIPLE", "1.5")
+        get_settings.cache_clear()
+        try:
+            ref_r = analyze("DIFF", engine=db_engine, today=dates[205])
+        finally:
+            get_settings.cache_clear()
+    get_settings.cache_clear()
+
+    bt_r = run_backtest(
+        mode="single_ticker",
+        ticker="DIFF",
+        start_date=dates[205],
+        as_of_date=dates[206],
+        strategy_config=BacktestStrategyConfig(tp1_policy="r_multiple", tp1_r_multiple=Decimal("1.5")),
+        use_cache=False,
+        engine=db_engine,
+    )
+    assert ref_r.decision == "trade" and ref_r.entry_range is not None and ref_r.take_profit is not None
+    trade_r = bt_r.trades[0]
+    assert Decimal(str(ref_r.entry_range[1])) == trade_r.limit_price
+    assert Decimal(str(ref_r.stop_loss)) == trade_r.initial_stop_loss
+    assert Decimal(str(ref_r.take_profit[0])) == trade_r.take_profit_1
+    assert Decimal(str(ref_r.take_profit[1])) == trade_r.take_profit_2
+    assert Decimal(str(ref_r.risk_reward)) == trade_r.risk_reward
+    assert ref_r.shares == trade_r.shares
+    assert Decimal(str(ref_r.confidence)) == trade_r.confidence
+    assert ref_r.time_stop_at == trade_r.time_stop_at
 
 
 def test_simulator_limit_equality_fill_date_gap_same_bar_tp_and_xnys_holidays() -> None:

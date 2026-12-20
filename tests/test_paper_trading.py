@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import inspect
 import io
 import json
 from datetime import date, datetime, timezone
@@ -896,6 +897,54 @@ def test_critic_summary_blocks_on_penalty_revision_or_downgrade_proposal():
     assert "penalty=-0.15" in noisy_float_penalty.describe()
     assert "0.150000000" not in noisy_float_penalty.describe()
 
+    soft_accept = CriticSummary(
+        status="completed",
+        verdict="accept",
+        applied_confidence_penalty=Decimal("0.05"),
+        decision_changed=False,
+        proposed_decision="trade",
+    )
+    assert not soft_accept.blocks_auto_execute
+    assert soft_accept.describe() == "verdict=accept, penalty=-0.05"
+
+
+@pytest.mark.parametrize(
+    ("verdict", "penalty", "decision_changed", "proposed_decision", "expected_blocked"),
+    [
+        ("accept", Decimal("0"), False, None, False),
+        ("accept", Decimal("0.05"), False, "trade", False),
+        ("accept", Decimal("0.10"), False, "trade", False),
+        ("accept", Decimal("0.11"), False, "trade", True),
+        ("accept", Decimal("0.05"), True, "trade", True),
+        ("accept", Decimal("0.05"), False, "watchlist", True),
+        ("accept", Decimal("0"), False, "no_trade", True),
+        ("revise", Decimal("0"), False, "trade", True),
+        ("reject", Decimal("0"), False, "trade", True),
+        ("downgrade", Decimal("0"), False, "trade", True),
+        (None, Decimal("0.05"), False, None, True),
+        ("", Decimal("0.05"), False, None, True),
+        ("accept", Decimal("-0.01"), False, None, True),
+        ("accept", Decimal("NaN"), False, None, True),
+        ("accept", Decimal("Infinity"), False, None, True),
+        (None, Decimal("0"), False, None, False),
+    ],
+)
+def test_critic_summary_blocks_auto_execute_boundary_matrix(
+    verdict: str | None,
+    penalty: Decimal,
+    decision_changed: bool,
+    proposed_decision: str | None,
+    expected_blocked: bool,
+):
+    summary = CriticSummary(
+        status="completed",
+        verdict=verdict,
+        applied_confidence_penalty=penalty,
+        decision_changed=decision_changed,
+        proposed_decision=proposed_decision,
+    )
+    assert summary.blocks_auto_execute is expected_blocked
+
 
 def test_extract_screening_summary_captures_trade_candidates_and_high_score_runners_up():
     summary = extract_screening_summary(_screening_payload_multi())
@@ -1046,6 +1095,86 @@ def test_run_screen_and_trade_enforces_critic_gate_and_redacts_markdown():
     )
     assert [plan.symbol for plan in broker_permissive.submitted_plans] == ["CLEAN", "PENAL"]
     assert not report_permissive.has_failures
+
+
+def test_run_screen_and_trade_auto_submits_soft_accept_critic_penalty_and_blocks_revise_or_high_penalty():
+    screening = {
+        "generated_at": "2026-12-09T00:15:00Z",
+        "engine_version": "v1.rules.0",
+        "items": [
+            {"ticker": "SOFT", "sector_tag": "ai", "status": "ok", "decision": "trade", "checklist_score": 10},
+            {"ticker": "REVISE", "sector_tag": "robotics", "status": "ok", "decision": "trade", "checklist_score": 9},
+            {"ticker": "HIGHPEN", "sector_tag": "nuclear", "status": "ok", "decision": "trade", "checklist_score": 9},
+        ],
+    }
+
+    def _resp(ticker: str, critic_effect: dict[str, Any]) -> dict[str, Any]:
+        payload = _sample_trade_response(
+            ticker=ticker,
+            entry_range=[100.0, 102.0],
+            stop_loss=92.0,
+            take_profit=[120.0, 128.0],
+            position_size_eur=510.0,
+            trace_id=f"trace-{ticker.lower()}-001",
+        )
+        payload["critic_effect"] = critic_effect
+        return payload
+
+    forseti = FakeForsetiReader(
+        screening_payload=screening,
+        analyze_by_ticker={
+            "SOFT": _resp(
+                "SOFT",
+                {
+                    "status": "completed",
+                    "verdict": "accept",
+                    "applied_confidence_penalty": 0.05,
+                    "decision_changed": False,
+                    "proposed_decision": "trade",
+                },
+            ),
+            "REVISE": _resp(
+                "REVISE",
+                {
+                    "status": "completed",
+                    "verdict": "revise",
+                    "applied_confidence_penalty": 0.0,
+                    "decision_changed": False,
+                    "proposed_decision": "trade",
+                },
+            ),
+            "HIGHPEN": _resp(
+                "HIGHPEN",
+                {
+                    "status": "completed",
+                    "verdict": "accept",
+                    "applied_confidence_penalty": 0.11,
+                    "decision_changed": False,
+                    "proposed_decision": "trade",
+                },
+            ),
+        },
+    )
+    broker = FakeBroker()
+    report = run_screen_and_trade(
+        forseti=forseti,
+        broker=broker,
+        execute=True,
+        require_clean_critic=True,
+    )
+    assert [plan.symbol for plan in broker.submitted_plans] == ["SOFT"]
+    assert broker.submitted_plans[0].critic_cohort == "clean"
+    assert broker.submitted_plans[0].time_in_force == "gtc"
+    assert report.execution_report is not None
+    by_ticker = {item.ticker: item for item in report.execution_report.results}
+    assert by_ticker["SOFT"].outcome == "submitted"
+    assert by_ticker["REVISE"].outcome == "skipped"
+    assert by_ticker["REVISE"].reason == "critic_penalty_requires_review"
+    assert by_ticker["HIGHPEN"].outcome == "skipped"
+    assert by_ticker["HIGHPEN"].reason == "critic_penalty_requires_review"
+    md = render_auto_markdown(report)
+    assert "verdict=accept, penalty=-0.05" in md
+    assert "critic_penalty_requires_review" in md
 
 
 def test_run_screen_and_trade_isolates_per_ticker_analyze_errors():
@@ -4484,3 +4613,547 @@ def test_cli_new_flags_status_attribution_redaction_and_makefile_env(
     assert "FORSETI_API_BASE_URL" in status_section
     assert "FORSETI_API_BEARER_TOKEN" in status_section
     assert "FORSETI_API_ID_TOKEN" in status_section
+
+
+# ---------------------------------------------------------------------------
+# Fix 3: DEFAULT_STALE_GTC_SESSIONS = 2, reconcile_stale_gtc_orders, & runner
+# ---------------------------------------------------------------------------
+
+
+class FakeCancelBroker(FakeBroker):
+    """FakeBroker supporting cancel_order for stale-GTC execute_signals tests."""
+
+    def __init__(
+        self,
+        *,
+        buying_power: str = "100000.00",
+        equity: str | None = None,
+        positions: list[PaperPosition] | None = None,
+        orders: list[PaperOrder] | None = None,
+        fail_symbols: set[str] | None = None,
+        fail_cancel_order_ids: set[str] | None = None,
+    ) -> None:
+        super().__init__(
+            buying_power=buying_power,
+            equity=equity,
+            positions=positions,
+            orders=orders,
+            fail_symbols=fail_symbols,
+        )
+        self.fail_cancel_order_ids = set(fail_cancel_order_ids or set())
+        self.canceled_order_ids: list[str] = []
+
+    def cancel_order(self, order_id: str) -> None:
+        if order_id in self.fail_cancel_order_ids:
+            raise AlpacaApiError(
+                f"cancel rejected at https://paper-api.alpaca.markets for {order_id} PKABCDEFGHIJKLMNOP12",
+                status_code=422,
+                error_code=42210000,
+            )
+        self.canceled_order_ids.append(order_id)
+        self.orders = [order for order in self.orders if order.order_id != order_id]
+
+
+class _NoIoSentinel:
+    """Test double that fails if any broker/reader method is invoked before validation."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"Unexpected I/O method call before validation: {name}")
+
+
+def test_stale_gtc_default_sessions_and_validation_before_io():
+    from scripts.paper_trading import (
+        DEFAULT_STALE_GTC_SESSIONS as PKG_DEFAULT,
+        build_realized_attribution,
+        reconcile_stale_gtc_orders,
+    )
+    from scripts.paper_trading.lifecycle import (
+        DEFAULT_STALE_GTC_SESSIONS,
+        reconcile_lifecycle,
+    )
+
+    assert PKG_DEFAULT == 2
+    assert DEFAULT_STALE_GTC_SESSIONS == 2
+    assert inspect.signature(reconcile_stale_gtc_orders).parameters["stale_gtc_sessions"].default == 2
+    assert inspect.signature(reconcile_lifecycle).parameters["stale_gtc_sessions"].default == 2
+    assert inspect.signature(run_screen_and_trade).parameters["stale_gtc_sessions"].default == 2
+    assert inspect.signature(execute_signals).parameters["stale_gtc_sessions"].default == 2
+    assert inspect.signature(build_realized_attribution).parameters["stale_gtc_sessions"].default == 2
+    assert cli_main.build_parser().parse_args(["--status"]).stale_gtc_sessions == 2
+
+    sentinel: Any = _NoIoSentinel()
+    for bad_sessions in (0, -1, True, False):
+        with pytest.raises(ValueError, match="stale_gtc_sessions"):
+            reconcile_stale_gtc_orders(
+                open_orders=[],
+                broker=sentinel,
+                execute=True,
+                stale_gtc_sessions=bad_sessions,
+            )
+        with pytest.raises(ValueError, match="stale_gtc_sessions"):
+            reconcile_lifecycle(broker=sentinel, execute=False, stale_gtc_sessions=bad_sessions)
+        with pytest.raises(ValueError, match="stale_gtc_sessions"):
+            execute_signals([], broker=sentinel, execute=False, stale_gtc_sessions=bad_sessions)
+        with pytest.raises(ValueError, match="stale_gtc_sessions"):
+            run_screen_and_trade(forseti=sentinel, broker=sentinel, execute=False, stale_gtc_sessions=bad_sessions)
+        with pytest.raises(ValueError, match="stale_gtc_sessions"):
+            build_realized_attribution(
+                closed_orders=[],
+                fill_activities=[],
+                open_positions=[],
+                open_orders=[],
+                snapshots=[],
+                trading_date_et=date(2026, 12, 9),
+                stale_gtc_sessions=bad_sessions,
+            )
+
+
+def test_reconcile_stale_gtc_orders_cancels_two_session_unfilled_and_preserves_protected_orders():
+    from scripts.paper_trading.lifecycle import reconcile_stale_gtc_orders
+
+    # Wed 2026-12-09 16:00 ET: Mon Dec 7 = 2 sessions old, Tue Dec 8 = 1 session old, Fri Dec 4 = 3 sessions old.
+    now_utc = datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc)
+    two_session_new = PaperOrder(
+        order_id="ord-2sess",
+        client_order_id="forseti-amd-stale2",
+        symbol="AMD",
+        side="buy",
+        order_type="limit",
+        qty="5",
+        status="new",
+        time_in_force="gtc",
+        limit_price="150.00",
+        created_at=datetime(2026, 12, 7, 20, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("0"),
+    )
+    one_session_fresh = PaperOrder(
+        order_id="ord-1sess",
+        client_order_id="forseti-lmt-fresh1",
+        symbol="LMT",
+        side="buy",
+        order_type="limit",
+        qty="3",
+        status="new",
+        time_in_force="gtc",
+        limit_price="400.00",
+        created_at=datetime(2026, 12, 8, 20, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("0"),
+    )
+    two_session_partial = PaperOrder(
+        order_id="ord-part2",
+        client_order_id="forseti-nvda-part2",
+        symbol="NVDA",
+        side="buy",
+        order_type="limit",
+        qty="5",
+        status="partially_filled",
+        time_in_force="gtc",
+        limit_price="120.00",
+        created_at=datetime(2026, 12, 7, 20, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("2"),
+    )
+    non_forseti_old = PaperOrder(
+        order_id="ord-manual",
+        client_order_id="manual-buy-1",
+        symbol="MSFT",
+        side="buy",
+        order_type="limit",
+        qty="2",
+        status="new",
+        time_in_force="gtc",
+        limit_price="410.00",
+        created_at=datetime(2026, 12, 4, 20, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("0"),
+    )
+    filled_bracket_tp_sell = PaperOrder(
+        order_id="ord-tp-sell",
+        client_order_id="forseti-aapl-tp",
+        symbol="AAPL",
+        side="sell",
+        order_type="limit",
+        qty="4",
+        status="new",
+        time_in_force="gtc",
+        limit_price="240.00",
+        created_at=datetime(2026, 12, 4, 20, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("0"),
+    )
+    filled_bracket_sl_sell = PaperOrder(
+        order_id="ord-sl-sell",
+        client_order_id="forseti-aapl-sl",
+        symbol="AAPL",
+        side="sell",
+        order_type="stop",
+        qty="4",
+        status="new",
+        time_in_force="gtc",
+        stop_price="190.00",
+        created_at=datetime(2026, 12, 4, 20, 0, tzinfo=timezone.utc),
+        filled_qty=Decimal("0"),
+    )
+
+    orders = [
+        two_session_new,
+        one_session_fresh,
+        two_session_partial,
+        non_forseti_old,
+        filled_bracket_tp_sell,
+        filled_bracket_sl_sell,
+    ]
+    broker = FakeCancelBroker(orders=orders)
+
+    dry_actions, dry_mutated = reconcile_stale_gtc_orders(
+        open_orders=orders,
+        broker=broker,
+        execute=False,
+        now_utc=now_utc,
+    )
+    assert dry_mutated is False
+    assert broker.canceled_order_ids == []
+    assert [(a.symbol, a.action) for a in dry_actions] == [
+        ("AMD", "would_cancel_stale_gtc"),
+        ("NVDA", "stale_partial_fill"),
+    ]
+
+    exec_actions, exec_mutated = reconcile_stale_gtc_orders(
+        open_orders=orders,
+        broker=broker,
+        execute=True,
+        now_utc=now_utc,
+    )
+    assert exec_mutated is True
+    assert broker.canceled_order_ids == ["ord-2sess"]
+    assert [(a.symbol, a.action) for a in exec_actions] == [
+        ("AMD", "canceled_stale_gtc"),
+        ("NVDA", "stale_partial_fill"),
+    ]
+    remaining_ids = [order.order_id for order in broker.orders]
+    assert remaining_ids == ["ord-1sess", "ord-part2", "ord-manual", "ord-tp-sell", "ord-sl-sell"]
+
+
+def _stale_gtc_forseti_handler(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/screening":
+        return httpx.Response(200, json={
+            "generated_at": "2026-12-09T00:15:00Z",
+            "engine_version": "v1.rules.0",
+            "items": [{"ticker": "NVDA", "status": "ok", "decision": "trade", "checklist_score": 10}],
+        })
+    if request.url.path == "/analyze":
+        return httpx.Response(200, json=_sample_trade_response(ticker="NVDA"))
+    if request.url.path == "/macro/latest":
+        return httpx.Response(200, json={"obs_date": "2026-12-09", "vix": 15.0, "eur_usd": 1.10})
+    if request.url.path == "/backtests/trade-snapshots":
+        return httpx.Response(200, json=_sample_snapshot_response(ticker="NVDA"))
+    return httpx.Response(404)
+
+
+def _stale_gtc_alpaca_handler(
+    request: httpx.Request,
+    *,
+    delete_calls: list[str],
+    fail_delete: bool,
+) -> httpx.Response:
+    params = dict(request.url.params)
+    if request.url.path == "/v2/account":
+        return httpx.Response(200, json={
+            "account_number": "PA3STALECLI",
+            "status": "ACTIVE",
+            "currency": "USD",
+            "buying_power": "50000.00",
+            "cash": "50000.00",
+            "equity": "50000.00",
+            "portfolio_value": "50000.00",
+            "trading_blocked": False,
+            "account_blocked": False,
+        })
+    if request.url.path == "/v2/positions":
+        return httpx.Response(200, json=[])
+    if request.method == "GET" and request.url.path == "/v2/orders":
+        if params.get("status") == "closed":
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json=[{
+            "id": "ord-stale-cli",
+            "client_order_id": "forseti-nvda-old",
+            "symbol": "NVDA",
+            "side": "buy",
+            "type": "limit",
+            "qty": "5",
+            "status": "new",
+            "time_in_force": "gtc",
+            "limit_price": "110.00",
+            "created_at": "2020-01-02T15:00:00Z",
+            "filled_qty": "0",
+        }])
+    if request.method == "GET" and request.url.path == "/v2/account/activities/FILL":
+        return httpx.Response(200, json=[])
+    if request.method == "DELETE" and request.url.path == "/v2/orders/ord-stale-cli":
+        delete_calls.append(request.url.path)
+        if fail_delete:
+            return httpx.Response(422, json={"code": 42210000, "message": "cancel failed"})
+        return httpx.Response(204)
+    return httpx.Response(404)
+
+
+def _install_stale_gtc_cli_mocks(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fail_delete: bool = False,
+) -> list[str]:
+    delete_calls: list[str] = []
+    forseti_transport = httpx.MockTransport(_stale_gtc_forseti_handler)
+    alpaca_transport = httpx.MockTransport(
+        lambda request: _stale_gtc_alpaca_handler(
+            request,
+            delete_calls=delete_calls,
+            fail_delete=fail_delete,
+        )
+    )
+    original_forseti = cli_main.ForsetiApiClient
+    original_alpaca = cli_main.AlpacaPaperClient
+    monkeypatch.setattr(
+        cli_main,
+        "ForsetiApiClient",
+        lambda base_url, **kwargs: original_forseti(base_url, transport=forseti_transport, **kwargs),
+    )
+    monkeypatch.setattr(
+        cli_main,
+        "AlpacaPaperClient",
+        lambda creds, **kwargs: original_alpaca(creds, transport=alpaca_transport, **kwargs),
+    )
+    return delete_calls
+
+
+def test_execute_signals_stale_gtc_dry_run_execute_reprice_and_failure_exit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    _clear_paper_risk_env(monkeypatch)
+    now_utc = datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc)
+    stale_nvda = PaperOrder(
+        order_id="ord-stale-nvda",
+        client_order_id="forseti-nvda-old",
+        symbol="NVDA",
+        side="buy",
+        order_type="limit",
+        qty="10",
+        status="new",
+        time_in_force="gtc",
+        limit_price="100.00",
+        created_at=datetime(2026, 12, 7, 20, 0, tzinfo=timezone.utc),  # 2 sessions old
+        filled_qty=Decimal("0"),
+        order_class="bracket",
+        legs=(
+            PaperOrder(
+                order_id="leg-stale-sl",
+                client_order_id="",
+                symbol="NVDA",
+                side="sell",
+                order_type="stop",
+                qty="10",
+                status="held",
+                time_in_force="gtc",
+                stop_price="70.00",  # high heat (300 USD = 3% on 10k equity) + occupies the single slot
+            ),
+        ),
+    )
+    repriced_signal = parse_forseti_payload(
+        _make_trade_signal_dict(
+            ticker="NVDA",
+            sector_tag="ai",
+            entry_high=124.0,
+            stop_loss=112.0,
+            take_profit_1=145.0,
+            position_size_eur=868.0,  # 7 sh * (124 - 112) = 84 USD heat
+            trace_id="trace-nvda-reprice",
+        )
+    )
+    risk_cfg = PortfolioRiskConfig(
+        max_portfolio_heat_pct=Decimal("0.035"),  # 350 USD cap; stale (300) + new (84) = 384 would fail if not freed!
+        max_positions_per_sector=1,
+        max_open_positions=1,
+        slot_ranking="risk_reward_x_confidence",
+    )
+
+    # 1. Dry-run previews cancellation without mutating broker
+    dry_broker = FakeCancelBroker(buying_power="10000.00", equity="10000.00", orders=[stale_nvda])
+    dry_report = execute_signals(
+        repriced_signal,
+        broker=dry_broker,
+        execute=False,
+        risk_config=risk_cfg,
+        now_utc=now_utc,
+    )
+    assert dry_broker.canceled_order_ids == []
+    assert dry_broker.submitted_plans == []
+    assert [(a.symbol, a.action) for a in dry_report.lifecycle_actions] == [("NVDA", "would_cancel_stale_gtc")]
+    assert any("would_cancel_stale_gtc" in note for note in dry_report.notes)
+    assert dry_report.results[0].outcome == "skipped"
+    assert dry_report.results[0].reason == "already_open_order"
+
+    # 2. Execute cancels stale GTC order, refreshes open_orders, frees duplicate/slot/heat, and submits re-priced GTC
+    exec_broker = FakeCancelBroker(buying_power="10000.00", equity="10000.00", orders=[stale_nvda])
+    exec_report = execute_signals(
+        repriced_signal,
+        broker=exec_broker,
+        execute=True,
+        risk_config=risk_cfg,
+        now_utc=now_utc,
+    )
+    assert exec_report.has_failures is False
+    assert exec_broker.canceled_order_ids == ["ord-stale-nvda"]
+    assert [(a.symbol, a.action) for a in exec_report.lifecycle_actions] == [("NVDA", "canceled_stale_gtc")]
+    assert exec_report.portfolio_risk_before is not None
+    assert exec_report.portfolio_risk_before.active_slots_count == 0
+    assert exec_report.portfolio_risk_after is not None
+    assert exec_report.portfolio_risk_after.active_slots_count == 1
+    assert len(exec_broker.submitted_plans) == 1
+    submitted_plan = exec_broker.submitted_plans[0]
+    assert submitted_plan.symbol == "NVDA"
+    assert submitted_plan.limit_price == Decimal("124.00")
+    assert submitted_plan.time_in_force == "gtc"
+    assert exec_report.results[0].outcome == "submitted"
+
+    # 3. cancel_stale_gtc_failed sets has_failures=True and causes CLI to exit with code 1
+    fail_broker = FakeCancelBroker(
+        buying_power="10000.00",
+        equity="10000.00",
+        orders=[stale_nvda],
+        fail_cancel_order_ids={"ord-stale-nvda"},
+    )
+    fail_report = execute_signals(
+        repriced_signal,
+        broker=fail_broker,
+        execute=True,
+        now_utc=now_utc,
+    )
+    assert fail_report.has_failures is True
+    assert fail_report.lifecycle_actions[0].action == "cancel_stale_gtc_failed"
+    assert fail_report.lifecycle_actions[0].is_error is True
+    assert fail_report.to_dict()["lifecycle_actions"][0]["is_error"] is True
+    rendered_fail = render_execution_report(fail_report)
+    assert "cancel_stale_gtc_failed" in rendered_fail
+    assert "PKABCDEFGHIJKLMNOP12" not in rendered_fail
+    assert "paper-api.alpaca.markets" not in rendered_fail
+
+    monkeypatch.setenv("ALPACA_PAPER_API_KEY", "PK-TEST-KEY")
+    monkeypatch.setenv("ALPACA_PAPER_API_SECRET", "TEST-SECRET")
+    monkeypatch.setenv("FORSETI_API_BASE_URL", "https://forseti.local")
+    input_file = tmp_path / "repriced.json"
+    input_file.write_text(json.dumps(_sample_trade_response(ticker="NVDA")), encoding="utf-8")
+    delete_calls = _install_stale_gtc_cli_mocks(monkeypatch, fail_delete=True)
+
+    rc = cli_main.main(["--input-file", str(input_file), "--execute"])
+    cli_out = capsys.readouterr().out
+    assert rc == 1
+    assert delete_calls == ["/v2/orders/ord-stale-cli"]
+    assert "cancel_stale_gtc_failed" in cli_out
+    assert "PA3STALECLI" not in cli_out
+
+
+def test_run_screen_and_trade_suppresses_duplicate_stale_gtc_in_execute_signals(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from scripts.paper_trading import MacroSnapshot, automation as automation_mod
+
+    now_utc = datetime(2026, 12, 9, 21, 0, tzinfo=timezone.utc)
+    stale_nvda = PaperOrder(
+        order_id="ord-stale-auto",
+        client_order_id="forseti-nvda-old",
+        symbol="NVDA",
+        side="buy",
+        order_type="limit",
+        qty="5",
+        status="new",
+        time_in_force="gtc",
+        limit_price="110.00",
+        created_at=datetime(2026, 12, 7, 20, 0, tzinfo=timezone.utc),  # 2 sessions old
+        filled_qty=Decimal("0"),
+    )
+    screening_payload = {
+        "generated_at": "2026-12-09T00:15:00Z",
+        "engine_version": "v1.rules.0",
+        "items": [
+            {"ticker": "NVDA", "sector_tag": "ai", "status": "ok", "decision": "trade", "checklist_score": 10},
+        ],
+    }
+    seen_stale_args: list[int | None] = []
+    real_execute_signals = automation_mod.execute_signals
+
+    def _spy_execute_signals(*args: Any, **kwargs: Any) -> Any:
+        seen_stale_args.append(kwargs.get("stale_gtc_sessions"))
+        return real_execute_signals(*args, **kwargs)
+
+    monkeypatch.setattr(automation_mod, "execute_signals", _spy_execute_signals)
+
+    forseti = FakeForsetiReader(
+        screening_payload=screening_payload,
+        analyze_by_ticker={"NVDA": _sample_trade_response(ticker="NVDA")},
+        macro_snapshot=MacroSnapshot(obs_date=date(2026, 12, 9), vix=Decimal("15.0"), eur_usd=Decimal("1.10")),
+    )
+
+    # 1. manage_lifecycle=True: lifecycle cancels once, execute_signals gets stale_gtc_sessions=None, NVDA re-submits
+    broker_managed = FakeFullBroker(open_orders=[stale_nvda])
+    report_managed = run_screen_and_trade(
+        forseti=forseti,
+        broker=broker_managed,
+        execute=True,
+        now_utc=now_utc,
+        manage_lifecycle=True,
+    )
+    assert seen_stale_args == [None]
+    assert broker_managed.canceled_order_ids == ["ord-stale-auto"]
+    assert report_managed.lifecycle_report is not None
+    assert [(a.symbol, a.action) for a in report_managed.lifecycle_report.actions] == [("NVDA", "canceled_stale_gtc")]
+    assert report_managed.execution_report is not None
+    assert report_managed.execution_report.lifecycle_actions == ()
+    assert [p.symbol for p in broker_managed.submitted_plans] == ["NVDA"]
+    assert broker_managed.submitted_plans[0].time_in_force == "gtc"
+
+    # 2. manage_lifecycle=False: stale_gtc_sessions=None suppresses cancellation in BOTH phases
+    seen_stale_args.clear()
+    broker_unmanaged = FakeFullBroker(open_orders=[stale_nvda])
+    report_unmanaged = run_screen_and_trade(
+        forseti=forseti,
+        broker=broker_unmanaged,
+        execute=True,
+        now_utc=now_utc,
+        manage_lifecycle=False,
+    )
+    assert seen_stale_args == [None]
+    assert broker_unmanaged.canceled_order_ids == []
+    assert report_unmanaged.lifecycle_report is None
+    assert report_unmanaged.execution_report is not None
+    assert report_unmanaged.execution_report.lifecycle_actions == ()
+    assert report_unmanaged.execution_report.results[0].outcome == "skipped"
+    assert report_unmanaged.execution_report.results[0].reason == "already_open_order"
+
+
+def test_cli_no_manage_lifecycle_suppresses_stale_gtc_across_modes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    _clear_paper_risk_env(monkeypatch)
+    monkeypatch.setenv("ALPACA_PAPER_API_KEY", "PK-TEST-KEY")
+    monkeypatch.setenv("ALPACA_PAPER_API_SECRET", "TEST-SECRET")
+    monkeypatch.setenv("FORSETI_API_BASE_URL", "https://forseti.local")
+
+    input_file = tmp_path / "signal.json"
+    input_file.write_text(json.dumps(_sample_trade_response(ticker="NVDA")), encoding="utf-8")
+    delete_calls = _install_stale_gtc_cli_mocks(monkeypatch)
+
+    rc_direct = cli_main.main(["--input-file", str(input_file), "--execute", "--no-manage-lifecycle", "--json"])
+    direct_out = json.loads(capsys.readouterr().out)
+    assert rc_direct == 0
+    assert delete_calls == []
+    assert direct_out["lifecycle_actions"] == []
+    assert direct_out["results"][0]["reason"] == "already_open_order"
+
+    rc_auto = cli_main.main(["--screen-and-analyze", "--execute", "--no-manage-lifecycle", "--json"])
+    auto_out = json.loads(capsys.readouterr().out)
+    assert rc_auto == 0
+    assert delete_calls == []
+    assert auto_out["lifecycle"] is None
+    assert auto_out["execution"]["lifecycle_actions"] == []
+    assert auto_out["execution"]["results"][0]["reason"] == "already_open_order"

@@ -92,7 +92,7 @@ class Settings(BaseSettings):
         validation_alias="RISK_REWARD_MIN",
     )
     TP1_POLICY: Literal["swing_high_60", "r_multiple"] = Field(
-        default="swing_high_60",
+        default="r_multiple",
         validation_alias="TP1_POLICY",
     )
     TP1_R_MULTIPLE: float = Field(

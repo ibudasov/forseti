@@ -42,7 +42,15 @@ Only recommendations with `decision == "trade"` generate an order (`watchlist`,
 | `trace_id` / screening hash | `client_order_id` | Deterministic idempotency key (<= 128 chars) |
 | `time_stop_at` | Printed reminder only | Thesis reassessment date; **not** sent as broker order expiry (see `docs/time-stop.md`) |
 
-Default `time_in_force` is `gtc` (configurable via `tif=day` / `--time-in-force day`).
+Default `time_in_force` is `gtc` (configurable via `tif=day` / `--time-in-force day`),
+so filled bracket take-profit and stop-loss legs persist across trading days. At
+the start of each `paper-trade` / `execute_signals` run (as well as
+`run_screen_and_trade`), unfilled Forseti `gtc` buy limit parent orders that
+have remained open for `>= 2` XNYS trading sessions (`DEFAULT_STALE_GTC_SESSIONS = 2`,
+configurable via `--stale-gtc-sessions` or suppressed via `--no-manage-lifecycle`)
+are automatically canceled so missed gap-ups free portfolio slots and re-price
+cleanly without touching filled bracket `sell` TP/SL legs, partial fills, or
+non-Forseti orders.
 
 ## 3. Safety Guards
 
@@ -61,6 +69,13 @@ Default `time_in_force` is `gtc` (configurable via `tif=day` / `--time-in-force 
 - **Buying-power check:** On `--execute`, verifies the paper account is `ACTIVE`
   and unblocked, and checks estimated notional cost against remaining buying
   power across a batch.
+- **Stale GTC parent-order reconciliation:** Before duplicate/slot checks in both
+  `execute_signals` (`paper-trade`) and `run_screen_and_trade` (`paper-screen-trade`),
+  unfilled `new`/`accepted`/`pending_new` Forseti GTC buy limit orders older than
+  `--stale-gtc-sessions` (default `2` XNYS sessions) are previewed in dry-run
+  mode and canceled when `--execute` is set, refreshing open orders before
+  computing duplicate locks and `PortfolioRiskSnapshot`. Pass
+  `--no-manage-lifecycle` to disable stale-GTC cancellation.
 - **Portfolio risk governance (`#310`):** Before admitting new trades, builds a
   live broker-backed `PortfolioRiskSnapshot` from `GET /v2/account`,
   `GET /v2/positions`, `GET /v2/orders?status=open&nested=true`, and
@@ -169,10 +184,15 @@ zero Terraform bootstrap changes required):
 - **Schedule:** `15 0 * * 2-6` UTC (`19:15 EST` / `20:15 EDT` Mon–Fri, right
   after the `18:30 America/New_York` `forseti-daily-refresh` job) with
   `--trading-days-only` so US market holidays are skipped at zero LLM cost.
-- **Critic gate:** On schedule, `--execute` submits bracket orders **only**
-  when the final `POST /analyze` verdict is `trade` and Critic applied zero
-  confidence penalty or revision; penalized trades are logged in the workflow
-  Job Summary (`critic_penalty_requires_review`) with their planned levels.
+- **Critic gate:** On schedule, `--execute` submits bracket orders when the
+  final `POST /analyze` decision is `trade` and Critic did not reject, revise,
+  or downgrade the decision (`verdict` not in `{"revise", "reject", "downgrade"}`,
+  `decision_changed == false`, `proposed_decision` is `null` or `"trade"`), and
+  any deterministic confidence penalty is a soft trim (`applied_confidence_penalty <= 0.10`
+  with `verdict="accept"`, such as `-0.05` polarity-clash trims). Real revisions,
+  rejections, downgrades, or high-severity penalties (`> 0.10`) pause and are
+  logged in the workflow Job Summary (`critic_penalty_requires_review`) with
+  their planned levels.
 - **Manual dispatch:** In **Actions -> Ops -> Run workflow**, set
   `run_paper_trade=true` (dry-run by default; optionally set
   `paper_trade_execute=true` and/or `allow_critic_penalty=true`).

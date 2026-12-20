@@ -22,6 +22,7 @@ locals {
     EDGAR_USER_AGENT                                   = var.edgar_user_agent
     DB_POOL_SIZE                                       = "3"
     DB_MAX_OVERFLOW                                    = "2"
+    TP1_POLICY                                         = "r_multiple"
   }, var.agent_modes)
 }
 

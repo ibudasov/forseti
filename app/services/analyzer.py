@@ -465,7 +465,7 @@ def _risk_decision(
         max_risk_per_trade_eur=resolved_max_risk,
         currency=normalized_currency,
         eur_usd=eur_usd,
-        tp1_policy=getattr(settings, "TP1_POLICY", "swing_high_60"),
+        tp1_policy=getattr(settings, "TP1_POLICY", "r_multiple"),
         tp1_r_multiple=Decimal(str(getattr(settings, "TP1_R_MULTIPLE", 1.5))),
         tp2_r_multiple=Decimal(str(getattr(settings, "TP2_R_MULTIPLE", 2.0))),
         risk_reward_min=Decimal(str(getattr(settings, "RISK_REWARD_MIN", 1.5))),

@@ -16,12 +16,19 @@ import httpx
 from scripts.paper_trading.alpaca_client import AlpacaApiError
 from scripts.paper_trading.attribution import AttributionSummary
 from scripts.paper_trading.forseti_client import ForsetiApiError
+from scripts.paper_trading.lifecycle import (
+    DEFAULT_STALE_GTC_SESSIONS,
+    CancelOrderBroker,
+    reconcile_stale_gtc_orders,
+    validate_stale_gtc_sessions,
+)
 from scripts.paper_trading.models import (
     AccountMode,
     BracketOrderPlan,
     ExecutionItemResult,
     ExecutionOutcome,
     ExecutionReport,
+    LifecycleAction,
     PaperAccount,
     PaperOrder,
     PaperPosition,
@@ -87,6 +94,7 @@ class _BrokerContext:
     open_orders: set[str]
     remaining_buying_power: Decimal | None
     risk_snapshot: PortfolioRiskSnapshot | None = None
+    lifecycle_actions: tuple[LifecycleAction, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -195,10 +203,14 @@ def execute_signals(
     sector_by_ticker: Mapping[str, str] | None = None,
     split_tp2: bool = False,
     tp1_partial_exit_pct: Decimal = Decimal("0.5"),
+    stale_gtc_sessions: int | None = DEFAULT_STALE_GTC_SESSIONS,
+    now_utc: datetime | None = None,
 ) -> ExecutionReport:
     """Plan and optionally submit Alpaca Paper bracket orders for parsed Forseti signals."""
     if account_mode not in ("paper", "live"):
         raise ValueError(f"Unsupported account_mode: {account_mode!r}")
+    if stale_gtc_sessions is not None:
+        validate_stale_gtc_sessions(stale_gtc_sessions)
     if execute and broker is None:
         raise ValueError(
             "Alpaca Paper credentials (ALPACA_PAPER_API_KEY and ALPACA_PAPER_API_SECRET) "
@@ -219,6 +231,8 @@ def execute_signals(
         risk_config=resolved_config,
         sector_resolver=sector_resolver,
         notes=notes,
+        stale_gtc_sessions=stale_gtc_sessions,
+        now_utc=now_utc,
     )
     snapshot_context = _BacktestSnapshotContext(
         forseti=forseti,
@@ -274,6 +288,7 @@ def execute_signals(
         notes=tuple(notes),
         portfolio_risk_before=broker_context.risk_snapshot,
         portfolio_risk_after=risk_after,
+        lifecycle_actions=broker_context.lifecycle_actions,
     )
 
 
@@ -286,6 +301,8 @@ def render_execution_report(report: ExecutionReport) -> str:
         lines.extend(render_portfolio_risk_lines(report.portfolio_risk_before, title="Portfolio Risk (Before)"))
     if report.portfolio_risk_after is not None:
         lines.extend(render_portfolio_risk_lines(report.portfolio_risk_after, title="Portfolio Risk (After)"))
+    if report.lifecycle_actions:
+        lines.extend(_render_execution_lifecycle_lines(report.lifecycle_actions))
     lines.extend(f"Note: {note}" for note in report.notes)
 
     if not report.results:
@@ -297,6 +314,20 @@ def render_execution_report(report: ExecutionReport) -> str:
     lines.extend(_render_backtest_snapshots_lines(report.results))
     lines.extend(_render_execution_footer(report))
     return redact_public_text("\n".join(lines) + "\n")
+
+
+def _render_execution_lifecycle_lines(actions: Sequence[LifecycleAction]) -> list[str]:
+    lines = [
+        "### Lifecycle Actions",
+        "| Symbol | Action | Status | Detail |",
+        "| --- | --- | --- | --- |",
+    ]
+    for action in actions:
+        status_label = "**ERROR**" if action.is_error else "ok"
+        lines.append(
+            f"| `{action.symbol}` | `{action.action}` | {status_label} | {redact_public_text(action.detail)} |"
+        )
+    return lines
 
 
 def _render_execution_footer(report: ExecutionReport) -> list[str]:
@@ -472,6 +503,8 @@ def _load_broker_context(
     risk_config: PortfolioRiskConfig,
     sector_resolver: _SectorResolver,
     notes: list[str],
+    stale_gtc_sessions: int | None = DEFAULT_STALE_GTC_SESSIONS,
+    now_utc: datetime | None = None,
 ) -> _BrokerContext:
     if broker is None:
         notes.append("Alpaca credentials not configured (or --skip-broker-check used); duplicate broker checks skipped.")
@@ -490,6 +523,18 @@ def _load_broker_context(
 
     positions = broker.list_open_positions()
     orders = broker.list_open_orders()
+    lifecycle_actions: tuple[LifecycleAction, ...] = ()
+    if stale_gtc_sessions is not None and isinstance(broker, CancelOrderBroker):
+        lifecycle_actions, orders = _reconcile_stale_gtc_in_context(
+            broker=broker,
+            cancel_broker=broker,
+            orders=orders,
+            execute=execute,
+            now_utc=now_utc,
+            stale_gtc_sessions=stale_gtc_sessions,
+            notes=notes,
+        )
+
     open_positions = {position.symbol.upper() for position in positions if position.qty != 0}
     open_orders = {order.symbol.upper() for order in orders}
     remaining_buying_power = account.buying_power if execute else None
@@ -515,7 +560,59 @@ def _load_broker_context(
         open_orders=open_orders,
         remaining_buying_power=remaining_buying_power,
         risk_snapshot=risk_snapshot,
+        lifecycle_actions=lifecycle_actions,
     )
+
+
+def _reconcile_stale_gtc_in_context(
+    *,
+    broker: PaperBroker,
+    cancel_broker: CancelOrderBroker,
+    orders: list[PaperOrder],
+    execute: bool,
+    now_utc: datetime | None,
+    stale_gtc_sessions: int,
+    notes: list[str],
+) -> tuple[tuple[LifecycleAction, ...], list[PaperOrder]]:
+    lifecycle_actions, mutated = reconcile_stale_gtc_orders(
+        open_orders=orders,
+        broker=cancel_broker,
+        execute=execute,
+        now_utc=now_utc,
+        stale_gtc_sessions=stale_gtc_sessions,
+    )
+    for action in lifecycle_actions:
+        notes.append(f"Stale GTC [{action.symbol}] ({action.action}): {redact_public_text(action.detail)}")
+    if not mutated:
+        return lifecycle_actions, orders
+    return lifecycle_actions, _refresh_orders_after_stale_cancel(
+        broker=broker,
+        orders=orders,
+        lifecycle_actions=lifecycle_actions,
+        notes=notes,
+    )
+
+
+def _refresh_orders_after_stale_cancel(
+    *,
+    broker: PaperBroker,
+    orders: list[PaperOrder],
+    lifecycle_actions: tuple[LifecycleAction, ...],
+    notes: list[str],
+) -> list[PaperOrder]:
+    try:
+        return broker.list_open_orders()
+    except AlpacaApiError as exc:
+        notes.append(
+            f"Post-stale-GTC open orders refresh failed: {redact_public_text(str(exc))}; "
+            "excluding canceled order IDs locally."
+        )
+        canceled_ids = {
+            action.order_id
+            for action in lifecycle_actions
+            if action.action == "canceled_stale_gtc" and action.order_id
+        }
+        return [order for order in orders if order.order_id not in canceled_ids]
 
 
 def _build_initial_risk_snapshot(

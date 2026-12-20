@@ -32,6 +32,7 @@ from scripts.paper_trading.forseti_client import (
     ForsetiApiClient,
     ForsetiApiError,
 )
+from scripts.paper_trading.lifecycle import DEFAULT_STALE_GTC_SESSIONS
 from scripts.paper_trading.models import (
     AccountFillActivity,
     DrawdownThrottleMode,
@@ -284,8 +285,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--stale-gtc-sessions",
         type=int,
-        default=3,
-        help="Cancel unfilled GTC entry buy orders at or above this many XNYS sessions (default: 3).",
+        default=DEFAULT_STALE_GTC_SESSIONS,
+        help=(
+            "Cancel unfilled GTC entry buy orders at or above this many XNYS sessions "
+            f"(default: {DEFAULT_STALE_GTC_SESSIONS})."
+        ),
     )
     parser.add_argument(
         "--max-position-pct",
@@ -407,6 +411,7 @@ def _execute_with_optional_forseti(
     pending_snapshot_dir: Path | None,
     risk_config: PortfolioRiskConfig,
 ) -> ExecutionReport:
+    stale_gtc_sessions = None if args.no_manage_lifecycle else int(args.stale_gtc_sessions)
     if args.input_file:
         signals = parse_forseti_payload(_read_json_input(args.input_file))
         if not args.execute:
@@ -420,6 +425,7 @@ def _execute_with_optional_forseti(
                 risk_config=risk_config,
                 split_tp2=bool(args.split_tp2),
                 tp1_partial_exit_pct=args.tp1_partial_exit_pct,
+                stale_gtc_sessions=stale_gtc_sessions,
             )
         with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as client:
             return execute_signals(
@@ -433,6 +439,7 @@ def _execute_with_optional_forseti(
                 risk_config=risk_config,
                 split_tp2=bool(args.split_tp2),
                 tp1_partial_exit_pct=args.tp1_partial_exit_pct,
+                stale_gtc_sessions=stale_gtc_sessions,
             )
 
     with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as client:
@@ -448,6 +455,7 @@ def _execute_with_optional_forseti(
             risk_config=risk_config,
             split_tp2=bool(args.split_tp2),
             tp1_partial_exit_pct=args.tp1_partial_exit_pct,
+            stale_gtc_sessions=stale_gtc_sessions,
         )
 
 

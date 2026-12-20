@@ -10,6 +10,7 @@ import pytest
 from app.db.models import EarningsEvent, Fundamental, PriceBar, TechnicalFeature
 from app.schemas.analyze import AnalyzeRequest
 from app.services.analyzer import analyze, analyze_request, validate_and_normalize_ticker
+from app.settings import get_settings
 
 
 def test_validate_and_normalize_ticker_uppercases_and_trims():
@@ -472,7 +473,13 @@ def test_analyze_risk_downgrade_preserves_checklist_score_and_missing_data(monke
         earnings_event=None,
     )
 
-    response = analyze("NVDA", today=date(2026, 1, 1))
+    monkeypatch.setenv("TP1_POLICY", "swing_high_60")
+    get_settings.cache_clear()
+    try:
+        response = analyze("NVDA", today=date(2026, 1, 1))
+    finally:
+        monkeypatch.delenv("TP1_POLICY", raising=False)
+        get_settings.cache_clear()
 
     assert response.decision == "watchlist"
     assert response.diagnosis is not None
