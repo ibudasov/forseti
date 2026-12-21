@@ -1637,7 +1637,12 @@
           "quantum",
           "robotics",
           "space",
-          "neocloud"
+          "neocloud",
+          "healthcare",
+          "financials",
+          "industrials",
+          "energy",
+          "consumer_staples"
         ],
         "title": "SectorTag",
         "type": "string"

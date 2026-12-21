@@ -1,10 +1,10 @@
 # Supported Universe & Sectors
 
-Forseti tracks a curated universe of **43 US-listed equities** (`USD`, `NASDAQ`/`NYSE`) defined in `app/ingestion/universe.py` and seeded idempotently into the `security` table via `seed_universe()`.
+Forseti tracks a curated universe of **68 US-listed equities** (`USD`, `NASDAQ`/`NYSE`) defined in `app/ingestion/universe.py` and seeded idempotently into the `security` table via `seed_universe()`.
 
-## Target Sectors (8)
+## Target Sectors (13)
 
-`SectorTag` in `app/db/models.py` enforces eight singular sector tags via the `ck_security_sector_tag` database constraint:
+`SectorTag` in `app/db/models.py` enforces thirteen singular sector tags via the `ck_security_sector_tag` database constraint:
 
 | `SectorTag` | Focus | Seeded count |
 | --- | --- | --- |
@@ -16,6 +16,29 @@ Forseti tracks a curated universe of **43 US-listed equities** (`USD`, `NASDAQ`/
 | `quantum` | Quantum hardware and quantum computing platforms | 5 |
 | `robotics` | Surgical, industrial, warehouse, and autonomous robotics | 5 |
 | `space` | Launch providers, lunar/orbital infrastructure, and space telecom/imagery | 5 |
+| `healthcare` | Pharmaceuticals, managed care, life-science tools, and biotechnology | 5 |
+| `financials` | Money-center banks, payment networks, asset managers, and insurance | 5 |
+| `industrials` | Heavy machinery, industrial automation, freight rail, and equipment rental | 5 |
+| `energy` | Integrated oil & gas, upstream exploration & production, and refining | 5 |
+| `consumer_staples` | Warehouse retail, household & personal products, and beverages | 5 |
+
+## Non-Thematic Sector Diversification (#329)
+
+To reduce single-factor correlation across high-beta thematic growth names, Forseti adds five uncorrelated non-thematic sectors (`healthcare`, `financials`, `industrials`, `energy`, `consumer_staples`) with 25 liquid US-incorporated equities (`USD`, `NASDAQ`/`NYSE`, domestic `10-K` / `10-Q` SEC filers reporting under `us-gaap`).
+
+### Inclusion Rationale
+
+- **High liquidity & primary US regulatory coverage**: Every addition is a widely traded large-cap domestic issuer filing Form `10-K`/`10-Q` with SEC EDGAR, ensuring reliable OHLCV history, fundamentals, and RAG filing extraction without changing ingestion timeouts or pipeline topology.
+- **Sector-news proxy coverage**: `SectorNewsIngestor.SECTOR_PROXY_TICKERS` maps each new sector to a liquid sector benchmark (`LLY`, `JPM`, `CAT`, `XOM`, `COST`).
+- **Existing universe immutability**: All 43 pre-existing entries keep their exact ticker, name, exchange, and `sector_tag`.
+
+| Sector | Tickers (5 each) |
+| --- | --- |
+| `healthcare` | `LLY`, `UNH`, `ABBV`, `TMO`, `VRTX` |
+| `financials` | `JPM`, `V`, `GS`, `BLK`, `PGR` |
+| `industrials` | `CAT`, `HON`, `DE`, `UNP`, `URI` |
+| `energy` | `XOM`, `CVX`, `COP`, `EOG`, `MPC` |
+| `consumer_staples` | `COST`, `PG`, `KO`, `PEP`, `CL` |
 
 ## Neocloud Inclusion & Overlap Rules
 
@@ -53,8 +76,8 @@ All eight `neocloud` entries are `NASDAQ`-listed in `USD`:
 
 Forseti keeps its entire analytical and risk pipeline **100% sector-agnostic**:
 
-- **Zero sector-specific overrides**: `app/services/analyzer.py`, `app/services/vetoes.py`, `app/services/checklist.py`, `app/services/risk.py`, `app/services/fundamental_context.py` (`EVIDENCE_QUESTIONS`), specialist analysts, `DecisionSynthesizer`, Critic/Guardrail, and conversational prompts contain no `neocloud`-specific exemptions or thresholds.
-- **Identical conservative behavior**: Missing price bars, missing or stale fundamentals, RSI/VIX vetoes, and failing checklist items produce the standard warnings, `watchlist`, or `no_trade` decisions identically for `neocloud` and all other sectors.
+- **Zero sector-specific overrides**: `app/services/analyzer.py`, `app/services/vetoes.py`, `app/services/checklist.py`, `app/services/risk.py`, `app/services/fundamental_context.py` (`EVIDENCE_QUESTIONS`), specialist analysts, `DecisionSynthesizer`, Critic/Guardrail, and conversational prompts contain no sector-specific exemptions or thresholds across any of the 13 `SectorTag` values.
+- **Identical conservative behavior**: Missing price bars, missing or stale fundamentals, RSI/VIX vetoes, and failing checklist items produce the standard warnings, `watchlist`, or `no_trade` decisions identically for `neocloud`, the 5 diversified non-thematic sectors, and all other sectors.
 
 ## Review Cadence & `is_active` Preservation Policy
 

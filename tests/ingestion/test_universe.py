@@ -58,6 +58,14 @@ EXPECTED_NEOCLOUD_TICKERS: set[str] = {
     "CIFR",
 }
 
+EXPECTED_DIVERSIFIED_SECTOR_TICKERS: dict[SectorTag, set[str]] = {
+    SectorTag.healthcare: {"LLY", "UNH", "ABBV", "TMO", "VRTX"},
+    SectorTag.financials: {"JPM", "V", "GS", "BLK", "PGR"},
+    SectorTag.industrials: {"CAT", "HON", "DE", "UNP", "URI"},
+    SectorTag.energy: {"XOM", "CVX", "COP", "EOG", "MPC"},
+    SectorTag.consumer_staples: {"COST", "PG", "KO", "PEP", "CL"},
+}
+
 
 def test_seed_universe_updates_existing_security_and_inserts_missing_ones(db_engine):
     with Session(db_engine) as session:
@@ -152,10 +160,10 @@ def test_ingest_vix_fetches_history_maps_rows_and_upserts_them(monkeypatch, db_e
     assert captured["rows"][0].vix == vix_module.Decimal("10.500")
 
 
-def test_universe_contains_43_tickers_with_8_neocloud_and_unchanged_existing_entries():
-    assert len(universe.UNIVERSE) == 43
+def test_universe_contains_68_tickers_across_13_sectors_with_unchanged_existing_entries():
+    assert len(universe.UNIVERSE) == 68
     by_ticker = {entry.ticker: entry for entry in universe.UNIVERSE}
-    assert len(by_ticker) == 43
+    assert len(by_ticker) == 68
 
     for ticker, expected_sector in EXPECTED_EXISTING_SECTOR_TAGS.items():
         assert by_ticker[ticker].sector_tag == expected_sector
@@ -164,17 +172,22 @@ def test_universe_contains_43_tickers_with_8_neocloud_and_unchanged_existing_ent
     assert {entry.ticker for entry in neocloud_entries} == EXPECTED_NEOCLOUD_TICKERS
     assert all(entry.exchange == "NASDAQ" for entry in neocloud_entries)
 
+    for sector, expected_tickers in EXPECTED_DIVERSIFIED_SECTOR_TICKERS.items():
+        sector_entries = [entry for entry in universe.UNIVERSE if entry.sector_tag == sector]
+        assert {entry.ticker for entry in sector_entries} == expected_tickers
+        assert all(entry.exchange in {"NASDAQ", "NYSE"} for entry in sector_entries)
+
 
 def test_seed_universe_is_idempotent_and_preserves_inactive_neocloud_security(db_engine):
     first_inserted = universe.seed_universe(db_engine)
     second_inserted = universe.seed_universe(db_engine)
 
-    assert first_inserted == 43
+    assert first_inserted == 68
     assert second_inserted == 0
 
     with Session(db_engine) as session:
         seeded = session.exec(select(Security)).all()
-        assert len(seeded) == 43
+        assert len(seeded) == 68
         assert all(row.currency == "USD" for row in seeded)
 
         neocloud_rows = {row.ticker: row for row in seeded if row.sector_tag == SectorTag.neocloud}

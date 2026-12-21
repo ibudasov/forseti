@@ -73,6 +73,41 @@
       "expected_case": "watchlist",
       "technical_archetype": "mixed_or_neutral",
       "notes": "Flagship pure-play US GPU neocloud benchmark (and SectorNewsIngestor proxy) added for 8-sector watchlist coverage."
+    },
+    {
+      "ticker": "LLY",
+      "sector": "healthcare",
+      "expected_case": "clear_trade",
+      "technical_archetype": "clean_uptrend",
+      "notes": "Large-cap healthcare benchmark (and SectorNewsIngestor proxy) added for 13-sector diversification coverage."
+    },
+    {
+      "ticker": "JPM",
+      "sector": "financials",
+      "expected_case": "watchlist",
+      "technical_archetype": "mixed_or_neutral",
+      "notes": "Large-cap financials benchmark (and SectorNewsIngestor proxy) added for 13-sector diversification coverage."
+    },
+    {
+      "ticker": "CAT",
+      "sector": "industrials",
+      "expected_case": "watchlist",
+      "technical_archetype": "mixed_or_neutral",
+      "notes": "Large-cap industrials benchmark (and SectorNewsIngestor proxy) added for 13-sector diversification coverage."
+    },
+    {
+      "ticker": "XOM",
+      "sector": "energy",
+      "expected_case": "watchlist",
+      "technical_archetype": "mixed_or_neutral",
+      "notes": "Large-cap energy benchmark (and SectorNewsIngestor proxy) added for 13-sector diversification coverage."
+    },
+    {
+      "ticker": "COST",
+      "sector": "consumer_staples",
+      "expected_case": "clear_trade",
+      "technical_archetype": "clean_uptrend",
+      "notes": "Large-cap consumer staples benchmark (and SectorNewsIngestor proxy) added for 13-sector diversification coverage."
     }
   ]
 }

@@ -179,18 +179,19 @@ class TestUniverseEndpointDatabase:
             rec_count = session.exec(select(func.count()).select_from(Recommendation)).one()
         assert rec_count == 0
 
-    def test_get_universe_returns_all_43_seeded_securities_including_8_neocloud(self, db_client, db_engine):
-        assert seed_universe(db_engine) == 43
+    def test_get_universe_returns_all_68_seeded_securities_across_13_sectors(self, db_client, db_engine):
+        assert seed_universe(db_engine) == 68
 
         response = db_client.get("/universe")
         assert response.status_code == 200
         body = response.json()
         validated = UniverseResponse(**body)
-        assert validated.universe_size == 43
+        assert validated.universe_size == 68
         neocloud_tickers = {
             item["ticker"] for item in body["items"] if item["sector_tag"] == SectorTag.neocloud.value
         }
         assert neocloud_tickers == {"CRWV", "NBIS", "WYFI", "IREN", "APLD", "CORZ", "WULF", "CIFR"}
+        assert {item["sector_tag"] for item in body["items"]} == {sector.value for sector in SectorTag}
 
 
 class TestConversationalOpenAPISnapshot:
@@ -238,7 +239,8 @@ class TestConversationalOpenAPISnapshot:
         assert "account_size_eur" in spec["components"]["schemas"]["ScreeningResponse"]["properties"]
         sector_enum = spec["components"]["schemas"]["SectorTag"]["enum"]
         assert "neocloud" in sector_enum
-        assert len(sector_enum) == 8
+        assert set(sector_enum) == {sector.value for sector in SectorTag}
+        assert len(sector_enum) == 13
 
     def test_openapi_snapshot_has_no_dangling_refs_or_unreferenced_schemas(self):
         spec = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
