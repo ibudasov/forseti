@@ -1897,3 +1897,44 @@ def test_simulator_r_multiple_and_fx_parity_with_risk_engine():
     assert trade.take_profit_2 == risk_levels.take_profit_2
     assert trade.risk_reward == risk_levels.risk_reward
     assert trade.shares == risk_levels.shares
+
+
+@pytest.mark.parametrize("sma_50_value", [Decimal("121.00"), Decimal("125.00"), None])
+def test_simulator_skips_pullback_or_missing_sma50_even_with_high_score(sma_50_value: Optional[Decimal]) -> None:
+    dates = _weekday_dates(date(2025, 1, 2), 215)
+    signal_idx = 205
+    bars = _seed_signal_bars_with_high_tp1(dates, signal_idx=signal_idx, spike_high=Decimal("140.00"))
+    sig_close = Decimal(str(bars[signal_idx].close))
+    limit_px = (sig_close * Decimal("1.02")).quantize(Decimal("0.01"))
+    bars[signal_idx + 1] = PriceBar(
+        security_id=1,
+        bar_date=dates[signal_idx + 1],
+        open=limit_px,
+        high=limit_px + Decimal("1.00"),
+        low=limit_px - Decimal("1.00"),
+        close=limit_px + Decimal("0.50"),
+        volume=1_500_000,
+    )
+    pullback_feature = TechnicalFeature(
+        security_id=1,
+        as_of_date=dates[signal_idx],
+        rsi_14=Decimal("55.0000"),
+        sma_50=sma_50_value,
+        sma_200=sig_close - Decimal("10.00"),
+        volume_trend=Decimal("1.5000"),
+    )
+    data = _make_ticker_data(
+        ticker="PULL",
+        bars=bars,
+        features={dates[signal_idx]: pullback_feature},
+        earnings=[EarningsEvent(security_id=1, report_date=dates[signal_idx] + timedelta(days=90), confirmed=True)],
+        fundamentals=[_make_healthy_fundamental(1, dates[0])],
+    )
+    dataset = _make_dataset(
+        start_date=dates[signal_idx],
+        as_of_date=dates[signal_idx + 2],
+        tickers_data=[data],
+    )
+    res = run_walk_forward_simulation(dataset, BacktestStrategyConfig())
+    assert res.metrics.total_trades == 0
+    assert res.trades == []

@@ -15,10 +15,11 @@ The stage vocabulary is fixed:
   `no_earnings_data`)
 - `hard_veto`: veto rule identifiers such as `earnings_too_close` and
   `rsi_overbought`
-- `checklist`: `score_below_watchlist`, `score_below_trade`, or
-  `checklist_passed`; the underlying checks are `revenue_growth`, `fcf`,
-  `debt_to_equity`, `eps_trend`, `close_vs_sma50`, `close_vs_sma200`,
-  `rsi_healthy`, `volume_trend`, and `vix_calm`
+- `checklist`: `score_below_watchlist`, `score_below_trade`, `below_sma50`
+  (when score >= 8/11 but `close <= sma_50` or `sma_50` is missing, capped at
+  `watchlist`), or `checklist_passed`; the underlying checks are
+  `revenue_growth`, `fcf`, `debt_to_equity`, `eps_trend`, `close_vs_sma50`,
+  `close_vs_sma200`, `rsi_healthy`, `volume_trend`, and `vix_calm`
 - `risk_math`: risk downgrade identifiers
 
 The compact form is always one line and at most 200 characters:

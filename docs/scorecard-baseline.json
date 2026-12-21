@@ -44,7 +44,7 @@
     "hard_veto/rsi_overbought": 1,
     "passed": 1
   },
-  "engine_version": "v1.rules.0",
+  "engine_version": "v1.rules.1",
   "failed_count": 0,
   "no_trade_count": 2,
   "trade_count": 1,

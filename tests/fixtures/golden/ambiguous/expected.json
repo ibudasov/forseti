@@ -6,7 +6,7 @@
   "risk_reward": null,
   "position_size_eur": null,
   "confidence": 0.95,
-  "engine_version": "v1.rules.0",
+  "engine_version": "v1.rules.1",
   "warnings": ["stale_price_data"],
   "reasons": [
     "revenue_growth: revenue_growth: 0.28 > 0.15 min",

@@ -107,7 +107,7 @@ class TestAnalyzeEndpoint:
         body = response.json()
         assert body["ticker"] == "NVDA"
         assert body["decision"] in ("trade", "watchlist", "no_trade")
-        assert body["engine_version"] == "v1.rules.0"
+        assert body["engine_version"] == "v1.rules.1"
         assert body["trace_id"]
         assert "confidence" in body
         assert "reasons" in body

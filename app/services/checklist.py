@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 from app.db.models import Fundamental, PriceBar, TechnicalFeature
 from app.domain.fundamentals import (
@@ -31,6 +31,11 @@ class ChecklistResult:
     rule_id: str
     points: int
     detail: str
+
+
+def has_short_term_uptrend(checklist_results: Sequence[ChecklistResult]) -> bool:
+    """Return True iff the deterministic close > sma_50 checklist rule passed."""
+    return any(result.rule_id == "close_vs_sma50" for result in checklist_results)
 
 
 def _passed_checklist_results(rule_results) -> tuple[int, List[ChecklistResult]]:

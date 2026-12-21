@@ -21,7 +21,7 @@
           "rule_id": "checklist_passed",
           "stage": "checklist"
         },
-        "engine_version": "v1.rules.0",
+        "engine_version": "v1.rules.1",
         "entry_range": [
           174.44,
           181.56
