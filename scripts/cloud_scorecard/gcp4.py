@@ -1,6 +1,7 @@
 """GCP-4 checks: private API access, runtime configuration and traffic."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import subprocess
@@ -13,6 +14,7 @@ from scripts.cloud_scorecard.model import Check, Cost, Outcome
 
 GROUP = "GCP-4"
 SERVICE_NAME = "forseti-api"
+DEFAULT_HTTP_TIMEOUT_SECONDS = 30
 EXPECTED_ENVIRONMENT = {
     "APP_ENV": "cloud",
     "LOG_FORMAT": "json",
@@ -144,17 +146,22 @@ def _identity_token(audience: str) -> str:
     return token
 
 
-def _http_get(url: str, identity_token: str | None = None) -> tuple[int, str]:
+def _http_get(
+    url: str,
+    identity_token: str | None = None,
+    timeout: float = DEFAULT_HTTP_TIMEOUT_SECONDS,
+) -> tuple[int, str]:
     headers = {}
     if identity_token:
         headers["Authorization"] = f"Bearer {identity_token}"
     request = Request(url, headers=headers)
     try:
-        with urlopen(request, timeout=30) as response:
-            return response.status, response.read().decode("utf-8")
-    except HTTPError as error:
-        return error.code, error.read().decode("utf-8")
-    except (OSError, URLError, TimeoutError) as error:
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                return response.status, response.read().decode("utf-8")
+        except HTTPError as error:
+            return error.code, error.read().decode("utf-8")
+    except (http.client.HTTPException, OSError, URLError, TimeoutError, UnicodeDecodeError) as error:
         raise CloudQueryError("Cloud Run API request failed") from error
 
 

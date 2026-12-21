@@ -697,6 +697,149 @@ class TestApiRuntime:
         assert outcome.status is Status.FAIL
         assert "expected 403" in outcome.detail
 
+    def test_http_get_uses_default_timeout_and_optional_bearer_token(self, monkeypatch):
+        seen: list[tuple[Request, float]] = []
+
+        class _FakeResponse:
+            status = 200
+
+            def __init__(self, body: bytes) -> None:
+                self._body = body
+
+            def __enter__(self) -> "_FakeResponse":
+                return self
+
+            def __exit__(self, *_args: Any) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return self._body
+
+        def fake_urlopen(request: Request, timeout: float) -> _FakeResponse:
+            seen.append((request, timeout))
+            return _FakeResponse(b'{"ok":true}')
+
+        monkeypatch.setattr(gcp4, "urlopen", fake_urlopen)
+
+        assert gcp4._http_get("https://forseti-api.example.invalid/live") == (200, '{"ok":true}')
+        assert gcp4._http_get("https://forseti-api.example.invalid/health", "secret-token") == (200, '{"ok":true}')
+        assert len(seen) == 2
+        assert seen[0][1] == gcp4.DEFAULT_HTTP_TIMEOUT_SECONDS == 30
+        assert "Authorization" not in seen[0][0].headers
+        assert seen[1][1] == gcp4.DEFAULT_HTTP_TIMEOUT_SECONDS == 30
+        assert seen[1][0].headers["Authorization"] == "Bearer secret-token"
+
+    def test_http_get_passes_explicit_timeout(self, monkeypatch):
+        seen_timeouts: list[float] = []
+
+        class _FakeResponse:
+            status = 200
+
+            def __enter__(self) -> "_FakeResponse":
+                return self
+
+            def __exit__(self, *_args: Any) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return b"ok"
+
+        def fake_urlopen(_request: Request, timeout: float) -> _FakeResponse:
+            seen_timeouts.append(timeout)
+            return _FakeResponse()
+
+        monkeypatch.setattr(gcp4, "urlopen", fake_urlopen)
+
+        assert gcp4._http_get("https://forseti-api.example.invalid/diagnostics/universe", "tok", timeout=120) == (200, "ok")
+        assert seen_timeouts == [120]
+
+    def test_http_get_returns_http_error_status_and_body(self, monkeypatch):
+        def raise_403(request: Request, timeout: float) -> None:
+            assert timeout == gcp4.DEFAULT_HTTP_TIMEOUT_SECONDS
+            raise HTTPError(request.full_url, 403, "Forbidden", {}, io.BytesIO(b"denied"))
+
+        monkeypatch.setattr(gcp4, "urlopen", raise_403)
+
+        assert gcp4._http_get("https://forseti-api.example.invalid/live") == (403, "denied")
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            TimeoutError("timed out at https://forseti-api.example.invalid"),
+            URLError("https://forseti-api.example.invalid/secret-token"),
+            http.client.IncompleteRead(b"partial-secret"),
+            UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid"),
+        ],
+    )
+    def test_http_get_wraps_network_and_decode_errors_without_leaking_url_or_token(self, monkeypatch, exc):
+        def fail_urlopen(_request: Request, timeout: float) -> None:
+            raise exc
+
+        monkeypatch.setattr(gcp4, "urlopen", fail_urlopen)
+
+        with pytest.raises(CloudQueryError) as error:
+            gcp4._http_get("https://forseti-api.example.invalid/diagnostics/universe", "super-secret-id-token")
+
+        assert str(error.value) == "Cloud Run API request failed"
+        assert "forseti-api.example.invalid" not in str(error.value)
+        assert "super-secret-id-token" not in str(error.value)
+
+    def test_http_get_wraps_truncated_http_error_body(self, monkeypatch):
+        class _BrokenBody(io.BytesIO):
+            def read(self, _size: int | None = -1) -> bytes:
+                raise http.client.IncompleteRead(b"partial")
+
+        def raise_truncated_502(request: Request, timeout: float) -> None:
+            raise HTTPError(request.full_url, 502, "Bad Gateway", {}, _BrokenBody())
+
+        monkeypatch.setattr(gcp4, "urlopen", raise_truncated_502)
+
+        with pytest.raises(CloudQueryError, match="Cloud Run API request failed") as error:
+            gcp4._http_get("https://forseti-api.example.invalid/diagnostics/universe", "secret-token")
+
+        assert "forseti-api.example.invalid" not in str(error.value)
+        assert "secret-token" not in str(error.value)
+
+    def test_http_get_wraps_invalid_utf8_http_error_body(self, monkeypatch):
+        def raise_invalid_utf8_502(request: Request, timeout: float) -> None:
+            raise HTTPError(request.full_url, 502, "Bad Gateway", {}, io.BytesIO(b"\xff\xfe\xfd"))
+
+        monkeypatch.setattr(gcp4, "urlopen", raise_invalid_utf8_502)
+
+        with pytest.raises(CloudQueryError, match="Cloud Run API request failed") as error:
+            gcp4._http_get("https://forseti-api.example.invalid/diagnostics/universe", "secret-token")
+
+        assert "forseti-api.example.invalid" not in str(error.value)
+        assert "secret-token" not in str(error.value)
+
+    def test_http_get_wraps_slow_socket_timeout_without_leaking(self):
+        import http.server
+        import threading
+        import time
+
+        class _SlowHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                time.sleep(0.2)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SlowHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with pytest.raises(CloudQueryError, match="Cloud Run API request failed") as error:
+                gcp4._http_get(f"http://127.0.0.1:{port}/diagnostics/universe", "secret-token", timeout=0.02)
+            assert f"127.0.0.1:{port}" not in str(error.value)
+            assert "secret-token" not in str(error.value)
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 class TestObservability:
     def test_requires_all_log_metrics_enabled(self):
@@ -1688,11 +1831,18 @@ class TestGcp5Checks:
             },
             "blocked_by": {"passed": 3},
         }
+        seen_timeouts: list[float | None] = []
+
+        def fake_http_get(url: str, token: str | None = None, timeout: float | None = None) -> tuple[int, str]:
+            seen_timeouts.append(timeout)
+            return 200, json.dumps(payload)
+
         monkeypatch.setattr(gcp4, "_identity_token", lambda audience: "token")
-        monkeypatch.setattr(gcp4, "_http_get", lambda url, token=None: (200, json.dumps(payload)))
+        monkeypatch.setattr(gcp4, "_http_get", fake_http_get)
 
         outcome = gcp5.check_universe_coverage(environment({API_SERVICE: api_service()}))
 
+        assert seen_timeouts == [gcp5.UNIVERSE_DIAGNOSTICS_TIMEOUT_SECONDS]
         assert outcome.status is Status.PASS
         assert "universe=20" in outcome.detail
         assert "200+ bars=18/20" in outcome.detail
@@ -1705,16 +1855,58 @@ class TestGcp5Checks:
             "coverage": {"tickers_with_200_bars": 0},
             "blocked_by": {"passed": 0},
         }
+        seen_timeouts: list[float | None] = []
+
+        def fake_http_get(url: str, token: str | None = None, timeout: float | None = None) -> tuple[int, str]:
+            seen_timeouts.append(timeout)
+            return 200, json.dumps(payload)
+
         monkeypatch.setattr(gcp4, "_identity_token", lambda audience: "token")
-        monkeypatch.setattr(gcp4, "_http_get", lambda url, token=None: (200, json.dumps(payload)))
+        monkeypatch.setattr(gcp4, "_http_get", fake_http_get)
 
         outcome = gcp5.check_universe_coverage(environment({API_SERVICE: api_service()}))
 
+        assert seen_timeouts == [gcp5.UNIVERSE_DIAGNOSTICS_TIMEOUT_SECONDS]
         assert outcome.status is Status.FAIL
         assert "no tickers have 200+ price bars" in outcome.detail
 
     def test_universe_coverage_pending_when_service_missing(self):
         assert gcp5.check_universe_coverage(environment({API_SERVICE: None})).status is Status.PENDING
+
+    def test_universe_coverage_propagates_cloud_query_error_on_timeout_or_failure(self, monkeypatch):
+        monkeypatch.setattr(gcp4, "_identity_token", lambda audience: "token")
+
+        def fail_http_get(url: str, token: str | None = None, timeout: float | None = None) -> tuple[int, str]:
+            assert timeout == gcp5.UNIVERSE_DIAGNOSTICS_TIMEOUT_SECONDS
+            raise CloudQueryError("Cloud Run API request failed")
+
+        monkeypatch.setattr(gcp4, "_http_get", fail_http_get)
+
+        with pytest.raises(CloudQueryError, match="Cloud Run API request failed"):
+            gcp5.check_universe_coverage(environment({API_SERVICE: api_service()}))
+
+    @pytest.mark.parametrize(
+        ("response", "expected_fragment"),
+        [
+            ((503, "unavailable"), "returned HTTP 503"),
+            ((200, "{not json"), "was not valid JSON"),
+            ((200, "[]"), "was not a JSON object"),
+            ((200, "null"), "was not a JSON object"),
+            ((200, '"ok"'), "was not a JSON object"),
+            (
+                (200, json.dumps({"universe_size": 0, "coverage": {}, "blocked_by": {}})),
+                "active universe is empty",
+            ),
+        ],
+    )
+    def test_universe_coverage_fails_on_invalid_or_empty_responses(self, monkeypatch, response, expected_fragment):
+        monkeypatch.setattr(gcp4, "_identity_token", lambda audience: "token")
+        monkeypatch.setattr(gcp4, "_http_get", lambda _url, _token=None, timeout=None: response)
+
+        outcome = gcp5.check_universe_coverage(environment({API_SERVICE: api_service()}))
+
+        assert outcome.status is Status.FAIL
+        assert expected_fragment in outcome.detail
 
 
 REASONING_ENGINES = ("projects", PROJECT, "locations", "europe-west4", "reasoningEngines")
