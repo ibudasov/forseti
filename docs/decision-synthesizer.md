@@ -81,8 +81,9 @@ Invariants `synthesizer_step_zero_tokens_in_typed_mode` and
 invariants. The synthesizer evaluation report adds scorecard lines for fallback
 memos served and rejected memos without a fallback (must be 0).
 
-The repository keeps no OpenAPI snapshot file; the `/openapi.json` schema for `memo`
-is asserted in `tests/test_synthesizer_api.py`.
+The `/openapi.json` schema for `memo` is asserted directly in
+`tests/test_synthesizer_api.py` (while `conversational_agent/openapi.json`
+stores the subset exported for the conversational agent).
 
 ### Rollout
 

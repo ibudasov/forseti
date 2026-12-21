@@ -1,7 +1,7 @@
 # Cloud Run via `make cloud-proxy`: http://127.0.0.1:8080
 # Local dev (`make up`): http://localhost:8000
 @baseUrl = http://127.0.0.1:8080
-@symbol = MSFT  
+@symbol = MSFT
 @runId = replace-with-run-id
 
 ### Analyze a ticker (uses latest available data)
@@ -14,7 +14,7 @@ Content-Type: application/json
   "ticker": "{{symbol}}"
 }
 
-### Demo ticker 1: NVDA
+### Demo ticker 1: AMD
 POST {{baseUrl}}/analyze?include_trace=true
 Content-Type: application/json
 
@@ -22,7 +22,7 @@ Content-Type: application/json
   "ticker": "AMD"
 }
 
-### Demo ticker 2: LMT
+### Demo ticker 2: PLTR
 POST {{baseUrl}}/analyze?include_trace=true
 Content-Type: application/json
 

@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from sqlmodel import select
+from sqlmodel import col, select
 
 from app.db.models import AgentRun, AgentRunStep
 from app.db.session import get_engine, get_session
@@ -112,8 +112,8 @@ def _load_shadow_runs(*, limit: int) -> list[AgentRun]:
     engine = get_engine(os.environ.get("DATABASE_URL"))
     statement = (
         select(AgentRun)
-        .where(AgentRun.critic_effect.is_not(None))
-        .order_by(AgentRun.created_at.desc())
+        .where(col(AgentRun.critic_effect).is_not(None))
+        .order_by(col(AgentRun.created_at).desc())
         .limit(limit)
     )
     with get_session(engine) as session:
@@ -125,7 +125,7 @@ def _load_shadow_steps(run_ids: list[str]) -> list[AgentRunStep]:
         return []
     engine = get_engine(os.environ.get("DATABASE_URL"))
     statement = select(AgentRunStep).where(
-        AgentRunStep.run_id.in_(run_ids),
+        col(AgentRunStep.run_id).in_(run_ids),
         AgentRunStep.agent_name == "critic_guardrail",
     )
     with get_session(engine) as session:

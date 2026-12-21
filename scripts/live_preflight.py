@@ -117,10 +117,11 @@ def run_preflight(
     critic_mode: str,
     generated_at: datetime | None = None,
 ) -> dict[str, Any]:
-    report = {
+    runs: list[dict[str, Any]] = []
+    report: dict[str, Any] = {
         "generated_at": (generated_at or datetime.now(timezone.utc)).isoformat(),
         "model_name": model_name,
-        "runs": [],
+        "runs": runs,
     }
     for ticker in tickers:
         request = AnalyzeRequest(ticker=ticker)

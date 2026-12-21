@@ -39,4 +39,4 @@ VIX is a **market-wide** input (not per-ticker). Forseti ingests daily `^VIX` cl
 
 ## Why `/screening` can show all `no_trade`
 
-Because `^VIX` is shared across all 35 active tickers, whenever the latest ingested `^VIX` close exceeds `30`, `GET /screening` returns `trade: 0`, `watchlist: 0`, and `no_trade: 35` with `rule_id: "vix_panic_regime"`. This is intentional capital-preservation behavior, not an ingestion or API failure.
+Because `^VIX` is shared across all 68 active tickers, whenever the latest ingested `^VIX` close exceeds `30`, `GET /screening` returns `trade: 0`, `watchlist: 0`, and `no_trade: 68` with `rule_id: "vix_panic_regime"`. This is intentional capital-preservation behavior, not an ingestion or API failure.

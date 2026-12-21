@@ -27,9 +27,9 @@ import sys
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
-from sqlmodel import select
+from sqlmodel import col, select
 
 from app.db.models import AgentRun, PriceBar, Security
 from app.db.session import get_engine, get_session
@@ -136,7 +136,7 @@ def _anchor_index(bars: Sequence[Bar], as_of_date: date) -> Optional[int]:
 
 def build_backtest_report(
     records: Sequence[ShadowRunRecord],
-    bars_by_ticker: dict[str, Sequence[Bar]],
+    bars_by_ticker: Mapping[str, Sequence[Bar]],
     *,
     horizon_trading_days: int = DEFAULT_HORIZON_TRADING_DAYS,
 ) -> BacktestReport:
@@ -217,8 +217,8 @@ def load_shadow_records(engine: Any, *, limit: int = 500) -> list[ShadowRunRecor
     """
     statement = (
         select(AgentRun)
-        .where(AgentRun.technical_agent_effect.is_not(None))
-        .order_by(AgentRun.created_at.desc())
+        .where(col(AgentRun.technical_agent_effect).is_not(None))
+        .order_by(col(AgentRun.created_at).desc())
         .limit(limit)
     )
     with get_session(engine) as session:
@@ -250,7 +250,7 @@ def load_bars_by_ticker(engine: Any, tickers: Sequence[str]) -> dict[str, list[B
             select(PriceBar)
             .join(Security)
             .where(Security.ticker == normalized_ticker)
-            .order_by(PriceBar.bar_date.asc())
+            .order_by(col(PriceBar.bar_date).asc())
         )
         with get_session(engine) as session:
             rows = session.exec(statement).all()

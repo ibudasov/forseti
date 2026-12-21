@@ -17,9 +17,11 @@ reported as `unpriced`.
 | Query embeddings at analysis time | `VertexAIEmbeddingClient.usage` (`EmbeddingUsage.characters`), delta per run | Yes (`query_embeddings` line) |
 | Ingestion embeddings | Same counter; `ingest_ticker_with_cost()` returns `IngestionSummary.embedding_cost` | Yes, per ingestion |
 
-`MockEmbeddingClient` is never billed. Specialists and the Decision Synthesizer
-use `GEMINI_MODEL`, the Critic (`critic_guardrail`) uses `CRITIC_MODEL`
-(`trace_cost.model_for_agent`, default `gemini-4-hydrogen` with
+`MockEmbeddingClient` is never billed. Specialists (`FundamentalAnalyst` and
+`TechnicalAnalyst`) use `GEMINI_MODEL`, the Decision Synthesizer
+(`decision_synthesizer`) uses `SYNTHESIZER_MODEL` (default `gemini-4-hydrogen`
+with `SYNTHESIZER_THINKING_LEVEL=LOW`), the Critic (`critic_guardrail`) uses
+`CRITIC_MODEL` (`trace_cost.model_for_agent`, default `gemini-4-hydrogen` with
 `CRITIC_THINKING_LEVEL=LOW`), and post-hoc Component/System/Calibration LLM
 judges use `JUDGE_MODEL` (default `gemini-4-neon` with
 `JUDGE_THINKING_LEVEL=LOW`; low thinking budget reduces judge latency and
@@ -43,7 +45,7 @@ via `app/services/vertex_genai.py` for higher availability (explicit `eu` /
   `priced`, `partially_priced` or `unpriced`. An unknown model logs one
   `pricing_missing:<model>` warning per process.
 * `check_pricing_coverage(settings)` runs at API startup and logs an ERROR (not
-  fatal) when `GEMINI_MODEL`, `CRITIC_MODEL`, `JUDGE_MODEL`, or `EMBEDDING_MODEL`
+  fatal) when `GEMINI_MODEL`, `SYNTHESIZER_MODEL`, `CRITIC_MODEL`, `JUDGE_MODEL`, or `EMBEDDING_MODEL`
   has no catalog entry.
 * `app/services/token_pricing.py` keeps its public functions as wrappers.
 * `MODEL_PRICING_USD_PER_MILLION` is an optional env override for experiments
