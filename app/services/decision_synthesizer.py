@@ -512,10 +512,23 @@ def build_decision_synthesizer_prompt(request: DecisionSynthesisRequest) -> str:
         )
     failed_technical_guidance = _render_failed_technical_guidance(request)
     revision_routing_guidance = _render_revision_routing_guidance(request)
+    if request.allowed_decisions == [request.baseline_decision]:
+        authority_guidance = (
+            f"The incoming decision is authoritative and locked at '{request.baseline_decision}': "
+            f"you MUST explain that decision (`proposed_decision` MUST equal '{request.baseline_decision}') "
+            "and may preserve or lower confidence (up to max_confidence), never promote either and never "
+            "propose a lower decision. "
+        )
+    else:
+        authority_guidance = (
+            "The deterministic baseline is authoritative: you may preserve or downgrade its decision and "
+            "confidence, never promote either. If you propose a lower decision than baseline_decision, "
+            "key_risks MUST include at least one cited item explaining the downgrade. "
+        )
     return (
         "You are the Decision Synthesizer for Forseti. Return JSON only, matching the supplied schema.\n"
-        "The deterministic baseline is authoritative: you may preserve or downgrade its decision and "
-        "confidence, never promote either. Never change, recompute, or emit money, price, risk, or time-stop "
+        f"{authority_guidance}"
+        "Never change, recompute, or emit money, price, risk, or time-stop "
         "fields. The deterministic risk block is rendered separately from the supplied rule outputs.\n"
         "Section requirements:\n"
         "- thesis: Keep the thesis concise and qualitative; do not include raw numbers or deterministic "
@@ -624,6 +637,8 @@ def _memo_content_reason_codes(
         reason_codes.append("ungrounded_technical_claim")
     if _unresolved_unsupported_claim_issues(response, request):
         reason_codes.append("unresolved_unsupported_claim")
+    if _downgrade_missing_cited_risk(response, request):
+        reason_codes.append("downgrade_requires_cited_risk")
     if check_memo_decision_labels(_memo_prose(response), response.proposed_decision):
         reason_codes.append("decision_label_mismatch")
     deterministic_response = _baseline_response(request)
@@ -633,6 +648,22 @@ def _memo_content_reason_codes(
     )):
         reason_codes.append("numeric_risk_mismatch")
     return reason_codes
+
+
+def _downgrade_missing_cited_risk(
+    response: DecisionMemoResponse,
+    request: DecisionSynthesisRequest,
+) -> bool:
+    if (
+        response.proposed_decision == request.baseline_decision
+        or response.proposed_decision not in request.allowed_decisions
+        or _DECISION_RANK[response.proposed_decision] >= _DECISION_RANK[request.baseline_decision]
+    ):
+        return False
+    return not any(
+        item.metric_ids or item.chunk_ids or item.warning_codes
+        for item in response.key_risks
+    )
 
 
 def _is_technical_sma_rsi_rule_reason(reason: str) -> bool:
@@ -1779,6 +1810,17 @@ def _memo_content_feedback_lines(
     response: DecisionMemoResponse | None,
 ) -> list[str]:
     lines: list[str] = []
+    if "decision_not_allowed" in reason_codes:
+        allowed = ", ".join(_sanitize_retry_token(d) for d in request.allowed_decisions)
+        lines.append(
+            f"- proposed_decision must be one of [{allowed}]; explain "
+            f"'{_sanitize_retry_token(request.baseline_decision)}' without changing the decision."
+        )
+    if "downgrade_requires_cited_risk" in reason_codes:
+        lines.append(
+            "- Downgrading below baseline_decision requires at least one cited item in key_risks "
+            "(citing valid metric_ids, chunk_ids, or warning_codes from known_*)."
+        )
     if "decision_label_mismatch" in reason_codes:
         lines.append(_decision_label_mismatch_feedback_line(response))
     lines.extend(

@@ -481,3 +481,42 @@ def test_memo_claim_mismatch_restores_baseline_and_evaluates_post_revision_polic
     assert effect.final_decision == "watchlist"
     assert effect.final_confidence == 0.55
     assert "guardrail_rejected: memo_claim_mismatch" in effect.reason_codes
+
+
+def test_apply_critic_policy_uses_pre_critic_baseline_for_attribution_and_policy_baseline_for_restore():
+    pre_critic_baseline = _baseline(decision="watchlist", confidence=0.60)
+    policy_baseline = _baseline(decision="trade", confidence=0.80)
+
+    accept_effect = apply_critic_policy(
+        mode="enforced",
+        response=_response(decision="watchlist", confidence=0.60),
+        request=_request(),
+        baseline=pre_critic_baseline,
+        policy_baseline=policy_baseline,
+        critique_result=_critique_result(verdict="accept", penalty=0.05),
+        deterministic_objections=[],
+    )
+    assert accept_effect.baseline_decision == "watchlist"
+    assert accept_effect.final_decision == "watchlist"
+    assert accept_effect.decision_changed is False
+    assert accept_effect.applied_confidence_penalty == pytest.approx(0.05)
+
+    restore_effect = apply_critic_policy(
+        mode="enforced",
+        response=_response(decision="watchlist", confidence=0.60),
+        request=_request(),
+        baseline=pre_critic_baseline,
+        policy_baseline=policy_baseline,
+        critique_result=_critique_result(),
+        deterministic_objections=[
+            _deterministic_objection(
+                "internal_inconsistency",
+                "high",
+                warning_codes=["decision_upgrade:watchlist:trade"],
+            )
+        ],
+    )
+    assert restore_effect.baseline_decision == "watchlist"
+    assert restore_effect.final_decision == "trade"
+    assert restore_effect.final_confidence == 0.80
+    assert restore_effect.decision_changed is True

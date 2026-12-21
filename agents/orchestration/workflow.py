@@ -49,6 +49,7 @@ from agents.orchestration.constants import (
     RUN_ID_KEY,
     SPECIALIST_POLICY_FOLD_NAME,
     SUPPLEMENTAL_EVIDENCE_CHUNKS_KEY,
+    SYNTHESIZER_EFFECT_KEY,
     TECHNICAL_ASSESSMENT_KEY,
     TECHNICAL_ASSESSMENT_LATENCY_MS_KEY,
     TECHNICAL_CONTEXT_LATENCY_MS_KEY,
@@ -163,6 +164,7 @@ class _TypedSynthesisRun:
 
     request: DecisionSynthesisRequest
     results: list[DecisionMemoResult]
+    state_effect: SynthesizerEffect | None = None
 
     @property
     def result(self) -> DecisionMemoResult:
@@ -181,13 +183,26 @@ class _TypedSynthesisRun:
         return [response.thesis, *(item.claim for item in items)]
 
     def effect(self, final_decision: Literal["trade", "watchlist", "no_trade"]) -> SynthesizerEffect:
+        if self.state_effect is not None:
+            return self.state_effect
         validation_failures = [code for result in self.results for code in result.validation.reason_codes]
+        baseline_decision = self.request.baseline_decision
+        decision_changed = final_decision != baseline_decision
+        downgrade_reason_codes = (
+            list(dict.fromkeys([*self.request.revision_objection_ids, *validation_failures]))
+            or ["synthesizer_downgrade"]
+            if decision_changed
+            else []
+        )
         return SynthesizerEffect(
             contract="typed",
             prompt_version=self.result.prompt_version,
             fallback_used=any(result.used_fallback for result in self.results),
+            baseline_decision=baseline_decision,
             proposed_decision=self.results[0].response.proposed_decision,
             final_decision=final_decision,
+            decision_changed=decision_changed,
+            downgrade_reason_codes=downgrade_reason_codes,
             validation_failures=list(dict.fromkeys(validation_failures)),
             memo_hash=memo_hash(self.memo()),
         )
@@ -1297,7 +1312,8 @@ class AgenticAnalysisWorkflow:
         if initial_memo_result is not None and initial_memo_result != final_memo_result:
             results.append(initial_memo_result)
         results.append(final_memo_result)
-        return _TypedSynthesisRun(request=synth_request, results=results)
+        state_effect = read_state_model(state, SYNTHESIZER_EFFECT_KEY, SynthesizerEffect)
+        return _TypedSynthesisRun(request=synth_request, results=results, state_effect=state_effect)
 
     @staticmethod
     def _record_degraded_adk_event(
@@ -1534,6 +1550,7 @@ class AgenticAnalysisWorkflow:
         revision_targets: Sequence[CritiqueRevisionTarget] = (),
         typed_synthesis: _TypedSynthesisRun | None = None,
         typed_request: DecisionSynthesisRequest | None = None,
+        lock_to_response_decision: bool = False,
         **_: Any,
     ) -> _DecisionRevisionResult:
         return self._request_typed_synthesis_revision(
@@ -1544,6 +1561,7 @@ class AgenticAnalysisWorkflow:
             critic_objections=critic_objections,
             revision_objection_ids=revision_objection_ids,
             revision_targets=revision_targets,
+            lock_to_response_decision=lock_to_response_decision,
         )
 
     def _request_typed_synthesis_revision(
@@ -1556,6 +1574,7 @@ class AgenticAnalysisWorkflow:
         critic_objections: Sequence[CritiqueObjection] = (),
         revision_objection_ids: Sequence[str] = (),
         revision_targets: Sequence[CritiqueRevisionTarget] = (),
+        lock_to_response_decision: bool = False,
     ) -> _DecisionRevisionResult:
         previous_request = typed_request or (
             typed_synthesis.request if typed_synthesis is not None else None
@@ -1574,6 +1593,8 @@ class AgenticAnalysisWorkflow:
             revision_targets=revision_targets,
             cross_domain_tension=previous_request.cross_domain_tension,
             supplemental_evidence_chunks=previous_request.supplemental_evidence_chunks,
+            known_metric_ids=previous_request.known_metric_ids,
+            lock_to_response_decision=lock_to_response_decision,
         )
         started_at = time.monotonic()
         result = self._typed_synthesizer().synthesize(revision_request)

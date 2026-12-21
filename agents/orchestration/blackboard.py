@@ -84,7 +84,12 @@ from app.schemas.technicals import (
 from app.schemas.tension import CrossDomainTension
 from app.services.analyzer import analyze_request
 from app.services.critic import Critic
-from app.services.critic_policy import apply_critic_policy, evaluate_post_revision_policy
+from app.services.critic_policy import (
+    apply_critic_policy,
+    evaluate_post_revision_policy,
+    has_force_no_trade_objection,
+    is_strict_downgrade,
+)
 from app.services.critic_rules import evaluate_deterministic_objections
 from app.services.critique_context import (
     build_analyst_views,
@@ -520,6 +525,7 @@ def _default_request_synthesis_revision(
     revision_objection_ids: Sequence[str] = (),
     revision_targets: Sequence[CritiqueRevisionTarget] = (),
     typed_request: DecisionSynthesisRequest | None = None,
+    lock_to_response_decision: bool = False,
     **_: Any,
 ) -> _DecisionRevisionResult:
     del ticker, request, baseline
@@ -538,6 +544,7 @@ def _default_request_synthesis_revision(
         cross_domain_tension=typed_request.cross_domain_tension,
         supplemental_evidence_chunks=typed_request.supplemental_evidence_chunks,
         known_metric_ids=typed_request.known_metric_ids,
+        lock_to_response_decision=lock_to_response_decision,
     )
     started_at = time.monotonic()
     result = runtime.get_synthesizer().synthesize(revision_request)
@@ -776,6 +783,7 @@ def _reject_revision_with_gate(
     response: AnalyzeResponse,
     snapshot: _RevisionSnapshot,
     baseline: DraftRecommendation,
+    policy_baseline: DraftRecommendation | None = None,
     post_critique_request: CritiqueRequest,
     candidate_decision: str,
     post_objections: list[CritiqueObjection],
@@ -802,6 +810,7 @@ def _reject_revision_with_gate(
         response=response.model_copy(deep=True),
         request=post_critique_request,
         baseline=baseline,
+        policy_baseline=policy_baseline,
         deterministic_objections=gate_objections,
     )
     _merge_effect_reason_codes(
@@ -841,6 +850,27 @@ def _build_post_revision_critique_request(
         )
 
 
+def _revision_request_target(
+    response: AnalyzeResponse,
+    critique_result: CritiqueResult,
+    pre_revision_objections: Sequence[CritiqueObjection],
+) -> tuple[AnalyzeResponse, bool]:
+    proposed = critique_result.response.proposed_decision
+    if (
+        critique_result.response.verdict == "revise"
+        and proposed is not None
+        and is_strict_downgrade(proposed, response.decision)
+    ):
+        capped = response.model_copy(deep=True)
+        capped.decision = proposed
+        lock_to_decision = (
+            proposed != "no_trade"
+            and not has_force_no_trade_objection(pre_revision_objections)
+        )
+        return capped, lock_to_decision
+    return response, False
+
+
 def run_bounded_critic_revision(
     *,
     runtime: BlackboardRuntime,
@@ -849,6 +879,7 @@ def run_bounded_critic_revision(
     request: AnalyzeRequest,
     response: AnalyzeResponse,
     baseline: DraftRecommendation,
+    policy_baseline: DraftRecommendation | None = None,
     critique_result: CritiqueResult,
     effect: CriticEffect,
     pre_revision_objections: Sequence[CritiqueObjection],
@@ -870,6 +901,7 @@ def run_bounded_critic_revision(
     if MAX_CRITIC_REVISIONS != 1:
         raise ValueError("MAX_CRITIC_REVISIONS must remain 1 for the bounded critic loop.")
 
+    resolved_policy_baseline = policy_baseline or baseline
     routing = build_critic_revision_routing(critique_result, pre_revision_objections)
     snapshot = _capture_revision_snapshot(
         response=response,
@@ -878,10 +910,15 @@ def run_bounded_critic_revision(
         session_state=session_state,
         pre_objections=pre_revision_objections,
     )
+    revision_response, lock_to_response_decision = _revision_request_target(
+        response,
+        critique_result,
+        pre_revision_objections,
+    )
     revision_result = runtime.request_synthesis_revision(
         ticker=ticker,
         request=request,
-        response=response,
+        response=revision_response,
         baseline=baseline,
         revision_instructions=critique_result.response.revision_instructions,
         critic_findings=routing.critic_findings,
@@ -890,6 +927,7 @@ def run_bounded_critic_revision(
         revision_targets=routing.revision_targets,
         typed_synthesis=typed_synthesis_obj,
         typed_request=typed_synthesis_request,
+        lock_to_response_decision=lock_to_response_decision,
     )
     if revision_result.typed_result is None or revision_result.error_reason is not None:
         warnings.append("critic_revision_failed")
@@ -941,12 +979,12 @@ def run_bounded_critic_revision(
     post_critique_request = _build_post_revision_critique_request(
         runtime,
         critique_kwargs,
-        baseline,
+        resolved_policy_baseline,
         candidate_draft,
     )
     post_objections = runtime.evaluate_deterministic_objections_fn(
         request=post_critique_request,
-        baseline=baseline,
+        baseline=resolved_policy_baseline,
     )
 
     is_upgrade = _decision_rank(candidate_response.decision) > _decision_rank(snapshot.decision)
@@ -959,6 +997,7 @@ def run_bounded_critic_revision(
             response=response,
             snapshot=snapshot,
             baseline=baseline,
+            policy_baseline=resolved_policy_baseline,
             post_critique_request=post_critique_request,
             candidate_decision=candidate_response.decision,
             post_objections=post_objections,
@@ -988,6 +1027,7 @@ def run_bounded_critic_revision(
             response=response.model_copy(deep=True),
             request=post_critique_request,
             baseline=baseline,
+            policy_baseline=resolved_policy_baseline,
             deterministic_objections=new_objections,
         )
         apply_downgrade_only_transition(
@@ -1414,6 +1454,7 @@ class BlackboardSynthesizerAgent(BaseAgent):
             cross_domain_tension=tension,
             supplemental_evidence_chunks=supplemental_chunks,
         )
+        incoming_decision = response.decision
         result = self.runtime.get_synthesizer().synthesize(synthesis_request)
         apply_downgrade_only_transition(
             response=response,
@@ -1422,13 +1463,23 @@ class BlackboardSynthesizerAgent(BaseAgent):
         )
         memo = build_decision_memo(result.response, synthesis_request)
         response.memo = memo
+        decision_changed = response.decision != incoming_decision
+        validation_failures = list(dict.fromkeys(result.validation.reason_codes))
+        downgrade_reason_codes = (
+            validation_failures or ["synthesizer_downgrade"]
+            if decision_changed
+            else []
+        )
         synth_effect = SynthesizerEffect(
             contract="typed",
             prompt_version=result.prompt_version,
             fallback_used=result.used_fallback,
+            baseline_decision=incoming_decision,
             proposed_decision=result.response.proposed_decision,
             final_decision=response.decision,
-            validation_failures=list(dict.fromkeys(result.validation.reason_codes)),
+            decision_changed=decision_changed,
+            downgrade_reason_codes=downgrade_reason_codes,
+            validation_failures=validation_failures,
             memo_hash=memo_hash(memo),
         )
         delta: dict[str, Any] = {
@@ -1464,22 +1515,35 @@ class BlackboardCriticAgent(BaseAgent):
             )
             return
 
-        response, baseline = _require_critic_state(state)
+        response, policy_baseline = _require_critic_state(state)
         warnings = list(state.get(WORKFLOW_WARNINGS_KEY, []))
         draft_text = str(state.get(DRAFT_RECOMMENDATION_OUTPUT_KEY) or "")
         memo_result = read_state_model(state, DECISION_MEMO_RESULT_KEY, DecisionMemoResult)
+        pre_critic_baseline = build_draft_from_response(
+            response,
+            memo=draft_text or (memo_result.rendered_memo if memo_result is not None else ""),
+            memo_claims=_extract_memo_claims(memo_result),
+            source="decision_synthesizer",
+        )
 
-        critique_request = self._build_critique_request(state, response, memo_result, draft_text)
+        critique_request = self._build_critique_request(
+            state,
+            response,
+            memo_result,
+            draft_text,
+            draft=pre_critic_baseline,
+        )
         deterministic_objections = self.runtime.evaluate_deterministic_objections_fn(
             request=critique_request,
-            baseline=baseline,
+            baseline=policy_baseline,
         )
         critique_result = self.runtime.review_critique(critique_request)
         effect = apply_critic_policy(
             mode=mode,
             response=response.model_copy(deep=True),
             request=critique_request,
-            baseline=baseline,
+            baseline=pre_critic_baseline,
+            policy_baseline=policy_baseline,
             critique_result=critique_result,
             deterministic_objections=deterministic_objections,
         )
@@ -1487,7 +1551,8 @@ class BlackboardCriticAgent(BaseAgent):
             mode=mode,
             state=state,
             response=response,
-            baseline=baseline,
+            baseline=pre_critic_baseline,
+            policy_baseline=policy_baseline,
             critique_result=critique_result,
             effect=effect,
             deterministic_objections=deterministic_objections,
@@ -1524,17 +1589,20 @@ class BlackboardCriticAgent(BaseAgent):
         response: AnalyzeResponse,
         memo_result: DecisionMemoResult | None,
         draft_text: str,
+        *,
+        draft: DraftRecommendation | None = None,
     ) -> CritiqueRequest:
         effective_as_of = date.fromisoformat(str(state[EFFECTIVE_AS_OF_KEY]))
+        resolved_draft = draft or build_draft_from_response(
+            response,
+            memo=draft_text or (memo_result.rendered_memo if memo_result is not None else ""),
+            memo_claims=_extract_memo_claims(memo_result),
+            source="decision_synthesizer",
+        )
         critique_kwargs: dict[str, Any] = {
             "ticker": str(state[TICKER_KEY]),
             "run_id": str(state[RUN_ID_KEY]),
-            "draft": build_draft_from_response(
-                response,
-                memo=draft_text or (memo_result.rendered_memo if memo_result is not None else ""),
-                memo_claims=_extract_memo_claims(memo_result),
-                source="decision_synthesizer",
-            ),
+            "draft": resolved_draft,
             "analyst_views": build_analyst_views(
                 fundamental=read_state_model(state, FUNDAMENTAL_ASSESSMENT_KEY, FundamentalAssessmentResult),
                 technical=read_state_model(state, TECHNICAL_ASSESSMENT_KEY, TechnicalAssessmentResult),
@@ -1564,6 +1632,7 @@ class BlackboardCriticAgent(BaseAgent):
         state: dict[str, Any],
         response: AnalyzeResponse,
         baseline: DraftRecommendation,
+        policy_baseline: DraftRecommendation | None = None,
         critique_result: CritiqueResult,
         effect: CriticEffect,
         deterministic_objections: list[CritiqueObjection],
@@ -1597,6 +1666,7 @@ class BlackboardCriticAgent(BaseAgent):
             request=AnalyzeRequest(ticker=str(state[TICKER_KEY]), as_of_date=effective_as_of),
             response=response,
             baseline=baseline,
+            policy_baseline=policy_baseline,
             critique_result=critique_result,
             effect=effect,
             pre_revision_objections=deterministic_objections,
@@ -1618,6 +1688,8 @@ class BlackboardCriticAgent(BaseAgent):
             warnings=warnings,
             initial_memo_result=memo_result,
         )
+        if revision_outcome.rejected:
+            _apply_rejected_revision_proposed_downgrade(response, critique_result)
         effect.revisions_performed = revision_outcome.revisions_performed
         effect.final_decision = response.decision
         effect.final_confidence = response.confidence
@@ -1629,7 +1701,12 @@ class BlackboardCriticAgent(BaseAgent):
         ):
             synth_request = revision_outcome.typed_request
             memo_result = revision_outcome.typed_result
-            synth_effect = _updated_synthesizer_effect(synth_effect, memo_result, response)
+            synth_effect = _updated_synthesizer_effect(
+                synth_effect,
+                memo_result,
+                response,
+                typed_request=synth_request,
+            )
         return synth_request, memo_result, synth_effect, revision_outcome
 
     @staticmethod
@@ -1713,20 +1790,53 @@ def _extract_memo_claims(memo_result: DecisionMemoResult | None) -> list[str]:
     return [memo_resp.thesis, *(item.claim for item in items)]
 
 
+def _apply_rejected_revision_proposed_downgrade(
+    response: AnalyzeResponse,
+    critique_result: CritiqueResult,
+) -> None:
+    proposed = critique_result.response.proposed_decision
+    if (
+        critique_result.response.verdict == "revise"
+        and proposed is not None
+        and is_strict_downgrade(proposed, response.decision)
+    ):
+        apply_downgrade_only_transition(
+            response=response,
+            proposed_decision=proposed,
+            proposed_confidence=response.confidence,
+        )
+
+
 def _updated_synthesizer_effect(
     synth_effect: SynthesizerEffect | None,
     memo_result: DecisionMemoResult,
     response: AnalyzeResponse,
+    *,
+    typed_request: DecisionSynthesisRequest | None = None,
 ) -> SynthesizerEffect | None:
     if synth_effect is None or response.memo is None:
         return synth_effect
     all_failures = [*synth_effect.validation_failures, *memo_result.validation.reason_codes]
+    baseline_decision = synth_effect.baseline_decision or synth_effect.proposed_decision
+    decision_changed = response.decision != baseline_decision
+    downgrade_reason_codes: list[str] = []
+    if decision_changed:
+        downgrade_reason_codes.extend(synth_effect.downgrade_reason_codes)
+        if typed_request is not None:
+            downgrade_reason_codes.extend(typed_request.revision_objection_ids)
+            downgrade_reason_codes.extend(obj.objection_id for obj in typed_request.critic_objections)
+        downgrade_reason_codes.extend(memo_result.validation.reason_codes)
+        if not downgrade_reason_codes:
+            downgrade_reason_codes.append("critic_revision_downgrade")
     return SynthesizerEffect(
         contract="typed",
         prompt_version=memo_result.prompt_version,
         fallback_used=synth_effect.fallback_used or memo_result.used_fallback,
+        baseline_decision=synth_effect.baseline_decision,
         proposed_decision=synth_effect.proposed_decision,
         final_decision=response.decision,
+        decision_changed=decision_changed,
+        downgrade_reason_codes=list(dict.fromkeys(downgrade_reason_codes)),
         validation_failures=list(dict.fromkeys(all_failures)),
         memo_hash=memo_hash(response.memo),
     )

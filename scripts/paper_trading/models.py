@@ -438,6 +438,8 @@ class TradeSignal:
     fundamental_signal: str | None = None
     technical_signal: str | None = None
     synthesizer_fallback: bool | None = None
+    synthesizer_decision_changed: bool | None = None
+    synthesizer_proposed_decision: str | None = None
     estimated_cost_usd: Decimal | None = None
     ranking_score: Decimal | None = None
     shares: int | None = None
@@ -1173,6 +1175,8 @@ def _signal_to_dict(signal: TradeSignal) -> dict[str, Any]:
         "fundamental_signal": signal.fundamental_signal,
         "technical_signal": signal.technical_signal,
         "synthesizer_fallback": signal.synthesizer_fallback,
+        "synthesizer_decision_changed": signal.synthesizer_decision_changed,
+        "synthesizer_proposed_decision": signal.synthesizer_proposed_decision,
         "critic_effect": signal.critic_effect.to_dict() if signal.critic_effect is not None else None,
         "estimated_cost_usd": f"{signal.estimated_cost_usd:.6f}" if signal.estimated_cost_usd is not None else None,
         "shares": signal.shares,

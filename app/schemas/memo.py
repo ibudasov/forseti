@@ -1,8 +1,18 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal, Optional, cast
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    GetJsonSchemaHandler,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
+from pydantic.json_schema import JsonSchemaValue
+from pydantic_core import CoreSchema
 
 SYNTHESIZER_CONTRACT = Literal["legacy", "typed"]
 MEMO_DECISION = Literal["trade", "watchlist", "no_trade"]
@@ -43,7 +53,37 @@ class SynthesizerEffect(BaseModel):
     contract: SYNTHESIZER_CONTRACT
     prompt_version: str
     fallback_used: bool
+    baseline_decision: Optional[MEMO_DECISION] = None
     proposed_decision: MEMO_DECISION
     final_decision: MEMO_DECISION
+    decision_changed: bool = False
+    downgrade_reason_codes: list[str] = Field(default_factory=list)
     validation_failures: list[str] = Field(default_factory=list)
     memo_hash: str
+
+    @model_serializer(mode="wrap")
+    def _serialize_preserving_legacy_defaults(
+        self,
+        handler: SerializerFunctionWrapHandler,
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if (
+            self.contract == "legacy"
+            and self.baseline_decision is None
+            and not self.decision_changed
+            and not self.downgrade_reason_codes
+        ):
+            data.pop("baseline_decision", None)
+            data.pop("decision_changed", None)
+            data.pop("downgrade_reason_codes", None)
+        return data
+
+    @classmethod
+    def __get_pydantic_json_schema__(
+        cls,
+        core_schema: CoreSchema,
+        handler: GetJsonSchemaHandler,
+    ) -> JsonSchemaValue:
+        stripped = dict(core_schema)
+        stripped.pop("serialization", None)
+        return handler(cast(CoreSchema, stripped))

@@ -498,7 +498,14 @@ def test_revision_loop_invokes_synthesizer_once_more(monkeypatch):
                 "confidence": 0.2,
                 "thesis": "Revised draft.",
                 "key_reasons": [],
-                "key_risks": [],
+                "key_risks": [
+                    {
+                        "claim": "Unsupported claim.",
+                        "metric_ids": ["revenue_growth:2026-06-30"],
+                        "chunk_ids": [],
+                        "warning_codes": [],
+                    }
+                ],
                 "what_would_change": [],
             },
         ],
@@ -1772,15 +1779,20 @@ def test_typed_synthesizer_happy_path_exposes_cited_memo_and_effect(monkeypatch)
     assert len(effect.memo_hash) == 64
 
 
-def test_typed_synthesizer_downgrade_is_applied(monkeypatch):
+def test_typed_synthesizer_downgrade_is_blocked_on_initial_synthesis(monkeypatch):
     model = _ScriptedSynthesizerModel(_memo_output(decision="no_trade", confidence=0.3))
 
     response = _typed_workflow(monkeypatch, model).analyze("NVDA")
 
-    assert (response.decision, response.confidence) == ("no_trade", 0.3)
-    assert _synthesizer_step(response).output["guardrail"] == "downgraded"
-    assert response.trace.synthesizer_effect.proposed_decision == "no_trade"
-    assert response.trace.synthesizer_effect.final_decision == "no_trade"
+    assert (response.decision, response.confidence) == ("watchlist", 0.64)
+    assert _synthesizer_step(response).output["guardrail"] == "unchanged"
+    effect = response.trace.synthesizer_effect
+    assert effect is not None
+    assert effect.fallback_used is True
+    assert "decision_not_allowed" in effect.validation_failures
+    assert effect.baseline_decision == "watchlist"
+    assert effect.final_decision == "watchlist"
+    assert effect.decision_changed is False
 
 
 def test_typed_synthesizer_validation_failure_uses_fallback_memo_never_unparsable(monkeypatch):
@@ -1865,9 +1877,13 @@ def test_typed_synthesizer_slot_in_registry_makes_no_llm_call(monkeypatch):
 
 
 def test_typed_revision_loop_reuses_the_synthesizer_with_critic_findings(monkeypatch):
+    revision_memo = _memo_output(decision="no_trade", confidence=0.2, thesis="Revised after critic.")
+    revision_memo["key_risks"] = [
+        {"claim": "Unsupported claim.", "metric_ids": ["revenue_growth:2026-06-30"], "chunk_ids": [], "warning_codes": []}
+    ]
     model = _ScriptedSynthesizerModel(
         _memo_output(),
-        _memo_output(decision="no_trade", confidence=0.2, thesis="Revised after critic."),
+        revision_memo,
         token_usage={"total_token_count": 4},
     )
     _enable_critic(

@@ -10,15 +10,22 @@ agentic runs execute it unconditionally through the unified ADK blackboard spine
 
 `DecisionSynthesisRequest` carries the deterministic decision, confidence, risk
 levels, diagnosis, warnings, analyst views, and the known citation identifiers.
-Its context hash uses the shared canonical hashing helper. The request allows
-only decisions at or below its baseline and fixes `max_confidence` to the
-baseline confidence.
+Its context hash uses the shared canonical hashing helper. On initial synthesis
+(when `critic_findings`, `critic_objections`, `revision_objection_ids`, and
+`revision_targets` are empty), `allowed_decisions` is locked to
+`[baseline_decision]` so the Synthesizer explains the incoming post-policy
+decision without unilaterally downgrading it; on Critic-routed revisions,
+`allowed_decisions` permits downgrade-only transitions up to the incoming
+decision (or the Critic's `proposed_decision` ceiling) and fixes `max_confidence`
+to the baseline confidence.
 
 `DecisionMemoResponse` contains a proposed decision, bounded confidence, thesis,
 and cited reason, risk, and change-condition items. Each item can cite metric,
 evidence-chunk, and warning identifiers. Unknown fields are rejected, and money,
 price, risk, and time-stop fields are forbidden. The risk block is rendered from
-the deterministic request rather than supplied by the model.
+the deterministic request rather than supplied by the model. During Critic-routed
+revision downgrades (`proposed_decision != baseline_decision`), `key_risks` must
+contain at least one cited item justifying the downgrade.
 
 The service validates run and context identity, downgrade-only authority,
 citations, numeric claims, decision labels, and deterministic risk numbers. It
@@ -59,10 +66,13 @@ workflow:
   deterministic rules check the claims against risk numbers and decision labels;
 - exposes `AnalyzeResponse.memo` (thesis, cited reasons/risks/change conditions,
   rendered risk block) and always persists `synthesizer_effect`
-  (`contract = "typed"`) plus the memo hash on `agent_runs` (migration
+  (`contract = "typed"`, `baseline_decision`, `decision_changed`,
+  `downgrade_reason_codes`, plus the memo hash) on `agent_runs` (migration
   `0013_synthesizer_effect`) for live agentic runs reaching synthesis.
-  `app/schemas/memo.py` keeps `SYNTHESIZER_CONTRACT = Literal["legacy", "typed"]`
-  and `AnalysisTrace.synthesizer_effect` remains nullable so `GET /runs/{run_id}`
+  `app/schemas/memo.py` keeps `SYNTHESIZER_CONTRACT = Literal["legacy", "typed"]`,
+  new attribution fields default safely (`baseline_decision=None`,
+  `decision_changed=False`, `downgrade_reason_codes=[]`), and
+  `AnalysisTrace.synthesizer_effect` remains nullable so `GET /runs/{run_id}`
   (`load_trace`) continues to deserialize historical `agent_runs` rows where
   `synthesizer_effect` is `null` or `contract = "legacy"`.
 

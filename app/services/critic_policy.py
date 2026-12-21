@@ -32,6 +32,7 @@ def apply_critic_policy(
     baseline: DraftRecommendation,
     critique_result: CritiqueResult,
     deterministic_objections: Sequence[CritiqueObjection],
+    policy_baseline: DraftRecommendation | None = None,
 ) -> CriticEffect:
     reason_codes = list(critique_result.validation.reason_codes)
     decision: _Decision = response.decision
@@ -39,18 +40,19 @@ def apply_critic_policy(
     requested_penalty = 0.0
     revisions_requested = 0
     deterministic_action = _deterministic_decision_action(deterministic_objections)
+    restore_target = policy_baseline or baseline
 
     if deterministic_action == "restore_baseline_risk_mismatch":
-        decision = baseline.decision
-        confidence = baseline.confidence
+        decision = restore_target.decision
+        confidence = restore_target.confidence
         reason_codes.append("guardrail_rejected: risk_number_mismatch")
     elif deterministic_action == "restore_baseline_upgrade_attempt":
-        decision = baseline.decision
-        confidence = baseline.confidence
+        decision = restore_target.decision
+        confidence = restore_target.confidence
         reason_codes.append("guardrail_rejected: decision_upgrade_attempt")
     elif deterministic_action == "restore_baseline_memo_claim_mismatch":
-        decision = baseline.decision
-        confidence = baseline.confidence
+        decision = restore_target.decision
+        confidence = restore_target.confidence
         reason_codes.append("guardrail_rejected: memo_claim_mismatch")
     elif deterministic_action == "force_no_trade":
         decision = _NO_TRADE_DECISION
@@ -185,6 +187,7 @@ def evaluate_post_revision_policy(
     request: CritiqueRequest,
     baseline: DraftRecommendation,
     deterministic_objections: Sequence[CritiqueObjection],
+    policy_baseline: DraftRecommendation | None = None,
     model_name: str = "deterministic-post-revision-gate",
     prompt_version: str = "deterministic-gate.v1",
 ) -> CriticEffect:
@@ -212,7 +215,17 @@ def evaluate_post_revision_policy(
         baseline=baseline,
         critique_result=neutral_result,
         deterministic_objections=deterministic_objections,
+        policy_baseline=policy_baseline,
     )
+
+
+def has_force_no_trade_objection(objections: Sequence[CritiqueObjection]) -> bool:
+    """Return True when deterministic objections require forcing no_trade."""
+    return _deterministic_decision_action(objections) == "force_no_trade"
+
+
+def is_strict_downgrade(proposed: str, baseline: str) -> bool:
+    return _DECISION_RANK[proposed] < _DECISION_RANK[baseline]
 
 
 def _has_high_category(

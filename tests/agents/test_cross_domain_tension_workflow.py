@@ -322,9 +322,9 @@ def test_workflow_pgvector_tension_lookup_dedup_pit_and_revision_propagation(
                         "schema_version": "1.0",
                         "run_id": payload["run_id"],
                         "context_hash": payload["context_hash"],
-                        "proposed_decision": "watchlist",
+                        "proposed_decision": payload["baseline_decision"],
                         "confidence": 0.60,
-                        "thesis": "Cross-domain tension justifies watchlist.",
+                        "thesis": "Cross-domain tension noted on baseline trade.",
                         "key_reasons": [
                             {
                                 "claim": "Event risk margin squeeze 18%.",
@@ -487,7 +487,7 @@ def test_workflow_degrades_gracefully_without_embedder_on_conflict(
                         "schema_version": "1.0",
                         "run_id": payload["run_id"],
                         "context_hash": payload["context_hash"],
-                        "proposed_decision": "watchlist",
+                        "proposed_decision": payload["baseline_decision"],
                         "confidence": 0.60,
                         "thesis": "Tension noted without supplemental chunks.",
                         "key_reasons": [],
@@ -599,7 +599,7 @@ def test_workflow_real_adk_default_runner_executes_cross_domain_tension_blackboa
                         "schema_version": "1.0",
                         "run_id": payload["run_id"],
                         "context_hash": payload["context_hash"],
-                        "proposed_decision": "watchlist",
+                        "proposed_decision": payload["baseline_decision"],
                         "confidence": 0.60,
                         "thesis": "Real ADK blackboard tension handled.",
                         "key_reasons": [],
@@ -629,18 +629,12 @@ def test_workflow_real_adk_default_runner_executes_cross_domain_tension_blackboa
     assert tension_step.token_usage == {}
     assert tension_step.output is not None
     assert tension_step.output.get("supplemental_evidence_chunks") == []
-    assert evaluate_agentic_invariants(
-        deterministic_response=baseline,
-        agentic_response=response,
-        trace=response.trace,
-        allowed_skip_reasons=CRITIC_OFF_ALLOWED_SKIPS,
-    ) == [
-        v
-        for v in evaluate_agentic_invariants(
+    assert (
+        evaluate_agentic_invariants(
             deterministic_response=baseline,
             agentic_response=response,
             trace=response.trace,
             allowed_skip_reasons=CRITIC_OFF_ALLOWED_SKIPS,
         )
-        if v.code in {"risk_field_mismatch", "synthesizer_changed_risk_number", "memo_risk_block_mismatch"}
-    ]
+        == []
+    )

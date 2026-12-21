@@ -572,6 +572,24 @@ def _run_workflow_case(case: CriticGoldenCase) -> CriticCaseResult:
                 return SynthModelOutput(text=json.dumps(memo), token_usage={})
             if revision_outcome.error_reason is not None:
                 raise SynthRetryableModelError(revision_outcome.error_detail or revision_outcome.error_reason)
+            key_risks = []
+            if revision_outcome.decision != payload["baseline_decision"]:
+                chunk_ids = list(payload.get("known_chunk_ids") or [])[:1]
+                metric_ids = [] if chunk_ids else list(payload.get("known_metric_ids") or [])[:1]
+                warning_codes = (
+                    []
+                    if (chunk_ids or metric_ids)
+                    else list(payload.get("known_warning_codes") or [])[:1]
+                )
+                if chunk_ids or metric_ids or warning_codes:
+                    key_risks.append(
+                        {
+                            "claim": "Critic objection warrants downgrading the decision.",
+                            "metric_ids": metric_ids,
+                            "chunk_ids": chunk_ids,
+                            "warning_codes": warning_codes,
+                        }
+                    )
             memo = {
                 "schema_version": "1.0",
                 "run_id": payload["run_id"],
@@ -580,7 +598,7 @@ def _run_workflow_case(case: CriticGoldenCase) -> CriticCaseResult:
                 "confidence": min(revision_outcome.confidence, payload["max_confidence"]),
                 "thesis": "Revised synthesized draft.",
                 "key_reasons": [],
-                "key_risks": [],
+                "key_risks": key_risks,
                 "what_would_change": [],
             }
             return SynthModelOutput(

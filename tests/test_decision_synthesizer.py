@@ -2228,3 +2228,39 @@ def test_prompt_forbids_ungrounded_sec_filing_boilerplate():
     assert "State only facts explicitly present in the cited analyst_views" in prompt
     assert "do not add ungrounded generic boilerplate" in prompt
     assert "forward-looking uncertainties and risk factors noted in SEC filings" in prompt
+
+
+def test_locked_initial_prompt_and_cited_risk_enforcement_on_revision_downgrade():
+    locked_req = _request(baseline_decision="trade", allowed_decisions=["trade"])
+    locked_prompt = build_decision_synthesizer_prompt(locked_req)
+    assert "authoritative and locked at 'trade'" in locked_prompt
+    assert "never propose a lower decision" in locked_prompt
+
+    revision_req = _request(baseline_decision="trade", allowed_decisions=["no_trade", "watchlist", "trade"])
+    uncited_downgrade = DecisionMemoResponse(
+        run_id=revision_req.run_id,
+        context_hash=revision_req.context_hash,
+        proposed_decision="watchlist",
+        confidence=0.5,
+        thesis="Downgraded to watchlist.",
+        key_reasons=[],
+        key_risks=[],
+        what_would_change=[],
+    )
+    rejected = validate_decision_memo(uncited_downgrade, revision_req)
+    assert rejected.accepted is False
+    assert "downgrade_requires_cited_risk" in rejected.reason_codes
+
+    cited_downgrade = uncited_downgrade.model_copy(
+        update={
+            "key_risks": [
+                DecisionMemoItem(
+                    claim="RSI is 60 and warrants caution.",
+                    metric_ids=["rsi:2026-09-08"],
+                )
+            ]
+        }
+    )
+    accepted = validate_decision_memo(cited_downgrade, revision_req)
+    assert accepted.accepted is True
+    assert accepted.reason_codes == []

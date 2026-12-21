@@ -135,7 +135,7 @@ def build_order_plan(
         return SkippedSignal(
             ticker=signal.ticker,
             reason=f"decision_{decision_label}",
-            detail=f"Forseti decision is '{decision_label}'; only 'trade' opens a position.",
+            detail=_non_trade_skip_detail(signal, decision_label),
         )
 
     missing_fields = _missing_trade_fields(signal)
@@ -388,7 +388,7 @@ def _parse_signal_item(
     decision = _parse_decision(raw.get("decision"), status=status)
     raw_trace = raw.get("trace")
     trace_payload: dict[str, Any] = raw_trace if isinstance(raw_trace, dict) else {}
-    raw_synthesizer = trace_payload.get("synthesizer_effect")
+    raw_synthesizer = trace_payload.get("synthesizer_effect") or raw.get("synthesizer_effect")
     synthesizer_payload: dict[str, Any] = raw_synthesizer if isinstance(raw_synthesizer, dict) else {}
     critic_raw = raw.get("critic_effect") or trace_payload.get("critic_effect")
     raw_ranking_score = (
@@ -420,6 +420,8 @@ def _parse_signal_item(
         fundamental_signal=_extract_overall_signal(raw.get("fundamental_agent_effect")),
         technical_signal=_extract_overall_signal(raw.get("technical_agent_effect")),
         synthesizer_fallback=_parse_optional_bool(synthesizer_payload.get("fallback_used")),
+        synthesizer_decision_changed=_parse_optional_bool(synthesizer_payload.get("decision_changed")),
+        synthesizer_proposed_decision=_optional_str(synthesizer_payload.get("proposed_decision")),
         estimated_cost_usd=_parse_lenient_decimal(trace_payload.get("estimated_cost_usd")),
         ranking_score=_parse_lenient_decimal(raw_ranking_score),
         shares=_parse_optional_int(raw.get("shares")),
@@ -560,6 +562,29 @@ def _parse_critic_summary(raw: Any) -> CriticSummary | None:
         proposed_decision=_optional_str(raw.get("proposed_decision")),
         reason_codes=reason_codes,
     )
+
+
+def _non_trade_skip_detail(signal: TradeSignal, decision_label: str) -> str:
+    critic = signal.critic_effect
+    if critic is not None and (critic.decision_changed or critic.blocks_auto_execute):
+        return (
+            f"Forseti decision is '{decision_label}' (Critic {critic.describe()}); "
+            "only 'trade' opens a position."
+        )
+    if signal.synthesizer_decision_changed is True:
+        critic_note = f"; Critic {critic.describe()}" if critic is not None else ""
+        return (
+            f"Forseti decision is '{decision_label}' "
+            f"(downgraded by DecisionSynthesizer{critic_note}); "
+            "only 'trade' opens a position."
+        )
+    if critic is not None and (critic.verdict or "").strip().lower() == "accept":
+        return (
+            f"Forseti decision is '{decision_label}' "
+            f"(Critic accepted: {critic.describe()}); "
+            "only 'trade' opens a position."
+        )
+    return f"Forseti decision is '{decision_label}'; only 'trade' opens a position."
 
 
 def _missing_trade_fields(signal: TradeSignal) -> list[str]:

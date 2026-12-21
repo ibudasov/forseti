@@ -260,7 +260,14 @@ def _conflicting_technical(req) -> TechnicalAssessmentResult:
     )
 
 
-def _synth_payload(payload: dict[str, Any], *, decision: str, confidence: float, thesis: str) -> str:
+def _synth_payload(
+    payload: dict[str, Any],
+    *,
+    decision: str,
+    confidence: float,
+    thesis: str,
+    key_risks: list[dict[str, Any]] | None = None,
+) -> str:
     return json.dumps(
         {
             "schema_version": "1.0",
@@ -270,7 +277,7 @@ def _synth_payload(payload: dict[str, Any], *, decision: str, confidence: float,
             "confidence": confidence,
             "thesis": thesis,
             "key_reasons": [],
-            "key_risks": [],
+            "key_risks": key_risks or [],
             "what_would_change": [],
         }
     )
@@ -328,7 +335,21 @@ def test_epic_217_full_pipeline_parallel_tension_revision_and_single_critic_call
             if len(synth_payloads) == 1:
                 text = _synth_payload(payload, decision="trade", confidence=0.78, thesis="Initial memo.")
             else:
-                text = _synth_payload(payload, decision="watchlist", confidence=0.60, thesis="Revised tension memo.")
+                metric_ids = list(payload.get("known_metric_ids") or [])[:1]
+                text = _synth_payload(
+                    payload,
+                    decision="watchlist",
+                    confidence=0.60,
+                    thesis="Revised tension memo.",
+                    key_risks=[
+                        {
+                            "claim": "Technical tension warrants downgrading to watchlist.",
+                            "metric_ids": metric_ids,
+                            "chunk_ids": [],
+                            "warning_codes": [],
+                        }
+                    ],
+                )
             return ModelOutput(text=text, token_usage={"total_token_count": 10})
 
     critic_calls = 0
