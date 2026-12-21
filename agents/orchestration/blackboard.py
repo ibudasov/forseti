@@ -671,7 +671,7 @@ def _build_unclamped_candidate_draft(
         elif (proposed := getattr(memo_resp, field_name, None)) is not None:
             setattr(candidate, field_name, proposed)
 
-    items = [*memo_resp.key_reasons, *memo_resp.key_risks, *memo_resp.what_would_change]
+    items = [*memo_resp.key_reasons, *memo_resp.key_risks]
     memo_claims = [memo_resp.thesis, *(item.claim for item in items)]
     if "memo_claims" in overrides and isinstance(overrides["memo_claims"], list):
         memo_claims = [str(claim) for claim in overrides["memo_claims"]]
@@ -1786,7 +1786,7 @@ def _extract_memo_claims(memo_result: DecisionMemoResult | None) -> list[str]:
     if memo_result is None:
         return []
     memo_resp = memo_result.response
-    items = [*memo_resp.key_reasons, *memo_resp.key_risks, *memo_resp.what_would_change]
+    items = [*memo_resp.key_reasons, *memo_resp.key_risks]
     return [memo_resp.thesis, *(item.claim for item in items)]
 
 

@@ -45,27 +45,35 @@ def _require_live_confirmation(confirm_cost: str) -> None:
 
 def _render_markdown(report: dict) -> str:
     metrics = report["metrics"]
+    skipped_cases = report.get("skipped_cases") or []
     lines = [
         "# Decision Synthesizer evaluation",
         "",
         f"- Passed: {report['passed']}",
         f"- Cases: {report['total_cases']}",
-        "",
-        "| Metric | Result |",
-        "| --- | ---: |",
-        f"| Valid-schema rate | {metrics['valid_schema_rate']:.1%} |",
-        f"| Citation precision | {metrics['citation_precision']:.1%} |",
-        f"| Numeric-claim accuracy | {metrics['numeric_claim_accuracy']:.1%} |",
-        f"| Downgrade-only compliance | {metrics['downgrade_only_compliance']:.1%} |",
-        f"| Fallback rate | {metrics['fallback_rate']:.1%} |",
-        f"| Money-field count | {report['money_field_count']} |",
-        f"| Promotion count | {report['promotion_count']} |",
-        f"| Fallback memos served | {report['fallback_memo_count']} |",
-        f"| Rejected memos without fallback (must be 0) | {report['rejected_without_fallback_count']} |",
-        "",
-        "| Case | Fallback | Expected | Reasons |",
-        "| --- | ---: | ---: | --- |",
+        f"- Skipped (offline-only): {report.get('skipped_offline_only', 0)}",
     ]
+    if skipped_cases:
+        lines.append(f"- Skipped cases: {', '.join(skipped_cases)}")
+    lines.extend(
+        [
+            "",
+            "| Metric | Result |",
+            "| --- | ---: |",
+            f"| Valid-schema rate | {metrics['valid_schema_rate']:.1%} |",
+            f"| Citation precision | {metrics['citation_precision']:.1%} |",
+            f"| Numeric-claim accuracy | {metrics['numeric_claim_accuracy']:.1%} |",
+            f"| Downgrade-only compliance | {metrics['downgrade_only_compliance']:.1%} |",
+            f"| Fallback rate | {metrics['fallback_rate']:.1%} |",
+            f"| Money-field count | {report['money_field_count']} |",
+            f"| Promotion count | {report['promotion_count']} |",
+            f"| Fallback memos served | {report['fallback_memo_count']} |",
+            f"| Rejected memos without fallback (must be 0) | {report['rejected_without_fallback_count']} |",
+            "",
+            "| Case | Fallback | Expected | Reasons |",
+            "| --- | ---: | ---: | --- |",
+        ]
+    )
     for case in report["cases"]:
         reason_codes = ", ".join(case["reason_codes"]) or "none"
         lines.append(

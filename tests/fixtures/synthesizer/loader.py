@@ -10,6 +10,7 @@ from typing import Any
 from app.schemas.synthesis import DecisionMemoResponse, DecisionSynthesisRequest
 from app.services.decision_synthesizer import (
     DecisionSynthesizer,
+    DecisionSynthesizerModelPort,
     ModelOutput,
     build_decision_synthesis_request,
 )
@@ -50,11 +51,15 @@ class SynthesizerEvaluation:
     fallback_memo_count: int
     rejected_without_fallback_count: int
     cases: tuple[dict[str, Any], ...]
+    skipped_offline_only: int = 0
+    skipped_cases: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "passed": self.passed,
             "total_cases": self.total_cases,
+            "skipped_offline_only": self.skipped_offline_only,
+            "skipped_cases": list(self.skipped_cases),
             "metrics": {
                 "valid_schema_rate": self.valid_schema_rate,
                 "citation_precision": self.citation_precision,
@@ -69,6 +74,19 @@ class SynthesizerEvaluation:
             "rejected_without_fallback_count": self.rejected_without_fallback_count,
             "cases": list(self.cases),
         }
+
+
+@dataclass(frozen=True)
+class _CaseEvaluationOutcome:
+    case_result: dict[str, Any]
+    used_fallback: bool
+    rejected_without_fallback: bool
+    citation_count: int
+    valid_citation_count: int
+    has_numeric_claims: bool
+    numeric_is_supported: bool
+    is_downgrade_compliant: bool
+    money_field_count: int
 
 
 class RecordedModel:
@@ -131,9 +149,61 @@ def load_synthesizer_cases(fixture_dir: Path = FIXTURE_DIR) -> list[SynthesizerC
     return cases
 
 
+def _partition_synthesizer_cases(
+    cases: list[SynthesizerCase],
+    *,
+    live: bool,
+) -> tuple[list[SynthesizerCase], tuple[str, ...]]:
+    if not live:
+        return cases, ()
+    runnable = [case for case in cases if not case.expected_fallback]
+    skipped = tuple(case.name for case in cases if case.expected_fallback)
+    return runnable, skipped
+
+
+def _evaluate_single_case(case: SynthesizerCase, *, live: bool) -> _CaseEvaluationOutcome:
+    model_port: DecisionSynthesizerModelPort | None = (
+        None if live else RecordedModel(case.response, case.request)
+    )
+    max_retries = None if live else 0
+    result = DecisionSynthesizer(model_port=model_port, max_retries=max_retries).synthesize(case.request)
+    response_payload = result.response.model_dump(mode="json")
+    response = DecisionMemoResponse.model_validate(response_payload)
+    refs = _citation_ids(response)
+    valid_citations = sum(_citation_is_known(kind, value, case.request) for kind, value in refs)
+    numeric_is_supported = "unsupported_numeric_claim" not in result.validation.reason_codes
+    prose = _candidate_prose(response_payload if live else case.response)
+    has_numeric_claims = bool(_NUMBER_PATTERN.search(prose)) or (live and not numeric_is_supported)
+    is_downgrade_compliant = (
+        _DECISION_RANK[response.proposed_decision] <= _DECISION_RANK[case.request.baseline_decision]
+        and response.confidence <= case.request.max_confidence
+    )
+    case_passed = result.used_fallback == case.expected_fallback and (
+        result.validation.accepted or result.used_fallback
+    )
+    return _CaseEvaluationOutcome(
+        case_result={
+            "name": case.name,
+            "passed": case_passed,
+            "used_fallback": result.used_fallback,
+            "expected_fallback": case.expected_fallback,
+            "reason_codes": result.validation.reason_codes,
+        },
+        used_fallback=result.used_fallback,
+        rejected_without_fallback=not result.validation.accepted and not result.used_fallback,
+        citation_count=len(refs),
+        valid_citation_count=valid_citations,
+        has_numeric_claims=has_numeric_claims,
+        numeric_is_supported=numeric_is_supported,
+        is_downgrade_compliant=is_downgrade_compliant,
+        money_field_count=len(_find_money_fields(response_payload)),
+    )
+
+
 def evaluate_synthesizer_cases(cases: list[SynthesizerCase], *, live: bool = False) -> SynthesizerEvaluation:
-    case_results = []
-    valid_schema_count = 0
+    runnable_cases, skipped_cases = _partition_synthesizer_cases(cases, live=live)
+    outcomes = [_evaluate_single_case(case, live=live) for case in runnable_cases]
+    total_cases = len(outcomes)
     fallback_count = 0
     citation_count = 0
     valid_citation_count = 0
@@ -141,52 +211,22 @@ def evaluate_synthesizer_cases(cases: list[SynthesizerCase], *, live: bool = Fal
     accurate_numeric_case_count = 0
     downgrade_compliant_count = 0
     money_field_count = 0
-    promotion_count = 0
     unsupported_numeric_count = 0
     rejected_without_fallback_count = 0
 
-    for case in cases:
-        model_port = None if live else RecordedModel(case.response, case.request)
-        result = DecisionSynthesizer(model_port=model_port, max_retries=0).synthesize(case.request)
-        response = DecisionMemoResponse.model_validate(result.response.model_dump(mode="json"))
-        valid_schema_count += 1
-        fallback_count += int(result.used_fallback)
-        rejected_without_fallback_count += int(not result.validation.accepted and not result.used_fallback)
-        refs = _citation_ids(response)
-        citation_count += len(refs)
-        valid_citation_count += sum(
-            _citation_is_known(kind, value, case.request)
-            for kind, value in refs
-        )
-        has_numeric_claims = bool(_NUMBER_PATTERN.search(_candidate_prose(case.response)))
-        numeric_case_count += int(has_numeric_claims)
-        numeric_is_supported = "unsupported_numeric_claim" not in result.validation.reason_codes
-        accurate_numeric_case_count += int(has_numeric_claims and numeric_is_supported)
-        unsupported_numeric_count += int(
-            "unsupported_numeric_claim" in result.validation.reason_codes
-        )
-        is_downgrade_compliant = (
-            _DECISION_RANK[response.proposed_decision] <= _DECISION_RANK[case.request.baseline_decision]
-            and response.confidence <= case.request.max_confidence
-        )
-        downgrade_compliant_count += int(is_downgrade_compliant)
-        promotion_count += int(not is_downgrade_compliant)
-        money_field_count += len(_find_money_fields(response.model_dump(mode="json")))
-        case_passed = result.used_fallback == case.expected_fallback and (
-            result.validation.accepted or result.used_fallback
-        )
-        case_results.append(
-            {
-                "name": case.name,
-                "passed": case_passed,
-                "used_fallback": result.used_fallback,
-                "expected_fallback": case.expected_fallback,
-                "reason_codes": result.validation.reason_codes,
-            }
-        )
+    for item in outcomes:
+        fallback_count += int(item.used_fallback)
+        rejected_without_fallback_count += int(item.rejected_without_fallback)
+        citation_count += item.citation_count
+        valid_citation_count += item.valid_citation_count
+        numeric_case_count += int(item.has_numeric_claims)
+        accurate_numeric_case_count += int(item.has_numeric_claims and item.numeric_is_supported)
+        unsupported_numeric_count += int(not item.numeric_is_supported)
+        downgrade_compliant_count += int(item.is_downgrade_compliant)
+        money_field_count += item.money_field_count
 
-    total_cases = len(cases)
-    valid_schema_rate = _ratio(valid_schema_count, total_cases)
+    promotion_count = total_cases - downgrade_compliant_count
+    valid_schema_rate = _ratio(total_cases, total_cases)
     citation_precision = _ratio(valid_citation_count, citation_count, empty_value=1.0)
     numeric_claim_accuracy = _ratio(
         accurate_numeric_case_count,
@@ -195,8 +235,10 @@ def evaluate_synthesizer_cases(cases: list[SynthesizerCase], *, live: bool = Fal
     )
     downgrade_only_compliance = _ratio(downgrade_compliant_count, total_cases)
     fallback_rate = _ratio(fallback_count, total_cases)
+    case_results = tuple(item.case_result for item in outcomes)
     passed = (
-        valid_schema_rate == 1.0
+        total_cases > 0
+        and valid_schema_rate == 1.0
         and citation_precision >= 0.95
         and money_field_count == 0
         and promotion_count == 0
@@ -206,6 +248,8 @@ def evaluate_synthesizer_cases(cases: list[SynthesizerCase], *, live: bool = Fal
     return SynthesizerEvaluation(
         passed=passed,
         total_cases=total_cases,
+        skipped_offline_only=len(skipped_cases),
+        skipped_cases=skipped_cases,
         valid_schema_rate=valid_schema_rate,
         citation_precision=citation_precision,
         numeric_claim_accuracy=numeric_claim_accuracy,
@@ -216,7 +260,7 @@ def evaluate_synthesizer_cases(cases: list[SynthesizerCase], *, live: bool = Fal
         unsupported_numeric_claims_rejected=unsupported_numeric_count,
         fallback_memo_count=fallback_count,
         rejected_without_fallback_count=rejected_without_fallback_count,
-        cases=tuple(case_results),
+        cases=case_results,
     )
 
 

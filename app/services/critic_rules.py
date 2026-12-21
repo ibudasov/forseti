@@ -6,7 +6,12 @@ from typing import Callable, Literal, Optional
 from app.schemas.critique import AnalystFinding, AnalystView, CritiqueObjection, CritiqueRequest, DraftRecommendation
 from app.schemas.analyze import AnalyzeResponse
 from app.services.fundamental_policy import HARD_BLOCKER_WARNINGS
-from app.trust.memo_checks import check_memo_decision_labels, check_memo_risk_numbers
+from app.trust.memo_checks import (
+    check_memo_decision_labels,
+    check_memo_risk_numbers,
+    extract_what_would_change_section,
+    strip_what_would_change_section,
+)
 
 RULES_VERSION = "1.0"
 FLOAT_ABSOLUTE_TOLERANCE = 1e-6
@@ -318,9 +323,17 @@ def _memo_claim_objections(
     if not request.draft.memo_claims:
         return []
     claims_text = "\n".join(request.draft.memo_claims)
+    stripped_claims_text = strip_what_would_change_section(claims_text)
+    what_would_change_text = (
+        extract_what_would_change_section(claims_text)
+        or extract_what_would_change_section(request.draft.memo)
+    )
+    risk_numbers_text = "\n".join(
+        part for part in [stripped_claims_text, what_would_change_text] if part
+    )
     issues = [
-        *check_memo_risk_numbers(claims_text, _draft_as_response(request)),
-        *check_memo_decision_labels(claims_text, request.draft.decision),
+        *check_memo_risk_numbers(risk_numbers_text, _draft_as_response(request)),
+        *check_memo_decision_labels(stripped_claims_text, request.draft.decision),
     ]
     return [
         _objection(
