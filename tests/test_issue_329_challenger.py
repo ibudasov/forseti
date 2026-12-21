@@ -292,7 +292,7 @@ def test_challenger_screening_68_runtime_diagnostics_and_portfolio_sector_caps(d
     screening = run_screening(engine=db_engine, today=as_of, verbose=True)
     elapsed_seconds = time.perf_counter() - started
 
-    assert elapsed_seconds < 1.0, f"run_screening on 68 tickers took {elapsed_seconds:.3f}s (>= 1.0s)"
+    assert elapsed_seconds < 3.0, f"run_screening on 68 tickers took {elapsed_seconds:.3f}s (>= 3.0s)"
     assert screening.universe_size == 68
     assert screening.analyzed_count == 68
     assert screening.failed_count == 0

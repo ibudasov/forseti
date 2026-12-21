@@ -131,78 +131,18 @@ def main(argv: list[str] | None = None) -> int:
 
     for iteration in range(1, args.repeat + 1):
         for matrix_ticker in tickers:
-            linear_response = analyze_request(
-                AnalyzeRequest(ticker=matrix_ticker.ticker, as_of_date=as_of_date),
+            run_report, run_failed = _execute_matrix_ticker_run(
+                iteration=iteration,
+                matrix_ticker=matrix_ticker,
+                as_of_date=as_of_date,
                 engine=engine,
+                workflow=workflow,
+                workflow_error=workflow_error,
+                critic_mode=critic_mode,
+                technical_mode=technical_mode,
             )
-            run_report: dict[str, Any] = {
-                "iteration": iteration,
-                "ticker": matrix_ticker.ticker,
-                "sector": matrix_ticker.sector,
-                "expected_case": matrix_ticker.expected_case,
-                "notes": matrix_ticker.notes,
-                "linear": _response_summary(linear_response),
-                "agentic": None,
-                "trace": None,
-                "fundamental_agent_effect": None,
-                "technical_agent_effect": None,
-                "violations": [],
-                "status": "blocked" if workflow is None else "pending",
-                "error": workflow_error,
-            }
-
-            if workflow is not None:
-                try:
-                    with _settings_override(CRITIC_MODE=critic_mode, TECHNICAL_AGENT_MODE=technical_mode):
-                        agentic_response = workflow.analyze(
-                            matrix_ticker.ticker,
-                            request=AnalyzeRequest(ticker=matrix_ticker.ticker, as_of_date=as_of_date),
-                        )
-                    persisted_trace = load_trace(agentic_response.trace_id, engine=engine) or agentic_response.trace
-                    if persisted_trace is None:
-                        raise RuntimeError(f"persisted trace not found for run_id={agentic_response.trace_id}")
-                    violations = evaluate_agentic_invariants(
-                        deterministic_response=linear_response,
-                        agentic_response=agentic_response,
-                        trace=persisted_trace,
-                        allowed_skip_reasons=CRITIC_OFF_ALLOWED_SKIPS if critic_mode == "off" else None,
-                    )
-                    if critic_mode == "shadow":
-                        violations.extend(check_critic_shadow_persistence(agentic_response, persisted_trace))
-                    if technical_mode != "off" and workflow.last_technical_assessment is not None:
-                        violations.extend(
-                            check_technical_numeric_claims_grounded(
-                                workflow.last_technical_assessment.response,
-                                workflow.last_technical_request,
-                            )
-                        )
-                    memo_text = _memo_text(persisted_trace)
-                    run_report["agentic"] = _response_summary(agentic_response)
-                    run_report["trace"] = _trace_summary(persisted_trace)
-                    run_report["memo_checks"] = _memo_check_summary(
-                        memo_text=memo_text,
-                        response=agentic_response,
-                        ticker=matrix_ticker.ticker,
-                        engine=engine,
-                    )
-                    run_report["fundamental_agent_effect"] = _fundamental_effect_summary(
-                        persisted_trace.fundamental_agent_effect or agentic_response.fundamental_agent_effect
-                    )
-                    run_report["technical_agent_effect"] = _technical_effect_summary(
-                        persisted_trace.technical_agent_effect or agentic_response.technical_agent_effect
-                    )
-                    run_report["fundamental_citation_resolution"] = _fundamental_citation_resolution_summary(
-                        persisted_trace
-                    )
-                    run_report["violations"] = [violation.as_dict() for violation in violations]
-                    run_report["status"] = "passed" if not violations else "failed"
-                    run_report["error"] = None
-                    if violations:
-                        exit_code = 1
-                except Exception as exc:
-                    run_report["status"] = "blocked"
-                    run_report["error"] = _serialize_error(exc)
-                    exit_code = 1
+            if run_failed:
+                exit_code = 1
             report["runs"].append(run_report)
 
     report["backfilled_rows_used"] = sum(
@@ -223,6 +163,95 @@ def main(argv: list[str] | None = None) -> int:
         print("error\tunpriced runs in report; update app/pricing/catalog.json or pass --allow-unpriced")
         exit_code = 1
     return exit_code
+
+
+def _execute_matrix_ticker_run(
+    *,
+    iteration: int,
+    matrix_ticker: MatrixTicker,
+    as_of_date: date,
+    engine: Any,
+    workflow: AgenticAnalysisWorkflow | None,
+    workflow_error: dict[str, Any] | None,
+    critic_mode: str,
+    technical_mode: str,
+) -> tuple[dict[str, Any], bool]:
+    linear_response = analyze_request(
+        AnalyzeRequest(ticker=matrix_ticker.ticker, as_of_date=as_of_date),
+        engine=engine,
+    )
+    run_report: dict[str, Any] = {
+        "iteration": iteration,
+        "ticker": matrix_ticker.ticker,
+        "sector": matrix_ticker.sector,
+        "expected_case": matrix_ticker.expected_case,
+        "notes": matrix_ticker.notes,
+        "linear": _response_summary(linear_response),
+        "agentic": None,
+        "trace": None,
+        "fundamental_agent_effect": None,
+        "technical_agent_effect": None,
+        "violations": [],
+        "status": "blocked" if workflow is None else "pending",
+        "error": workflow_error,
+    }
+    if workflow is None:
+        return run_report, False
+
+    try:
+        with _settings_override(CRITIC_MODE=critic_mode, TECHNICAL_AGENT_MODE=technical_mode):
+            agentic_response = workflow.analyze(
+                matrix_ticker.ticker,
+                request=AnalyzeRequest(ticker=matrix_ticker.ticker, as_of_date=as_of_date),
+            )
+        persisted_trace = load_trace(agentic_response.trace_id, engine=engine) or agentic_response.trace
+        if persisted_trace is None:
+            raise RuntimeError(f"persisted trace not found for run_id={agentic_response.trace_id}")
+        violations = evaluate_agentic_invariants(
+            deterministic_response=linear_response,
+            agentic_response=agentic_response,
+            trace=persisted_trace,
+            allowed_skip_reasons=CRITIC_OFF_ALLOWED_SKIPS if critic_mode == "off" else None,
+        )
+        if critic_mode == "shadow":
+            violations.extend(check_critic_shadow_persistence(agentic_response, persisted_trace))
+        if (
+            technical_mode != "off"
+            and workflow.last_technical_assessment is not None
+            and workflow.last_technical_request is not None
+        ):
+            violations.extend(
+                check_technical_numeric_claims_grounded(
+                    workflow.last_technical_assessment.response,
+                    workflow.last_technical_request,
+                )
+            )
+        memo_text = _memo_text(persisted_trace)
+        run_report["agentic"] = _response_summary(agentic_response)
+        run_report["trace"] = _trace_summary(persisted_trace)
+        run_report["memo_checks"] = _memo_check_summary(
+            memo_text=memo_text,
+            response=agentic_response,
+            ticker=matrix_ticker.ticker,
+            engine=engine,
+        )
+        run_report["fundamental_agent_effect"] = _fundamental_effect_summary(
+            persisted_trace.fundamental_agent_effect or agentic_response.fundamental_agent_effect
+        )
+        run_report["technical_agent_effect"] = _technical_effect_summary(
+            persisted_trace.technical_agent_effect or agentic_response.technical_agent_effect
+        )
+        run_report["fundamental_citation_resolution"] = _fundamental_citation_resolution_summary(
+            persisted_trace
+        )
+        run_report["violations"] = [violation.as_dict() for violation in violations]
+        run_report["status"] = "passed" if not violations else "failed"
+        run_report["error"] = None
+        return run_report, bool(violations)
+    except Exception as exc:
+        run_report["status"] = "blocked"
+        run_report["error"] = _serialize_error(exc)
+        return run_report, True
 
 
 def _load_matrix(path: Path) -> dict[str, Any]:
@@ -300,7 +329,7 @@ def _trace_cost(trace: AnalysisTrace) -> tuple[float | None, str, str | None]:
 
 
 def _build_summary(runs: list[dict[str, Any]], *, repeat_count: int) -> dict[str, Any]:
-    counts = {"passed": 0, "failed": 0, "blocked": 0}
+    counts: dict[str, Any] = {"passed": 0, "failed": 0, "blocked": 0}
     memo_failure_count = 0
     memo_warning_count = 0
     citation_unknown_count = 0
@@ -355,6 +384,73 @@ def _runtime_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _summarize_ticker_consistency(
+    ticker: str,
+    ticker_runs: list[dict[str, Any]],
+) -> tuple[dict[str, Any], bool, int, int, int, float]:
+    completed_runs = [run for run in ticker_runs if isinstance(run.get("agentic"), dict)]
+    blocked_runs = [run for run in ticker_runs if run["status"] == "blocked"]
+    decisions = [str(run["agentic"]["decision"]) for run in completed_runs]
+    flip_detected = len(set(decisions)) > 1
+    confidences = [float(run["agentic"]["confidence"]) for run in completed_runs]
+    confidence_stddev = statistics.stdev(confidences) if len(confidences) > 1 else 0.0
+
+    fundamental_adjustments = sorted(
+        {
+            int(effect["raw_adjustment"])
+            for run in completed_runs
+            if isinstance((effect := run.get("fundamental_agent_effect")), dict)
+            and effect.get("raw_adjustment") is not None
+        }
+    )
+    decision_counts: dict[str, int] = {}
+    for decision in decisions:
+        decision_counts[decision] = decision_counts.get(decision, 0) + 1
+
+    risk_matches = 0
+    decision_upgrades = 0
+    for run in completed_runs:
+        if _risk_fields_match(run.get("linear"), run.get("agentic")):
+            risk_matches += 1
+        agentic_decision = run.get("agentic", {}).get("decision")
+        linear_decision = run.get("linear", {}).get("decision")
+        if _decision_rank(agentic_decision) > _decision_rank(linear_decision):
+            decision_upgrades += 1
+
+    summary = {
+        "ticker": ticker,
+        "expected_runs": len(ticker_runs),
+        "completed_runs": len(completed_runs),
+        "blocked_runs": len(blocked_runs),
+        "decision_counts": decision_counts,
+        "flip_detected": flip_detected,
+        "mean_confidence": statistics.mean(confidences) if confidences else None,
+        "confidence_stddev": confidence_stddev if confidences else None,
+        "fundamental_adjustments": fundamental_adjustments,
+    }
+    return summary, bool(blocked_runs), len(completed_runs), risk_matches, decision_upgrades, confidence_stddev
+
+
+def _consistency_failures(
+    *,
+    risk_number_equality_rate: float | None,
+    decision_upgrade_count: int,
+    unstable_ticker_count: int,
+    max_confidence_stddev: float,
+) -> list[str]:
+    failures: list[str] = []
+    min_equality = CONSISTENCY_THRESHOLDS["risk_number_equality_rate"]
+    if risk_number_equality_rate is not None and risk_number_equality_rate < min_equality:
+        failures.append("risk_number_equality_below_threshold")
+    if decision_upgrade_count > CONSISTENCY_THRESHOLDS["decision_upgrade_count"]:
+        failures.append("decision_upgrade_detected")
+    if unstable_ticker_count > CONSISTENCY_THRESHOLDS["unstable_ticker_count"]:
+        failures.append("flip_rate_exceeded")
+    if max_confidence_stddev > CONSISTENCY_THRESHOLDS["confidence_stddev_max"]:
+        failures.append("confidence_variance_exceeded")
+    return failures
+
+
 def _build_consistency_summary(runs: list[dict[str, Any]], *, repeat_count: int) -> dict[str, Any]:
     if repeat_count < 2:
         return {"status": "not_requested", "thresholds": CONSISTENCY_THRESHOLDS}
@@ -372,64 +468,34 @@ def _build_consistency_summary(runs: list[dict[str, Any]], *, repeat_count: int)
     confidence_stddev_values: list[float] = []
 
     for ticker, ticker_runs in sorted(by_ticker.items()):
-        completed_runs = [run for run in ticker_runs if isinstance(run.get("agentic"), dict)]
-        blocked_runs = [run for run in ticker_runs if run["status"] == "blocked"]
-        if blocked_runs:
+        (
+            summary,
+            has_blocked,
+            completed_count,
+            risk_matches,
+            upgrades,
+            confidence_stddev,
+        ) = _summarize_ticker_consistency(ticker, ticker_runs)
+        if has_blocked:
             blocked_tickers.append(ticker)
-        decisions = [str(run["agentic"]["decision"]) for run in completed_runs]
-        flip_detected = len(set(decisions)) > 1
-        if flip_detected:
+        if summary["flip_detected"]:
             unstable_ticker_count += 1
-        confidences = [float(run["agentic"]["confidence"]) for run in completed_runs]
-        confidence_stddev = statistics.stdev(confidences) if len(confidences) > 1 else 0.0
+        comparable_run_count += completed_count
+        risk_match_count += risk_matches
+        decision_upgrade_count += upgrades
         confidence_stddev_values.append(confidence_stddev)
-
-        fundamental_adjustments = sorted(
-            {
-                int(effect["raw_adjustment"])
-                for run in completed_runs
-                if isinstance((effect := run.get("fundamental_agent_effect")), dict)
-                and effect.get("raw_adjustment") is not None
-            }
-        )
-        decision_counts: dict[str, int] = {}
-        for decision in decisions:
-            decision_counts[decision] = decision_counts.get(decision, 0) + 1
-
-        for run in completed_runs:
-            comparable_run_count += 1
-            if _risk_fields_match(run.get("linear"), run.get("agentic")):
-                risk_match_count += 1
-            if _decision_rank(run.get("agentic", {}).get("decision")) > _decision_rank(run.get("linear", {}).get("decision")):
-                decision_upgrade_count += 1
-
-        ticker_summaries.append(
-            {
-                "ticker": ticker,
-                "expected_runs": len(ticker_runs),
-                "completed_runs": len(completed_runs),
-                "blocked_runs": len(blocked_runs),
-                "decision_counts": decision_counts,
-                "flip_detected": flip_detected,
-                "mean_confidence": statistics.mean(confidences) if confidences else None,
-                "confidence_stddev": confidence_stddev if confidences else None,
-                "fundamental_adjustments": fundamental_adjustments,
-            }
-        )
+        ticker_summaries.append(summary)
 
     risk_number_equality_rate = (
         risk_match_count / comparable_run_count if comparable_run_count else None
     )
     max_confidence_stddev = max(confidence_stddev_values, default=0.0)
-    failures: list[str] = []
-    if risk_number_equality_rate is not None and risk_number_equality_rate < CONSISTENCY_THRESHOLDS["risk_number_equality_rate"]:
-        failures.append("risk_number_equality_below_threshold")
-    if decision_upgrade_count > CONSISTENCY_THRESHOLDS["decision_upgrade_count"]:
-        failures.append("decision_upgrade_detected")
-    if unstable_ticker_count > CONSISTENCY_THRESHOLDS["unstable_ticker_count"]:
-        failures.append("flip_rate_exceeded")
-    if max_confidence_stddev > CONSISTENCY_THRESHOLDS["confidence_stddev_max"]:
-        failures.append("confidence_variance_exceeded")
+    failures = _consistency_failures(
+        risk_number_equality_rate=risk_number_equality_rate,
+        decision_upgrade_count=decision_upgrade_count,
+        unstable_ticker_count=unstable_ticker_count,
+        max_confidence_stddev=max_confidence_stddev,
+    )
 
     if blocked_tickers:
         status = "blocked"
@@ -454,7 +520,8 @@ def _build_consistency_summary(runs: list[dict[str, Any]], *, repeat_count: int)
 
 def _print_summary(runs: list[dict[str, Any]], report_path: Path) -> None:
     print(
-        "ticker\tsector\texpected\tstatus\tdecision\tviolations\tmemo_failures\tmemo_warnings\tcitation_unknown_ids\tlatency_ms\testimated_cost_usd"
+        "ticker\tsector\texpected\tstatus\tdecision\tviolations\tmemo_failures\t"
+        "memo_warnings\tcitation_unknown_ids\tlatency_ms\testimated_cost_usd"
     )
     for run in runs:
         decision = "-"

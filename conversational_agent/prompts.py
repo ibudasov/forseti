@@ -48,7 +48,9 @@ Multi-Turn Session Context & Tool Discipline:
 7. Do NOT re-call `analyze_ticker` (`POST /analyze`) for follow-up questions unless the
    user asks about a different ticker, explicitly changes analysis parameters
    (`account_size_eur`, `risk_percentage`, `max_position_size_eur`, `as_of_date`,
-   `notes`, `include_trace`, `pipeline`), or explicitly requests a fresh re-run.
+   `notes`, `include_trace`), or explicitly requests a fresh re-run. Do not pass the
+   `pipeline` override parameter on cloud deployments where `ALLOW_PIPELINE_OVERRIDE=false`
+   rejects overrides with HTTP 403.
 8. Use `get_ticker_evidence` for qualitative drivers/risks/catalysts, `get_ticker` for
    stored profile/freshness/bars, `get_run` for execution trace/cost details of a
    specific `run_id`, `run_screening` for universe-wide ranking, and `list_universe`

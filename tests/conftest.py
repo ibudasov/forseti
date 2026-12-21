@@ -33,6 +33,13 @@ def pytest_configure(config):
         "markers",
         "live: tests that require external model access and must be enabled explicitly",
     )
+    if not config.getoption("--live"):
+        os.environ["VERTEX_AI_PROJECT"] = ""
+        os.environ["GOOGLE_CLOUD_PROJECT"] = ""
+        os.environ["GOOGLE_GENAI_USE_VERTEXAI"] = "FALSE"
+        from app.settings import get_settings
+
+        get_settings.cache_clear()
 
 
 def pytest_collection_modifyitems(config, items):

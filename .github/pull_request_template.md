@@ -14,8 +14,8 @@ Closes #NNN
 make lint       # 
 make typecheck  # 
 make test       # 
-make coverage   # 
-make check      # 
+make scorecard  # 
+make infra-check # 
 ```
 
 ## Scorecard
@@ -27,10 +27,6 @@ make check      #
 ## Manual validation
 
 1. 
-
-## Smoke run
-
-Link (required when the issue touches runtime behaviour):
 
 ## Files touched vs. files declared
 

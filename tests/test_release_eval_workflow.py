@@ -292,13 +292,11 @@ def test_release_report_aggregate_step_handles_partial_and_missing_reports(tmp_p
 
 def test_makefile_registers_release_eval_scripts_and_workflow():
     makefile_text = MAKEFILE.read_text(encoding="utf-8")
-    for script_path in (
-        "scripts/eval_fundamental_agent.py",
-        "scripts/cloud_system_judges.py",
-        "scripts/calibrate_judges.py",
-        "scripts/release_eval_report.py",
-    ):
-        assert makefile_text.count(script_path) >= 3
+    # Whole-directory `scripts` coverage in lint (2 flake8 passes) and typecheck (mypy)
+    # covers all release-eval scripts without an error-prone manual allowlist.
+    assert "flake8 app agents conversational_agent tests scripts " in makefile_text
+    assert makefile_text.count("flake8 app agents conversational_agent tests scripts ") >= 2
+    assert "mypy --explicit-package-bases --follow-imports=skip app agents conversational_agent scripts" in makefile_text
     assert ".github/workflows/release-eval.yml" in makefile_text
 
 

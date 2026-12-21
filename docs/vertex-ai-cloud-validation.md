@@ -33,7 +33,7 @@ gcloud services enable aiplatform.googleapis.com --project=forseti-505116
   # Set both model IDs to the exact values configured in .env.
   PROJECT_ID=forseti-505116
   REGION=europe-west4
-  GEMINI_MODEL=gemini-2.0-flash-001
+  GEMINI_MODEL=gemini-2.5-flash-lite
   EMBEDDING_MODEL=text-embedding-004
   curl -sS -X POST \
     --oauth2-bearer "$(gcloud auth print-access-token)" \
@@ -50,12 +50,12 @@ gcloud services enable aiplatform.googleapis.com --project=forseti-505116
   Confirm the returned embedding has 768 values. If the embedding API rejects
   `outputDimensionality`, check the model reference for its supported request
   format and verify the returned dimension before ingestion.
-- `text-embedding-004` and `gemini-2.0-flash-001` are the repository defaults,
+- `text-embedding-004` and `gemini-2.5-flash-lite` are the repository defaults,
   but their live lifecycle status must be checked against Google's
   documentation before relying on them. If `text-embedding-004` is retired,
   choose a currently supported embedding model that returns exactly 768
   dimensions, update `EMBEDDING_MODEL`, and keep `EMBEDDING_DIM=768` aligned
-  with `document_chunks.embedding`. Re-embedding is free while the database is
+  with `document_chunk.embedding`. Re-embedding is free while the database is
   empty.
 - `make gcloud-login` creates Application Default
   Credentials (ADC) to `${HOME}/.config/gcloud/application_default_credentials.json`.
@@ -99,8 +99,8 @@ falling back.
 Connect to Postgres and confirm non-zero vectors were stored:
 
 ```sql
-SELECT ticker, COUNT(*) FROM document_chunks GROUP BY ticker;
-SELECT id, left(embedding::text, 80) FROM document_chunks LIMIT 3;
+SELECT ticker, COUNT(*) FROM document_chunk GROUP BY ticker;
+SELECT id, left(embedding::text, 80) FROM document_chunk LIMIT 3;
 ```
 
 All-zero vectors mean the mock client or the zero-vector fallback ran —
@@ -126,4 +126,4 @@ container logs.
 | `DefaultCredentialsError` | ADC missing; run `gcloud auth application-default login` and re-create the container so the mount resolves |
 | `404` / model not found | Wrong `VERTEX_AI_LOCATION` or model name typo |
 | `429` | Quota exceeded; the retry/back-off in `embedding.py` handles transient cases — re-run if it persists |
-| Embedding dimension mismatch on insert | `EMBEDDING_DIM` (768) must match both the model output and the `document_chunks.embedding` column |
+| Embedding dimension mismatch on insert | `EMBEDDING_DIM` (768) must match both the model output and the `document_chunk.embedding` column |

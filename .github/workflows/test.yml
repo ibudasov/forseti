@@ -98,13 +98,14 @@ jobs:
       - name: Dependency check (deptry)
         run: deptry .
 
+      - name: Seed local env file for Docker Compose
+        run: test -f .env || cp .env.example .env
+
       - name: Vulnerability audit (pip-audit)
-        # Ignored: CVE-2026-114603 (opentelemetry-api 1.44.0) is fixed in 1.45.1, but
-        # google-adk pins an incompatible opentelemetry range. Remove once adk allows it.
-        run: pip-audit -r requirements.txt --require-hashes --disable-pip --ignore-vuln CVE-2026-114603
+        run: pip-audit -r requirements.txt --require-hashes --disable-pip
 
       - name: Syntax errors
-        run: flake8 app agents conversational_agent tests scripts/eval_conversational_agent.py scripts/deploy_conversational_agent.py scripts/register_gemini_enterprise.py scripts/cloud_scorecard --count --select=E9,F63,F7,F82 --show-source --statistics
+        run: flake8 app agents conversational_agent tests scripts --count --select=E9,F63,F7,F82 --show-source --statistics
 
       - name: Lint
         run: make lint
@@ -125,6 +126,12 @@ jobs:
           DOCKER_COMPOSE: docker compose
         run: |
           make test
+
+      - name: Fundamental agent recorded evaluation
+        env:
+          DOCKER_COMPOSE: docker compose
+        run: |
+          make eval-fundamental-agent
 
       - name: Critic golden evaluation
         env:
