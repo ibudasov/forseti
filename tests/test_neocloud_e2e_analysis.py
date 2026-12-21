@@ -105,14 +105,14 @@ def _seed_identical_market_data(
     return bars[-1], fundamental, technical, earnings
 
 
-def test_e2e_seed_universe_and_get_universe_returns_43_with_8_neocloud(db_client, db_engine):
-    assert seed_universe(db_engine) == 43
+def test_e2e_seed_universe_and_get_universe_returns_68_with_8_neocloud(db_client, db_engine):
+    assert seed_universe(db_engine) == 68
     assert seed_universe(db_engine) == 0
 
     response = db_client.get("/universe")
     assert response.status_code == 200
     body = response.json()
-    assert body["universe_size"] == 43
+    assert body["universe_size"] == 68
     neocloud_items = [item for item in body["items"] if item["sector_tag"] == SectorTag.neocloud.value]
     assert len(neocloud_items) == 8
     assert {item["ticker"] for item in neocloud_items} == {

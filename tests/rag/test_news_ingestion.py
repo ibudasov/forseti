@@ -114,3 +114,43 @@ def test_neocloud_sector_proxy_uses_crwv_for_nbis_and_handles_none_fields(monkey
     assert result.coverage[0].ticker == "NBIS"
     assert result.coverage[0].status == "available"
     assert result.coverage[0].detail == "sector_proxy:CRWV"
+
+
+def test_diversified_sector_proxy_tickers_map_all_five_new_sectors(monkeypatch):
+    expected_proxies = {
+        "healthcare": ("LLY", "UNH"),
+        "financials": ("JPM", "GS"),
+        "industrials": ("CAT", "DE"),
+        "energy": ("XOM", "CVX"),
+        "consumer_staples": ("COST", "PG"),
+    }
+    captured_proxies: list[str] = []
+
+    class _FakeYFinance:
+        @staticmethod
+        def Ticker(symbol: str):
+            captured_proxies.append(symbol)
+            return SimpleNamespace(
+                news=[
+                    {
+                        "content": {
+                            "title": f"{symbol} sector update",
+                            "summary": "Quarterly sector momentum.",
+                            "canonicalUrl": {"url": f"https://finance.yahoo.com/news/{symbol.lower()}-1"},
+                            "provider": None,
+                        }
+                    }
+                ]
+            )
+
+    monkeypatch.setitem(sys.modules, "yfinance", _FakeYFinance)
+
+    for sector, (proxy_ticker, target_ticker) in expected_proxies.items():
+        assert SectorNewsIngestor.SECTOR_PROXY_TICKERS[sector] == proxy_ticker
+        result = SectorNewsIngestor(sector).fetch(target_ticker)
+        assert len(result.documents) == 1
+        assert result.documents[0].ticker == target_ticker
+        assert result.documents[0].source_type == SourceType.sector_news
+        assert result.coverage[0].detail == f"sector_proxy:{proxy_ticker}"
+
+    assert captured_proxies == ["LLY", "JPM", "CAT", "XOM", "COST"]

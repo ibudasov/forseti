@@ -130,6 +130,11 @@ class SectorNewsIngestor:
         "robotics": "ISRG",
         "space": "RKLB",
         "neocloud": "CRWV",
+        "healthcare": "LLY",
+        "financials": "JPM",
+        "industrials": "CAT",
+        "energy": "XOM",
+        "consumer_staples": "COST",
     }
 
     def __init__(self, sector: str) -> None:

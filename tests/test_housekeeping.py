@@ -9,6 +9,7 @@ from decimal import Decimal
 
 import pytest
 from alembic import command
+from alembic.script import ScriptDirectory
 from psycopg2 import sql
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
@@ -394,7 +395,10 @@ def test_migration_0019_adds_eur_usd_widens_position_size_and_grants_app_access(
             )
         ).all()
 
-    assert revision == "0019_sizing_fx_and_precision"
+    expected_head = ScriptDirectory.from_config(
+        housekeeping._alembic_config("postgresql://unused/db")
+    ).get_current_head()
+    assert revision == expected_head
     assert [tuple(row) for row in columns] == [
         ("macro_daily", "eur_usd", 10, 6, "YES"),
         ("recommendation", "position_size", 14, 4, "YES"),
