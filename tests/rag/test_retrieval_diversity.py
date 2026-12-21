@@ -120,3 +120,28 @@ def test_retrieve_diverse_uses_365_day_window_relative_to_published_before(monke
         assert published_before == snapshot
         assert published_after is not None
         assert (published_before - published_after).days == retrieval.DEFAULT_DATE_WINDOW_DAYS == 365
+
+
+def test_retrieve_diverse_never_exceeds_top_k(monkeypatch):
+    client = _CountingEmbeddingClient()
+    chunks_by_source = {
+        SourceType.filing_mda: [_chunk(1, SourceType.filing_mda), _chunk(2, SourceType.filing_mda)],
+        SourceType.earnings_release: [_chunk(3, SourceType.earnings_release), _chunk(4, SourceType.earnings_release)],
+        SourceType.company_news: [_chunk(5, SourceType.company_news), _chunk(6, SourceType.company_news)],
+    }
+
+    monkeypatch.setattr(
+        retrieval,
+        "similarity_search",
+        lambda *, source_types, **kwargs: list(chunks_by_source[source_types[0]]),
+    )
+
+    result = retrieval.retrieve_diverse(
+        ticker="PLTR",
+        question="Risks?",
+        embedding_client=client,
+        top_k=3,
+        source_types=[SourceType.filing_mda, SourceType.earnings_release, SourceType.company_news],
+    )
+
+    assert len(result) == 3

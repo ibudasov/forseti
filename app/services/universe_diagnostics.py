@@ -28,6 +28,7 @@ from app.schemas.diagnostics import (
     UniverseDiagnosticsResponse,
 )
 from app.services.analyzer import ENGINE_VERSION, analyze
+from app.services.redaction import redact
 from app.services.fundamental_pit import (
     FISCAL_PERIOD_PRIORITY,
     PROJECTED_FUNDAMENTAL_METRICS,
@@ -299,8 +300,10 @@ def build_universe_diagnostics(engine=None, today: date | None = None) -> Univer
         try:
             response = analyze(security.ticker, engine=engine, today=today)
         except Exception as exc:
+            logger.exception("universe_diagnostics_ticker_failed", extra={"ticker": security.ticker})
             blocked_by["errors"]["count"] += 1
-            first_line = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+            redacted_msg = redact(str(exc))
+            first_line = redacted_msg.splitlines()[0] if redacted_msg else type(exc).__name__
             items.append(
                 _build_diagnostics_item(
                     security,

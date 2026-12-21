@@ -154,3 +154,32 @@ def test_diversified_sector_proxy_tickers_map_all_five_new_sectors(monkeypatch):
         assert result.coverage[0].detail == f"sector_proxy:{proxy_ticker}"
 
     assert captured_proxies == ["LLY", "JPM", "CAT", "XOM", "COST"]
+
+
+def test_parse_yf_news_does_not_fabricate_now_on_malformed_pubdate():
+    docs = _parse_yf_news(
+        "NVDA",
+        [
+            {
+                "content": {
+                    "title": "Malformed date without fallback timestamp",
+                    "pubDate": "not-a-valid-iso-timestamp",
+                },
+                "link": "https://finance.yahoo.com/news/bad-date-1",
+            },
+            {
+                "content": {
+                    "title": "Malformed date with providerPublishTime fallback",
+                    "pubDate": "invalid-date",
+                },
+                "providerPublishTime": 1700000000,
+                "link": "https://finance.yahoo.com/news/bad-date-2",
+            },
+        ],
+        SourceType.company_news,
+    )
+
+    assert len(docs) == 2
+    assert docs[0].published_at is None
+    assert docs[1].published_at is not None
+    assert int(docs[1].published_at.timestamp()) == 1700000000

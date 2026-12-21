@@ -26,6 +26,8 @@ from app.services.pipeline import (
     select_pipeline,
 )
 from app.services.screening import run_screening
+from app.services.redaction import redact
+from app.services.time_stop import TimeStopCalculationError
 from app.services.universe_diagnostics import build_universe_diagnostics
 from app.services.ticker_profile import build_ticker_profile
 from app.services.cost_model import check_pricing_coverage
@@ -185,7 +187,10 @@ def analyze(
     except PipelineOverrideNotAllowedError as exc:
         raise HTTPException(status_code=403, detail="pipeline_override_disabled") from exc
     except GoogleWorkflowError as exc:
-        raise HTTPException(status_code=502, detail=f"google_workflow_failed: {exc}") from exc
+        raise HTTPException(status_code=502, detail=f"google_workflow_failed: {redact(str(exc))}") from exc
+    except TimeStopCalculationError as exc:
+        logger.exception("analyze_time_stop_failed", extra={"ticker": request.ticker})
+        raise HTTPException(status_code=503, detail="time_stop_calculation_failed") from exc
     except HTTPException:
         raise
     except ValueError as exc:
@@ -294,7 +299,11 @@ def ticker_evidence(symbol: str = Depends(validated_symbol), engine=Depends(get_
     from app.rag.evidence import build_evidence
     from app.rag.synthesis import SynthesisOutput
 
-    output: SynthesisOutput = build_evidence(ticker=symbol, engine=engine)
+    try:
+        output: SynthesisOutput = build_evidence(ticker=symbol, engine=engine)
+    except RuntimeError as exc:
+        logger.exception("ticker_evidence_failed", extra={"ticker": symbol})
+        raise HTTPException(status_code=502, detail="evidence_synthesis_unavailable") from exc
     return EvidenceBlock(
         bullish_drivers=[{"claim": item.claim, "chunk_ids": item.chunk_ids} for item in output.bullish_drivers],
         bearish_risks=[{"claim": item.claim, "chunk_ids": item.chunk_ids} for item in output.bearish_risks],

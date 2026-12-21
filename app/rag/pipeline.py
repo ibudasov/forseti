@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 from app.db.models import DocumentChunk
-from app.db.repository import upsert_document_chunks
+from app.db.repository import existing_document_chunk_hashes, upsert_document_chunks
 from app.rag.archive import archive_raw_document
 from app.rag.chunking import chunk_text
 from app.rag.embedding import EmbeddingClient, embedding_usage_of
@@ -23,15 +23,12 @@ logger = logging.getLogger(__name__)
 
 def _build_chunks(
     doc: RawDocument,
-    chunk_size: int,
-    overlap: int,
     embeddings: List[List[float]],
-    text_chunks,
+    chunk_entries: list[tuple[str, object]],
 ) -> List[DocumentChunk]:
     now = datetime.now(timezone.utc)
     result: List[DocumentChunk] = []
-    for text_chunk, embedding in zip(text_chunks, embeddings):
-        source_hash = compute_source_hash(doc.source_url, text_chunk.chunk_index, text_chunk.text)
+    for (source_hash, text_chunk), embedding in zip(chunk_entries, embeddings):
         result.append(
             DocumentChunk(
                 ticker=doc.ticker,
@@ -75,6 +72,37 @@ def ingest_ticker(
     ).chunk_count
 
 
+def _close_ingestors(ingestors: list[object]) -> None:
+    for ingestor in ingestors:
+        close_fn = getattr(ingestor, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+
+def _prepare_new_chunk_entries(
+    doc: RawDocument,
+    *,
+    chunk_size: int,
+    overlap: int,
+    seen_hashes: set[str],
+    engine=None,
+) -> list[tuple[str, object]]:
+    text_chunks = chunk_text(doc.text, chunk_size=chunk_size, overlap=overlap)
+    if not text_chunks:
+        return []
+    candidates: list[tuple[str, object]] = []
+    for text_chunk in text_chunks:
+        source_hash = compute_source_hash(doc.source_url, text_chunk.chunk_index, text_chunk.text)
+        if source_hash in seen_hashes:
+            continue
+        seen_hashes.add(source_hash)
+        candidates.append((source_hash, text_chunk))
+    if not candidates:
+        return []
+    already_stored = existing_document_chunk_hashes([h for h, _ in candidates], engine=engine)
+    return [(h, tc) for h, tc in candidates if h not in already_stored]
+
+
 def ingest_ticker_with_cost(
     ticker: str,
     embedding_client: EmbeddingClient,
@@ -90,7 +118,7 @@ def ingest_ticker_with_cost(
     overlap = settings.CHUNK_OVERLAP_TOKENS
     edgar_user_agent = user_agent or settings.EDGAR_USER_AGENT
 
-    ingestors = [
+    ingestors: list[object] = [
         SECEdgarIngestor(user_agent=edgar_user_agent),
         CompanyNewsIngestor(),
         EarningsCallIngestor(
@@ -102,21 +130,31 @@ def ingest_ticker_with_cost(
 
     raw_document_dir = getattr(settings, "RAW_DOCUMENT_DIR", None)
     all_chunks: List[DocumentChunk] = []
-    for ingestor in ingestors:
-        result: IngestionResult = ingestor.fetch(ticker)
-        for doc in result.documents:
-            archive_raw_document(doc, raw_document_dir)
-            text_chunks = chunk_text(doc.text, chunk_size=chunk_size, overlap=overlap)
-            if not text_chunks:
-                continue
-            texts = [tc.text for tc in text_chunks]
-            try:
-                embeddings = embedding_client.embed_texts(texts)
-            except Exception as exc:
-                logger.warning("Embedding failed for %s (%s): %s", ticker, doc.source_url, exc)
-                raise RuntimeError(f"Google embedding failed for {ticker}") from exc
+    seen_hashes: set[str] = set()
+    try:
+        for ingestor in ingestors:
+            result: IngestionResult = ingestor.fetch(ticker)
+            for doc in result.documents:
+                archive_raw_document(doc, raw_document_dir)
+                new_entries = _prepare_new_chunk_entries(
+                    doc,
+                    chunk_size=chunk_size,
+                    overlap=overlap,
+                    seen_hashes=seen_hashes,
+                    engine=engine,
+                )
+                if not new_entries:
+                    continue
+                texts = [tc.text for _, tc in new_entries]
+                try:
+                    embeddings = embedding_client.embed_texts(texts)
+                except Exception as exc:
+                    logger.warning("Embedding failed for %s (%s): %s", ticker, doc.source_url, exc)
+                    raise RuntimeError(f"Google embedding failed for {ticker}") from exc
 
-            all_chunks.extend(_build_chunks(doc, chunk_size, overlap, embeddings, text_chunks))
+                all_chunks.extend(_build_chunks(doc, embeddings, new_entries))
+    finally:
+        _close_ingestors(ingestors)
 
     upsert_document_chunks(all_chunks, engine=engine)
     logger.info("Ingested %d chunks for %s", len(all_chunks), ticker)

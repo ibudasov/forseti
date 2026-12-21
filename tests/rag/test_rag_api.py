@@ -67,6 +67,46 @@ class TestEvidenceEndpoint:
         response = client.get("/ticker/THISISTOOLONG/evidence")
         assert response.status_code == 422
 
+    def test_evidence_endpoint_maps_provider_runtime_error_to_502(self, client):
+        with patch("app.rag.evidence.build_evidence", side_effect=RuntimeError("vertex down https://secret.invalid")):
+            response = client.get("/ticker/NVDA/evidence")
+
+        assert response.status_code == 502
+        assert response.json()["detail"] == "evidence_synthesis_unavailable"
+        assert "secret.invalid" not in response.text
+
+
+class TestAnalyzeErrorMapping:
+    def test_analyze_maps_time_stop_error_to_503_and_redacts_workflow_error(self, client, monkeypatch):
+        from agents.orchestration.workflow import GoogleWorkflowError
+        from app.main import get_analysis_engine
+        from app.services.time_stop import TimeStopCalculationError
+
+        class _TimeStopPipeline:
+            def analyze(self, request):
+                del request
+                raise TimeStopCalculationError("calendar gap")
+
+        class _WorkflowErrorPipeline:
+            def analyze(self, request):
+                del request
+                raise GoogleWorkflowError("upstream failed at https://internal.example/run Bearer secret123")
+
+        app.dependency_overrides[get_analysis_engine] = lambda: object()
+        try:
+            monkeypatch.setattr("app.main.select_pipeline", lambda *args, **kwargs: _TimeStopPipeline())
+            res_503 = client.post("/analyze", json={"ticker": "NVDA"})
+            assert res_503.status_code == 503
+            assert res_503.json()["detail"] == "time_stop_calculation_failed"
+
+            monkeypatch.setattr("app.main.select_pipeline", lambda *args, **kwargs: _WorkflowErrorPipeline())
+            res_502 = client.post("/analyze", json={"ticker": "NVDA"})
+            assert res_502.status_code == 502
+            assert "internal.example" not in res_502.text
+            assert "secret123" not in res_502.text
+        finally:
+            app.dependency_overrides.clear()
+
 
 class TestAnalyzeResponseIncludesEvidence:
     def test_analyze_response_has_evidence_field(self, client):

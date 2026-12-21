@@ -85,12 +85,14 @@ def _patch_ingestors(monkeypatch):
         "EarningsCallIngestor",
         lambda transcript_url_template=None: _EmptyIngestor(),
     )
+    monkeypatch.setattr(pipeline, "existing_document_chunk_hashes", lambda hashes, engine=None: set())
 
 
 class TestIngestTickerFailLoud:
     def test_embedding_failure_always_raises(self, monkeypatch):
         _patch_ingestors(monkeypatch)
         monkeypatch.setattr(pipeline, "get_settings", lambda: _settings(rag_fail_loud=False))
+        monkeypatch.setattr(pipeline, "existing_document_chunk_hashes", lambda hashes, engine=None: set())
 
         stored_chunks = []
         monkeypatch.setattr(
@@ -141,6 +143,7 @@ class TestIngestTickerFailLoud:
             lambda transcript_url_template=None: _EmptyIngestor(),
         )
         monkeypatch.setattr(pipeline, "get_settings", lambda: _settings(rag_fail_loud=False))
+        monkeypatch.setattr(pipeline, "existing_document_chunk_hashes", lambda hashes, engine=None: set())
 
         stored_chunks = []
         monkeypatch.setattr(
@@ -205,7 +208,53 @@ class TestIngestionEmbeddingCost:
             ),
         )
         monkeypatch.setattr(pipeline, "upsert_document_chunks", lambda chunks, engine=None: None)
+        monkeypatch.setattr(pipeline, "existing_document_chunk_hashes", lambda hashes, engine=None: set())
 
         pipeline.ingest_ticker_with_cost(ticker="NVDA", embedding_client=_MockEmbeddingClient())
 
         assert captured_templates == ["https://transcripts.example.com/{ticker}"]
+
+
+def test_pipeline_skips_embedding_for_already_stored_hashes_and_closes_ingestors(monkeypatch):
+    closed: list[str] = []
+
+    class _ClosableDocIngestor(_SingleDocIngestor):
+        def close(self) -> None:
+            closed.append("edgar")
+
+    class _ClosableEmpty(_EmptyIngestor):
+        def close(self) -> None:
+            closed.append("earnings")
+
+    class _RecordingEmbedder(_MockEmbeddingClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[list[str]] = []
+
+        def embed_texts(self, texts):
+            self.calls.append(list(texts))
+            return super().embed_texts(texts)
+
+    monkeypatch.setattr(pipeline, "SECEdgarIngestor", lambda user_agent: _ClosableDocIngestor("NVDA"))
+    monkeypatch.setattr(pipeline, "CompanyNewsIngestor", lambda: _EmptyIngestor())
+    monkeypatch.setattr(
+        pipeline,
+        "EarningsCallIngestor",
+        lambda transcript_url_template=None: _ClosableEmpty(),
+    )
+    monkeypatch.setattr(pipeline, "get_settings", lambda: _settings(rag_fail_loud=False))
+    monkeypatch.setattr(
+        pipeline,
+        "existing_document_chunk_hashes",
+        lambda hashes, engine=None: set(hashes),
+    )
+    stored: list[object] = []
+    monkeypatch.setattr(pipeline, "upsert_document_chunks", lambda chunks, engine=None: stored.extend(chunks))
+    embedder = _RecordingEmbedder()
+
+    summary = pipeline.ingest_ticker_with_cost(ticker="NVDA", embedding_client=embedder)
+
+    assert summary.chunk_count == 0
+    assert embedder.calls == []
+    assert stored == []
+    assert closed == ["edgar", "earnings"]

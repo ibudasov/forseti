@@ -6,7 +6,7 @@ from typing import Iterable, List, Optional
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlmodel import select
+from sqlmodel import col, select
 
 from sqlalchemy import func
 
@@ -518,6 +518,17 @@ def upsert_technical_features(features: Iterable[TechnicalFeature], engine=None)
 # ---------------------------------------------------------------------------
 # DocumentChunk repository
 # ---------------------------------------------------------------------------
+
+def existing_document_chunk_hashes(hashes: Iterable[str], engine=None) -> set[str]:
+    """Return the subset of ``source_hash`` values already persisted in ``document_chunk``."""
+    unique_hashes = sorted({item for item in hashes if item})
+    if not unique_hashes:
+        return set()
+    engine = engine or get_engine()
+    stmt = select(DocumentChunk.source_hash).where(col(DocumentChunk.source_hash).in_(unique_hashes))
+    with get_session(engine) as session:
+        return set(session.exec(stmt).all())
+
 
 def upsert_document_chunks(chunks: Iterable[DocumentChunk], engine=None) -> None:
     """Insert document chunks, skipping duplicates by source_hash (idempotent)."""

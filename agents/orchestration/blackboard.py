@@ -425,6 +425,7 @@ class BlackboardRuntime:
     critic_mode_fn: Optional[Callable[[], Literal["off", "shadow", "enforced"]]] = None
     _init_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _init_cache: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
+    _max_init_cache_entries: int = 64
     _lazy_embedder_resolved: bool = field(default=False, init=False, repr=False)
     _default_synthesizer: Optional[DecisionSynthesizer] = field(default=None, init=False, repr=False)
 
@@ -508,6 +509,9 @@ class BlackboardRuntime:
                     CRITIC_REVISION_COUNT_KEY: int(state.get(CRITIC_REVISION_COUNT_KEY, 0)),
                     WORKFLOW_WARNINGS_KEY: list(state.get(WORKFLOW_WARNINGS_KEY, [])),
                 }
+                if len(self._init_cache) >= self._max_init_cache_entries:
+                    oldest_key = next(iter(self._init_cache))
+                    self._init_cache.pop(oldest_key, None)
                 self._init_cache[invocation_key] = cached
             return {key: value for key, value in cached.items() if key not in state}
 

@@ -56,6 +56,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional Gemini model override (defaults to Settings.JUDGE_MODEL).",
     )
     parser.add_argument(
+        "--max-workers",
+        type=int,
+        default=_env_optional_int("SYSTEM_JUDGES_MAX_WORKERS"),
+        help="Optional concurrent worker cap for live judge calls.",
+    )
+    parser.add_argument(
         "--confirm-cost",
         default="",
         help="Must be 'yes' (or set CONFIRM_COST=yes) before making live Gemini judge calls.",
@@ -97,7 +103,12 @@ def main(
         if args.input_traces is not None
         else _load_projections_from_db(limit=args.limit, lookback_days=args.lookback_days)
     )
-    active_panel = panel or SystemJudgePanel(model_name=args.judge_model)
+    if panel is not None:
+        active_panel = panel
+    elif args.max_workers is not None:
+        active_panel = SystemJudgePanel(model_name=args.judge_model, max_workers=args.max_workers)
+    else:
+        active_panel = SystemJudgePanel(model_name=args.judge_model)
     report = active_panel.evaluate_runs(projections)
     _emit_report(report, args=args)
 
@@ -110,6 +121,13 @@ def _env_int(name: str, default: int) -> int:
     raw = os.environ.get(name, "").strip()
     if not raw:
         return default
+    return int(raw)
+
+
+def _env_optional_int(name: str) -> int | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
     return int(raw)
 
 

@@ -1113,7 +1113,7 @@ def test_system_judge_panel_defaults_to_judge_model_and_preserves_order_concurre
     monkeypatch.setattr(system_judges_module, "get_settings", lambda: Settings(_env_file=None))
     live_default = SystemJudgePanel()
     assert live_default.model_port.model_name == "gemini-4-neon"
-    assert live_default.max_workers == 3
+    assert live_default.max_workers == 8
 
     override_panel = SystemJudgePanel(model_name="gemini-4-hydrogen", max_workers=2)
     assert override_panel.model_port.model_name == "gemini-4-hydrogen"
@@ -1565,3 +1565,45 @@ def test_tension_step_persists_supplemental_chunks_and_exposes_to_judge_a():
     assert "(including supplemental_evidence_chunks)" in prompt_a
     payload_a = json.loads(prompt_a.split("Input:\n", 1)[1])
     assert payload_a["cross_domain_tension"]["supplemental_evidence_chunks"] == chunks
+
+
+def test_system_judge_panel_parallel_evaluates_all_judges_and_parses_max_workers():
+    class _PromptRoutedModelPort:
+        model_name = "gemini-4-neon"
+
+        def generate(self, prompt: str, *, response_schema: dict[str, Any] | None = None) -> ModelOutput:
+            del response_schema
+            if "System Judge A" in prompt:
+                payload = _pass_a()
+            elif "System Judge B" in prompt:
+                payload = _pass_b()
+            elif "System Judge C" in prompt:
+                payload = _pass_c()
+            else:
+                payload = _pair_d("option_b")
+            return ModelOutput(
+                text=json.dumps(payload),
+                token_usage={"prompt_token_count": 10, "candidates_token_count": 5, "total_token_count": 15},
+            )
+
+    proj_1 = build_projection_from_trace(
+        _sample_trace(with_tension=True, with_revision=True).model_copy(update={"run_id": "run-par-1"})
+    )
+    proj_2 = build_projection_from_trace(
+        _sample_trace(with_tension=False, with_revision=False).model_copy(update={"run_id": "run-par-2"})
+    )
+
+    panel = SystemJudgePanel(model_port=_PromptRoutedModelPort(), max_retries=0, max_workers=4)
+    report = panel.evaluate_runs([proj_1, proj_2])
+
+    assert report.metrics.run_count == 2
+    assert report.metrics.failed_judge_count == 0
+    assert [run.run_id for run in report.runs] == ["run-par-1", "run-par-2"]
+    assert report.runs[0].judge_a is not None
+    assert report.runs[0].judge_b is not None
+    assert report.runs[0].judge_c is not None
+    assert report.runs[0].judge_d is not None
+    assert report.runs[1].judge_a is not None and report.runs[1].judge_c is not None
+
+    args = cloud_system_judges_script.parse_args(["--max-workers", "6"])
+    assert args.max_workers == 6
