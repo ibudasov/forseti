@@ -178,3 +178,7 @@ def test_settings_rejects_r_multiple_tp1_below_risk_reward_min():
             TP1_R_MULTIPLE=1.2,
             RISK_REWARD_MIN=1.5,
         )
+
+
+def test_agent_model_temperature_defaults_to_zero():
+    assert Settings(_env_file=None).AGENT_MODEL_TEMPERATURE == pytest.approx(0.0)

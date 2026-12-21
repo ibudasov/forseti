@@ -84,3 +84,21 @@ outputs among 3 recorded outputs.
   `AnalysisTrace.synthesizer_effect` so `GET /runs/{run_id}` (`load_trace`)
   continues to deserialize historical `agent_runs` rows (`synthesizer_effect=None`
   or `contract="legacy"`).
+
+## Addendum (#328): Explanation-Only Initial Synthesis & Cited Revision Downgrades
+
+- **Initial synthesis (`allowed_decisions = [baseline_decision]`)**: When
+  `critic_findings`, `critic_objections`, `revision_objection_ids`, and
+  `revision_targets` are empty, `build_synthesis_request` locks
+  `allowed_decisions = [response.decision]`. The Synthesizer explains the
+  deterministic/specialist-folded decision and confidence (only preserving or
+  lowering confidence), rejecting unilateral decision downgrades with
+  `decision_not_allowed`.
+- **Critic-routed revision downgrades**: When Critic requests a revision,
+  `allowed_decisions` allows downgrades (bounded at Critic's `proposed_decision`
+  ceiling when specified and no `force_no_trade` deterministic objection fired),
+  and `validate_decision_memo` requires non-empty cited `key_risks` whenever
+  `proposed_decision != baseline_decision` (`downgrade_requires_cited_risk`).
+- **Attribution & temperature defaults**: `SynthesizerEffect` adds backward-
+  compatible optional fields (`baseline_decision=None`, `decision_changed=False`,
+  `downgrade_reason_codes=[]`), and `AGENT_MODEL_TEMPERATURE` defaults to `0.0`.

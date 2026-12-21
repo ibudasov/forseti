@@ -5538,3 +5538,43 @@ def test_cli_input_file_rejects_non_positive_account_size_eur(
     assert rc_override == 0
     assert len(posted_orders) == 1
     assert any("sizing_basis_mismatch" in note for note in override_out["notes"])
+
+
+def test_parse_signal_extracts_synthesizer_attribution_and_formats_skip_detail():
+    payload = {
+        "ticker": "NVDA",
+        "decision": "watchlist",
+        "confidence": 0.70,
+        "warnings": [],
+        "trace_id": "trace-skip-attr",
+        "trace": {
+            "critic_effect": {
+                "status": "completed",
+                "verdict": "accept",
+                "applied_confidence_penalty": 0.05,
+                "decision_changed": False,
+                "proposed_decision": None,
+            },
+            "synthesizer_effect": {
+                "contract": "typed",
+                "prompt_version": "decision-synthesizer.v1",
+                "fallback_used": False,
+                "baseline_decision": "trade",
+                "proposed_decision": "watchlist",
+                "final_decision": "watchlist",
+                "decision_changed": True,
+                "downgrade_reason_codes": ["obj_001"],
+                "validation_failures": [],
+                "memo_hash": "abc123",
+            },
+        },
+    }
+    signals = parse_forseti_payload(payload)
+    assert len(signals) == 1
+    assert signals[0].synthesizer_decision_changed is True
+    assert signals[0].synthesizer_proposed_decision == "watchlist"
+    skipped = build_order_plan(signals[0])
+    assert isinstance(skipped, SkippedSignal)
+    assert skipped.reason == "decision_watchlist"
+    assert "DecisionSynthesizer" in skipped.detail
+    assert "Critic flagged" not in skipped.detail

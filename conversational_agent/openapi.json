@@ -1646,6 +1646,22 @@
         "additionalProperties": false,
         "description": "Persisted outcome of the typed Decision Synthesizer for one agent run.",
         "properties": {
+          "baseline_decision": {
+            "anyOf": [
+              {
+                "enum": [
+                  "trade",
+                  "watchlist",
+                  "no_trade"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline Decision"
+          },
           "contract": {
             "enum": [
               "legacy",
@@ -1653,6 +1669,18 @@
             ],
             "title": "Contract",
             "type": "string"
+          },
+          "decision_changed": {
+            "default": false,
+            "title": "Decision Changed",
+            "type": "boolean"
+          },
+          "downgrade_reason_codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Downgrade Reason Codes",
+            "type": "array"
           },
           "fallback_used": {
             "title": "Fallback Used",

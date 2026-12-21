@@ -181,7 +181,7 @@ class Settings(BaseSettings):
     # Agentic workflow (ADK) settings
     PIPELINE_MODE: str = Field(default="linear", validation_alias="PIPELINE_MODE")
     AGENT_MODEL_TEMPERATURE: float = Field(
-        default=0.2, validation_alias="AGENT_MODEL_TEMPERATURE"
+        default=0.0, validation_alias="AGENT_MODEL_TEMPERATURE"
     )
     AGENT_TIMEOUT_SECONDS: float = Field(
         default=30.0, validation_alias="AGENT_TIMEOUT_SECONDS"

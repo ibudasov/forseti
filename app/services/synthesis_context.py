@@ -30,11 +30,21 @@ def build_synthesis_request(
     cross_domain_tension: CrossDomainTension | None = None,
     supplemental_evidence_chunks: Sequence[EvidenceChunkInput] = (),
     known_metric_ids: Sequence[str] = (),
+    lock_to_response_decision: bool = False,
 ) -> DecisionSynthesisRequest:
     """Freeze the current deterministic response and analyst views for one synthesis call.
 
-    The response's decision and confidence are the ceiling: the request never allows a promotion.
+    Initial synthesis is explanation-only (`allowed_decisions = [response.decision]`);
+    Critic-routed revisions allow downgrade-only choices unless locked to a ceiling.
     """
+    is_critic_revision = bool(
+        critic_findings or critic_objections or revision_objection_ids or revision_targets
+    )
+    allowed_decisions = (
+        [response.decision]
+        if (lock_to_response_decision or not is_critic_revision)
+        else _decisions_up_to(response.decision)
+    )
     return build_decision_synthesis_request(
         run_id=run_id,
         ticker=response.ticker,
@@ -75,7 +85,7 @@ def build_synthesis_request(
         revision_targets=list(revision_targets),
         cross_domain_tension=cross_domain_tension,
         supplemental_evidence_chunks=list(supplemental_evidence_chunks),
-        allowed_decisions=_decisions_up_to(response.decision),
+        allowed_decisions=allowed_decisions,
         max_confidence=response.confidence,
     )
 

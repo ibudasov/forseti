@@ -105,8 +105,15 @@ def test_agent_workflow_config_loads_without_synthesizer_contract_pin():
 def test_synthesis_request_never_allows_promotion_above_baseline():
     request = _synthesis_request(_trade_response(decision="watchlist", confidence=0.4))
 
+    assert request.allowed_decisions == ["watchlist"]
     assert "trade" not in request.allowed_decisions
     assert request.max_confidence == 0.4
+
+    revision_request = _synthesis_request(
+        _trade_response(decision="trade", confidence=0.7),
+        critic_findings=["Evaluate contradiction."],
+    )
+    assert set(revision_request.allowed_decisions) == {"no_trade", "watchlist", "trade"}
 
 
 def test_synthesis_request_carries_known_warning_codes_and_critic_findings():

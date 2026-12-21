@@ -28,7 +28,7 @@ preserve or lower that ceiling, never raise it.
 | Fundamental Analyst | Yes (score adjustment `[-2, 0]`) | No | No |
 | Technical Analyst | Yes (score adjustment `[-2, 0]`) | No | No |
 | Critic / Guardrail | Yes (decision and bounded confidence penalty) | No | No |
-| Decision Synthesizer | Yes (decision and confidence) | No | No |
+| Decision Synthesizer | Revision only (with cited `key_risks` on Critic-routed revision); initial synthesis is explanation-only (`allowed_decisions = [baseline_decision]`) | No | No |
 
 Clearing trade fields when a deterministic policy downgrades to a non-trade
 is permitted; inventing, changing, or recomputing numeric risk values or time
@@ -121,6 +121,25 @@ retains usage for the single model call.
     (`MAX_CRITIC_REVISIONS = 1`) verified through
     `app/services/critic_rules.py::evaluate_deterministic_objections` and
     `app/services/critic_policy.py::evaluate_post_revision_policy`.
+
+### Explanation-Only Initial Synthesis & Effect Attribution addendum (#328)
+
+- **Explanation-only initial synthesis**: `build_synthesis_request` locks
+  `allowed_decisions = [response.decision]` during initial synthesis so the
+  Decision Synthesizer explains the deterministic/specialist policy outcome
+  without unilaterally downgrading `trade -> watchlist/no_trade`. Decision
+  downgrades during synthesis are permitted only on Critic-routed revisions
+  (`allowed_decisions = _decisions_up_to(response.decision)` unless bounded at
+  Critic's `proposed_decision`) and must cite at least one valid risk item in
+  `key_risks`.
+- **Accurate layer attribution (`critic_effect` vs `synthesizer_effect`)**:
+  `BlackboardCriticAgent` measures `critic_effect.baseline_decision`,
+  `baseline_confidence`, and `decision_changed` against the incoming
+  post-synthesizer draft (`pre_critic_baseline`), while keeping
+  `BASELINE_DRAFT_KEY` (`policy_baseline`) for deterministic risk-equality and
+  upgrade guardrails. `SynthesizerEffect` records `baseline_decision`,
+  `decision_changed`, and `downgrade_reason_codes`, and `AGENT_MODEL_TEMPERATURE`
+  defaults to `0.0` for run-to-run consistency.
 
 ## Validation
 

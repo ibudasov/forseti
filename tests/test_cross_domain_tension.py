@@ -387,7 +387,7 @@ def test_synthesis_request_preserves_hash_when_empty_and_grounds_supplemental_ch
             "schema_version": "1.0",
             "run_id": tension_req.run_id,
             "context_hash": tension_req.context_hash,
-            "proposed_decision": "watchlist",
+            "proposed_decision": "trade",
             "confidence": 0.55,
             "thesis": "Cross-domain tension warrants caution.",
             "key_reasons": [

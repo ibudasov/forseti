@@ -597,6 +597,18 @@ class _WorkflowSynthStub:
         decision = "trade" if self._call_idx == 1 else "watchlist"
         conf = 0.78 if self._call_idx == 1 else 0.60
         thesis = "Initial trade thesis." if self._call_idx == 1 else "Revised watchlist thesis."
+        key_risks = (
+            []
+            if self._call_idx == 1
+            else [
+                {
+                    "claim": "Cross-domain tension warrants downgrading to watchlist.",
+                    "metric_ids": list(payload.get("known_metric_ids") or [])[:1],
+                    "chunk_ids": [],
+                    "warning_codes": [],
+                }
+            ]
+        )
         return SynthModelOutput(
             text=json.dumps(
                 {
@@ -607,7 +619,7 @@ class _WorkflowSynthStub:
                     "confidence": conf,
                     "thesis": thesis,
                     "key_reasons": [],
-                    "key_risks": [],
+                    "key_risks": key_risks,
                     "what_would_change": [],
                 }
             ),
