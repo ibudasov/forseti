@@ -24,15 +24,24 @@ def _build_embedding_client():
 
 
 def _run_ticker(ticker: str, sector: str | None, embedding_client) -> int:
-    from app.rag.pipeline import ingest_ticker
+    from app.rag.pipeline import ingest_ticker_with_cost
 
-    count = ingest_ticker(
+    summary = ingest_ticker_with_cost(
         ticker=ticker,
         embedding_client=embedding_client,
         sector=sector,
     )
-    logger.info("ticker=%s stored_chunks=%d", ticker, count)
-    return count
+    logger.info(
+        "ticker=%s stored_chunks=%d provider_errors=%d",
+        ticker,
+        summary.chunk_count,
+        len(summary.provider_errors),
+    )
+    if summary.provider_errors:
+        raise RuntimeError(
+            f"rag_provider_errors for {ticker}: {', '.join(summary.provider_errors)}"
+        )
+    return summary.chunk_count
 
 
 def main(argv: list[str] | None = None) -> int:

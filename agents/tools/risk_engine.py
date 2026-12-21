@@ -6,11 +6,14 @@ position size, and risk/reward numbers in the agentic workflow.
 """
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal
 from typing import TYPE_CHECKING, Callable, Optional
 
 from pydantic import BaseModel, Field
 
-from app.db.repository import get_latest_bars
+from app.db.repository import get_latest_bars, get_latest_eur_usd
 from app.services.risk import RiskConfig, RiskDowngrade, calculate_risk_levels
 
 if TYPE_CHECKING:
@@ -39,6 +42,7 @@ CalculateRisk = Callable[[str], RiskManagerOutput]
 def build_risk_manager_tool(
     risk_config: RiskConfig,
     engine: Optional["Engine"] = None,
+    as_of_date: Optional[date] = None,
 ) -> CalculateRisk:
     """Create a `calculate_risk` tool bound to the given collaborators."""
 
@@ -48,8 +52,15 @@ def build_risk_manager_tool(
         This is the single source of truth for trade numbers; LLM agents may
         only read this output, never recompute or override it.
         """
-        bars = list(reversed(get_latest_bars(ticker, 250, engine=engine)))
-        result = calculate_risk_levels(bars, risk_config)
+        bars = list(reversed(get_latest_bars(ticker, 250, engine=engine, as_of_date=as_of_date)))
+        effective_config = risk_config
+        if effective_config.eur_usd is None and (effective_config.currency or "USD").strip().upper() != "EUR":
+            live_eur_usd = get_latest_eur_usd(engine=engine, as_of_date=as_of_date)
+            effective_config = replace(
+                effective_config,
+                eur_usd=live_eur_usd if live_eur_usd is not None else Decimal("1.0"),
+            )
+        result = calculate_risk_levels(bars, effective_config)
 
         if result is None:
             return RiskManagerOutput()

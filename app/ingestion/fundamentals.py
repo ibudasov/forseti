@@ -143,18 +143,67 @@ class FundamentalObservationCoverage:
     missing_metrics: tuple[str, ...]
 
 
+_EDGAR_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+
+
 class EdgarClient:
-    def __init__(self, user_agent: str, request_delay_seconds: float = 0.2):
+    def __init__(
+        self,
+        user_agent: str,
+        request_delay_seconds: float = 0.2,
+        *,
+        max_retries: int = 3,
+        backoff_base_seconds: float = 0.5,
+        sleep_fn=time.sleep,
+    ):
         self._http_client = httpx.Client(
             headers={"User-Agent": user_agent, "Accept": "application/json"},
             timeout=30.0,
         )
         self._request_delay_seconds = request_delay_seconds
+        self._max_retries = max(1, max_retries)
+        self._backoff_base_seconds = max(0.0, backoff_base_seconds)
+        self._sleep = sleep_fn
         self._has_fetched_company_facts = False
 
+    def _retry_delay_seconds(self, attempt: int, response: Optional[httpx.Response]) -> float:
+        if response is not None:
+            raw_retry_after = response.headers.get("Retry-After")
+            if raw_retry_after is not None:
+                try:
+                    parsed = float(raw_retry_after.strip())
+                    if parsed >= 0:
+                        return min(parsed, 30.0)
+                except ValueError:
+                    pass
+        return self._backoff_base_seconds * (2 ** (attempt - 1))
+
+    def _get_with_retry(self, url: str, endpoint_name: str, cik: Optional[str]) -> httpx.Response:
+        last_exc: Optional[Exception] = None
+        for attempt in range(1, self._max_retries + 1):
+            try:
+                response = self._http_client.get(url)
+            except httpx.TransportError as exc:
+                last_exc = exc
+                if attempt >= self._max_retries:
+                    cik_fragment = f" cik={cik}" if cik is not None else ""
+                    raise RuntimeError(
+                        f"SEC {endpoint_name} transport error{cik_fragment}: {type(exc).__name__}"
+                    ) from exc
+                self._sleep(self._retry_delay_seconds(attempt, None))
+                continue
+
+            if response.status_code in _EDGAR_RETRYABLE_STATUS_CODES and attempt < self._max_retries:
+                self._sleep(self._retry_delay_seconds(attempt, response))
+                continue
+
+            self._raise_for_status(response, endpoint_name, cik)
+            return response
+
+        raise RuntimeError(f"SEC {endpoint_name} request exhausted retries") from last_exc
+
     def resolve_cik(self, tickers: list[str]) -> dict[str, str]:
-        response = self._http_client.get(_CIK_LOOKUP_URL)
-        self._raise_for_status(response, "ticker lookup", None)
+        response = self._get_with_retry(_CIK_LOOKUP_URL, "ticker lookup", None)
         payload = response.json()
 
         requested_tickers = {ticker.upper() for ticker in tickers}
@@ -169,11 +218,10 @@ class EdgarClient:
 
     def fetch_company_facts(self, cik: str) -> dict[str, Any]:
         if self._has_fetched_company_facts:
-            time.sleep(self._request_delay_seconds)
+            self._sleep(self._request_delay_seconds)
         self._has_fetched_company_facts = True
 
-        response = self._http_client.get(_COMPANY_FACTS_URL.format(cik=cik))
-        self._raise_for_status(response, "company facts", cik)
+        response = self._get_with_retry(_COMPANY_FACTS_URL.format(cik=cik), "company facts", cik)
         return response.json()
 
     def close(self) -> None:

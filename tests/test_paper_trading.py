@@ -5635,3 +5635,18 @@ def test_portfolio_risk_converts_usd_to_eur_for_phase1_cap_and_backtest_throttle
     assert strategy_dict is not None
     assert strategy_dict["drawdown_throttle_eur"] == "500.00"
     assert strategy_dict["phase1_max_drawdown_cap_eur"] == "1000.00"
+
+
+def test_resolve_universe_sectors_records_diagnostic_note_on_failure():
+    from scripts.paper_trading.runner import resolve_universe_sectors
+
+    class _BrokenForseti:
+        def list_universe(self):
+            raise ForsetiApiError("https://forseti-api.run.app unavailable")
+
+    notes: list[str] = []
+    sectors = resolve_universe_sectors(_BrokenForseti(), notes=notes)
+    assert sectors == {}
+    assert len(notes) == 1
+    assert "Universe sector lookup failed" in notes[0]
+    assert "forseti-api.run.app" not in notes[0]

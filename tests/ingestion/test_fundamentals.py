@@ -697,6 +697,38 @@ def test_edgar_client_uses_configured_user_agent():
     client._http_client.close()
 
 
+def test_edgar_client_retries_429_and_503_with_backoff():
+    import httpx
+
+    sleeps: list[float] = []
+    attempts = {"count": 0}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "1.5"})
+        if attempts["count"] == 2:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"facts": {"us-gaap": {}}})
+
+    client = EdgarClient(
+        "Forseti/0.1 (test@example.com)",
+        request_delay_seconds=0.0,
+        max_retries=3,
+        backoff_base_seconds=0.25,
+        sleep_fn=sleeps.append,
+    )
+    client._http_client.close()
+    client._http_client = httpx.Client(transport=httpx.MockTransport(_handler))
+    try:
+        payload = client.fetch_company_facts("0001045810")
+        assert payload == {"facts": {"us-gaap": {}}}
+        assert attempts["count"] == 3
+        assert sleeps == [1.5, 0.5]
+    finally:
+        client.close()
+
+
 class TestExpandedGaapAndQuarterlyHardening:
     def test_monetary_unit_tags_by_metric_exports_expected_contract(self):
         assert set(MONETARY_UNIT_TAGS_BY_METRIC.keys()) == {

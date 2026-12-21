@@ -5,6 +5,7 @@ interprets the retrieved chunks, that is the analysts' job.
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING, Callable, List, Optional
 
 from pydantic import BaseModel, Field
@@ -51,6 +52,7 @@ def build_retriever_tool(
     embedding_client: "EmbeddingClient",
     engine: Optional["Engine"] = None,
     top_k: int = DEFAULT_TOP_K,
+    published_before: Optional[datetime] = None,
 ) -> RetrieveEvidence:
     """Create a `retrieve_evidence` tool bound to the given collaborators."""
 
@@ -65,6 +67,7 @@ def build_retriever_tool(
             question=question,
             embedding_client=embedding_client,
             top_k=top_k,
+            published_before=published_before,
             engine=engine,
         )
         return RetrieveEvidenceOutput(

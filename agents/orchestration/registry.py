@@ -4,7 +4,7 @@ Trade Analyst Supervisor root agent described in the agentic workflow plan.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, time as dt_time, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Dict, Literal, Optional
 
@@ -138,6 +138,7 @@ def _default_risk_config() -> RiskConfig:
         risk_per_trade_pct=Decimal(str(settings.RISK_PER_TRADE_PCT)),
         max_position_size_eur=Decimal(str(raw_max_pos)) if raw_max_pos is not None else None,
         max_risk_per_trade_eur=Decimal(str(raw_phase1_cap)) if raw_phase1_cap is not None else None,
+        eur_usd=None,
         tp1_policy=getattr(settings, "TP1_POLICY", "r_multiple"),
         tp1_r_multiple=Decimal(str(getattr(settings, "TP1_R_MULTIPLE", 1.5))),
         tp2_r_multiple=Decimal(str(getattr(settings, "TP2_R_MULTIPLE", 2.0))),
@@ -164,13 +165,24 @@ def build_deterministic_tools(
             build_structured_data_collector_tool(engine=engine, today=today)
         ),
         RISK_MANAGER_TOOL_NAME: FunctionTool(
-            build_risk_manager_tool(risk_config or _default_risk_config(), engine=engine)
+            build_risk_manager_tool(
+                risk_config or _default_risk_config(),
+                engine=engine,
+                as_of_date=today,
+            )
         ),
     }
 
     if embedding_client is not None:
+        published_before = (
+            datetime.combine(today, dt_time.max, tzinfo=timezone.utc) if today is not None else None
+        )
         tools[RETRIEVER_TOOL_NAME] = FunctionTool(
-            build_retriever_tool(embedding_client, engine=engine)
+            build_retriever_tool(
+                embedding_client,
+                engine=engine,
+                published_before=published_before,
+            )
         )
 
     # Rules engine backs the Decision Synthesizer/Critic rather than being a

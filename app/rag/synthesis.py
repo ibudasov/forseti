@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.db.models import DocumentChunk
 from app.services.llm_schema import gemini_token_usage
+from app.services.redaction import redact
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,23 @@ Respond with valid JSON matching this schema:
     )
 
 
+class _SynthesisGuardrailError(ValueError):
+    """Raised when raw LLM output violates the no-trade-params guardrail or JSON shape."""
+
+
+def _validate_raw_synthesis_dict(ticker: str, data: object) -> dict[str, object]:
+    if not isinstance(data, dict):
+        logger.warning("LLM returned non-object JSON for %s", ticker)
+        raise _SynthesisGuardrailError(f"Gemini returned invalid synthesis output for {ticker}")
+    leaked = _FORBIDDEN_FIELDS & set(data.keys())
+    if leaked:
+        logger.warning("Guardrail blocked forbidden trade parameter keys for %s: %s", ticker, sorted(leaked))
+        raise _SynthesisGuardrailError(
+            f"Guardrail: synthesis output must not contain trade parameters: {sorted(leaked)}"
+        )
+    return data
+
+
 def _parse_llm_json(
     ticker: str,
     raw_json: str,
@@ -93,22 +111,25 @@ def _parse_llm_json(
     import json
 
     try:
-        data = json.loads(raw_json)
+        raw_data = json.loads(raw_json)
     except json.JSONDecodeError as exc:
-        logger.warning("LLM returned invalid JSON for %s: %s", ticker, exc)
+        logger.warning("LLM returned invalid JSON for %s: %s", ticker, redact(str(exc)))
         if fail_loud:
             raise ValueError(f"Gemini returned invalid JSON for {ticker}") from exc
         return _insufficient_output(ticker, chunks)
 
     try:
-        output = SynthesisOutput(ticker=ticker, chunk_count=len(chunks), **data)
+        data = _validate_raw_synthesis_dict(ticker, raw_data)
+        return SynthesisOutput(ticker=ticker, chunk_count=len(chunks), **data)
+    except _SynthesisGuardrailError:
+        if fail_loud:
+            raise
+        return _insufficient_output(ticker, chunks)
     except Exception as exc:
-        logger.warning("SynthesisOutput validation failed for %s: %s", ticker, exc)
+        logger.warning("SynthesisOutput validation failed for %s: %s", ticker, redact(str(exc)))
         if fail_loud:
             raise ValueError(f"Gemini returned invalid synthesis output for {ticker}") from exc
         return _insufficient_output(ticker, chunks)
-
-    return output
 
 
 def _insufficient_output(ticker: str, chunks: List[DocumentChunk]) -> SynthesisOutput:
@@ -165,7 +186,7 @@ def synthesize(
         output.token_usage = token_usage
         return output
     except Exception as exc:
-        logger.warning("Gemini synthesis failed for %s: %s", ticker, exc)
+        logger.warning("Gemini synthesis failed for %s: %s", ticker, redact(str(exc)))
         if fail_loud:
             raise
         return _insufficient_output(ticker, chunks)

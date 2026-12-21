@@ -258,3 +258,41 @@ def test_pipeline_skips_embedding_for_already_stored_hashes_and_closes_ingestors
     assert embedder.calls == []
     assert stored == []
     assert closed == ["edgar", "earnings"]
+
+
+def test_pipeline_records_provider_error_coverage_and_cli_surfaces_failure(monkeypatch):
+    from app.rag import cli as rag_cli
+    from app.rag.ingestion.base import IngestionResult, SourceCoverage
+
+    class _ErrorIngestor:
+        def fetch(self, ticker: str) -> IngestionResult:
+            return IngestionResult(
+                documents=[],
+                coverage=[
+                    SourceCoverage(
+                        ticker=ticker,
+                        source_type=SourceType.filing_business,
+                        source_quality_tier=SourceQualityTier.primary_regulatory,
+                        status="provider_error",
+                        detail="EDGAR HTTP 503",
+                    )
+                ],
+            )
+
+    monkeypatch.setattr(pipeline, "SECEdgarIngestor", lambda user_agent: _ErrorIngestor())
+    monkeypatch.setattr(pipeline, "CompanyNewsIngestor", lambda: _EmptyIngestor())
+    monkeypatch.setattr(
+        pipeline,
+        "EarningsCallIngestor",
+        lambda transcript_url_template=None: _EmptyIngestor(),
+    )
+    monkeypatch.setattr(pipeline, "get_settings", lambda: _settings(rag_fail_loud=False))
+    monkeypatch.setattr(pipeline, "existing_document_chunk_hashes", lambda hashes, engine=None: set())
+    monkeypatch.setattr(pipeline, "upsert_document_chunks", lambda chunks, engine=None: None)
+
+    summary = pipeline.ingest_ticker_with_cost(ticker="NVDA", embedding_client=_MockEmbeddingClient())
+    assert summary.chunk_count == 0
+    assert summary.provider_errors == ("filing_business:EDGAR HTTP 503",)
+
+    with pytest.raises(RuntimeError, match="rag_provider_errors"):
+        rag_cli._run_ticker("NVDA", None, _MockEmbeddingClient())

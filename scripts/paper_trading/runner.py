@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -57,6 +58,8 @@ from scripts.paper_trading.portfolio_risk import (
     save_hwm_state,
     to_backtest_strategy_config_dict,
 )
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_PENDING_SNAPSHOT_DIR = "/tmp/forseti-pending-snapshots"
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -116,6 +119,7 @@ class _SectorResolver:
         *,
         signal_sectors: Mapping[str, str] | None = None,
         forseti: Any = None,
+        notes: list[str] | None = None,
     ) -> None:
         self._explicit: dict[str, str] = {
             str(k).strip().upper(): str(v).strip()
@@ -128,6 +132,7 @@ class _SectorResolver:
             if str(k).strip() and str(v).strip()
         }
         self._forseti = forseti
+        self._notes = notes
         self._universe_cache: dict[str, str] | None = None
 
     def known_sectors(self) -> dict[str, str]:
@@ -159,16 +164,20 @@ class _SectorResolver:
         return (self._universe_cache or {}).get(upper, "unknown")
 
     def _load_universe_once(self) -> None:
-        self._universe_cache = resolve_universe_sectors(self._forseti)
+        self._universe_cache = resolve_universe_sectors(self._forseti, notes=self._notes)
 
 
-def resolve_universe_sectors(forseti: Any) -> dict[str, str]:
+def resolve_universe_sectors(forseti: Any, *, notes: list[str] | None = None) -> dict[str, str]:
     """Fetch ticker -> sector_tag mapping via ForsetiApiClient.list_universe(), degrading safely."""
     if forseti is None or not hasattr(forseti, "list_universe"):
         return {}
     try:
         payload = forseti.list_universe()
-    except (ForsetiApiError, httpx.HTTPError, ValueError, TypeError):
+    except (ForsetiApiError, httpx.HTTPError, ValueError, TypeError) as exc:
+        redacted_err = redact_public_text(str(exc))
+        logger.warning("paper_trading_universe_sector_lookup_failed: %s", redacted_err)
+        if notes is not None:
+            notes.append(f"Universe sector lookup failed ({redacted_err}); falling back to 'unknown'.")
         return {}
     if not isinstance(payload, Mapping):
         return {}
@@ -226,7 +235,12 @@ def execute_signals(
         for sig in signals
         if sig.sector_tag and sig.sector_tag.strip()
     }
-    sector_resolver = _SectorResolver(sector_by_ticker, signal_sectors=signal_sectors, forseti=forseti)
+    sector_resolver = _SectorResolver(
+        sector_by_ticker,
+        signal_sectors=signal_sectors,
+        forseti=forseti,
+        notes=notes,
+    )
     broker_context = _load_broker_context(
         broker,
         execute=execute,

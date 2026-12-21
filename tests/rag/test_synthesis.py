@@ -224,3 +224,22 @@ class TestSynthesisUsageCapture:
             "total_token_count": 150,
             "thoughts_token_count": 10,
         }
+
+
+def test_parse_llm_json_blocks_forbidden_trade_param_keys():
+    chunks = [_make_chunk(1)]
+    raw = json.dumps(
+        {
+            "bullish_drivers": [],
+            "bearish_risks": [],
+            "catalysts": [],
+            "news_alignment": "",
+            "red_flags": [],
+            "stop_loss": 95.0,
+        }
+    )
+    with pytest.raises(ValueError, match="Guardrail: synthesis output must not contain trade parameters"):
+        _parse_llm_json("NVDA", raw, chunks, fail_loud=True)
+
+    degraded = _parse_llm_json("NVDA", raw, chunks, fail_loud=False)
+    assert degraded.status == "insufficient_data"

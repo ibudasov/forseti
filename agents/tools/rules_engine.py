@@ -49,11 +49,11 @@ def build_rules_engine_tool(
 
         Never computes trade numbers; only reports which rules fired and why.
         """
-        bars = list(reversed(get_latest_bars(ticker, 250, engine=engine)))
+        bars = list(reversed(get_latest_bars(ticker, 250, engine=engine, as_of_date=today)))
         latest_bar = bars[-1] if bars else None
-        technical_feature = get_latest_technical_feature(ticker, engine=engine)
-        fundamental = get_latest_fundamental(ticker, engine=engine)
-        vix_row = get_latest_macro_daily(engine=engine)
+        technical_feature = get_latest_technical_feature(ticker, engine=engine, as_of_date=today)
+        fundamental = get_latest_fundamental(ticker, engine=engine, as_of_date=today)
+        vix_row = get_latest_macro_daily(engine=engine, as_of_date=today)
         next_earnings = get_next_earnings_event(
             ticker, on_or_after=today or date.min, engine=engine
         )
