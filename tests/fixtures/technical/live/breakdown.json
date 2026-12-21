@@ -26,6 +26,13 @@
       "warnings": [],
       "metrics": [
         {
+          "metric_id": "close:2026-09-08",
+          "metric_name": "close",
+          "value": "96.50",
+          "unit": "price",
+          "as_of_date": "2026-09-08"
+        },
+        {
           "metric_id": "volume_trend:2026-09-08",
           "metric_name": "volume_trend",
           "value": "1.20",
@@ -41,6 +48,13 @@
         "value": "100.50",
         "unit": "price",
         "derivation": "min(low) over the last 20 bars"
+      },
+      {
+        "metric_id": "dist_swing_low_20_pct:2026-09-08",
+        "name": "dist_swing_low_20_pct",
+        "value": "-0.0398",
+        "unit": "pct",
+        "derivation": "(close - swing_low_20) / swing_low_20"
       },
       {
         "metric_id": "sma50_slope:2026-09-08",
