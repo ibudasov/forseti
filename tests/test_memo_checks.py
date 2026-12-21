@@ -4,6 +4,8 @@ import json
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
+import pytest
+
 from app.domain.fundamentals import DeterministicFundamentalAnalysis, FundamentalMetricRef, FundamentalRuleResult
 from app.domain.technicals import DeterministicTechnicalAnalysis, TechnicalMetricRef, TechnicalRuleResult
 from app.schemas.analyze import AnalyzeResponse, DecisionDiagnosis
@@ -529,3 +531,136 @@ def _draft(*, decision: str) -> DraftRecommendation:
             }
         )
     return DraftRecommendation(**payload)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "preventing any trade",
+        "blocks a trade",
+        "avoiding any trade",
+        "without a trade",
+        "no valid trade",
+        "cannot trade",
+        "cannot support a trade",
+        "would not recommend a trade",
+        "doesn't support a trade",
+    ],
+)
+def test_negated_and_blocked_trade_phrases_classify_as_no_trade(phrase: str) -> None:
+    memo = f"Setup note: {phrase}."
+
+    no_trade_result = check_memo_consistency(memo, _response(decision="no_trade"))
+    assert no_trade_result.passed is True
+    assert no_trade_result.issues == ()
+
+    trade_result = check_memo_consistency(memo, _response(decision="trade"))
+    assert trade_result.passed is False
+    assert [
+        issue.actual for issue in trade_result.issues if issue.code == "decision_label_mismatch"
+    ] == ["no_trade"]
+
+
+@pytest.mark.parametrize(
+    ("phrase", "memo"),
+    [
+        ("block trade", "Institutional block trade volume appeared at the close."),
+        ("supports a trade", "Momentum supports a trade at current levels."),
+    ],
+)
+def test_block_trade_and_positive_trade_phrases_still_classify_as_trade(
+    phrase: str,
+    memo: str,
+) -> None:
+    del phrase
+    trade_result = check_memo_consistency(memo, _response(decision="trade"))
+    assert trade_result.passed is True
+    assert trade_result.issues == ()
+
+    no_trade_result = check_memo_consistency(memo, _response(decision="no_trade"))
+    assert no_trade_result.passed is False
+    assert [
+        issue.actual for issue in no_trade_result.issues if issue.code == "decision_label_mismatch"
+    ] == ["trade"]
+
+
+@pytest.mark.parametrize(
+    "trailing_section",
+    [
+        "",
+        (
+            "Deterministic risk:\n"
+            "- Entry: 100–101\n"
+            "- Stop loss: 95\n"
+            "- Take profit: 110–115\n"
+            "- Risk/reward: 2\n"
+            "- Position size (EUR): 500"
+        ),
+        "Key reasons:\n- Watchlist stance remains warranted pending volume confirmation.",
+        "Key risks:\n- Watchlist setup stays vulnerable to macro volatility.",
+        "Risk block:\n- Stop loss: 95",
+    ],
+)
+def test_what_would_change_section_labels_are_ignored_across_section_boundaries(
+    trailing_section: str,
+) -> None:
+    memo = (
+        "Decision: watchlist (confidence 0.72)\n\n"
+        "The setup remains on watchlist pending confirmation.\n\n"
+        "What would change:\n"
+        "- Upgrade to trade on breakout or downgrade to no_trade on support failure."
+    )
+    if trailing_section:
+        memo = f"{memo}\n\n{trailing_section}"
+
+    result = check_memo_consistency(memo, _response(decision="watchlist"))
+
+    assert result.passed is True
+    assert result.issues == ()
+
+
+@pytest.mark.parametrize(
+    ("memo", "expected_actual"),
+    [
+        (
+            "Thesis says trade is active.\n\nWhat would change:\n- Downgrade to no_trade on breakdown.",
+            "trade",
+        ),
+        (
+            "Held on watchlist.\n\nWhat would change:\n- Upgrade to trade.\n\n"
+            "Key reasons:\n- Supports a trade setup.",
+            "trade",
+        ),
+        (
+            "Held on watchlist.\n\nWhat would change:\n- Upgrade to trade.\n\n"
+            "Key risks:\n- Setup is a no_trade right now.",
+            "no_trade",
+        ),
+    ],
+)
+def test_decision_label_mismatch_still_fails_in_checked_sections_with_what_would_change(
+    memo: str,
+    expected_actual: str,
+) -> None:
+    result = check_memo_consistency(memo, _response(decision="watchlist"))
+
+    assert result.passed is False
+    assert [
+        issue.actual for issue in result.issues if issue.code == "decision_label_mismatch"
+    ] == [expected_actual]
+
+
+def test_wrong_risk_number_inside_what_would_change_still_fails() -> None:
+    memo = (
+        "Decision: watchlist (confidence 0.72)\n\n"
+        "Held on watchlist pending confirmation.\n\n"
+        "What would change:\n"
+        "- Upgrade to trade if stop loss holds at 94.00."
+    )
+
+    result = check_memo_consistency(memo, _response(decision="watchlist"))
+
+    assert result.passed is False
+    assert [(issue.code, issue.field_name) for issue in result.issues] == [
+        ("numeric_claim_mismatch", "stop_loss")
+    ]

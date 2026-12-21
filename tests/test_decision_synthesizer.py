@@ -2264,3 +2264,203 @@ def test_locked_initial_prompt_and_cited_risk_enforcement_on_revision_downgrade(
     accepted = validate_decision_memo(cited_downgrade, revision_req)
     assert accepted.accepted is True
     assert accepted.reason_codes == []
+
+
+def test_watchlist_what_would_change_allows_upgrade_and_downgrade_decision_labels():
+    request = _request(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    memo = DecisionMemoResponse(
+        run_id=request.run_id,
+        context_hash=request.context_hash,
+        proposed_decision="watchlist",
+        confidence=request.baseline_confidence,
+        thesis="The setup remains on watchlist pending confirmation.",
+        key_reasons=[
+            DecisionMemoItem(
+                claim="RSI is 60 and momentum is stable.",
+                metric_ids=["rsi:2026-09-08"],
+            )
+        ],
+        key_risks=[],
+        what_would_change=[
+            DecisionMemoItem(
+                claim="Upgrade to trade on confirmed breakout above resistance.",
+                metric_ids=["rsi:2026-09-08"],
+            ),
+            DecisionMemoItem(
+                claim="Downgrade to no_trade, no-trade, or pass if momentum breaks down.",
+                metric_ids=["rsi:2026-09-08"],
+            ),
+        ],
+    )
+
+    validation = validate_decision_memo(memo, request)
+
+    assert validation.accepted is True
+    assert validation.reason_codes == []
+
+
+def test_what_would_change_still_enforces_citations_numbers_and_risk_mismatch():
+    request = _request(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    base_memo = DecisionMemoResponse(
+        run_id=request.run_id,
+        context_hash=request.context_hash,
+        proposed_decision="watchlist",
+        confidence=request.baseline_confidence,
+        thesis="The setup remains on watchlist.",
+        key_reasons=[],
+        key_risks=[],
+        what_would_change=[],
+    )
+
+    uncited = validate_decision_memo(
+        base_memo.model_copy(
+            update={"what_would_change": [DecisionMemoItem(claim="Upgrade to trade on breakout.")]}
+        ),
+        request,
+    )
+    assert uncited.accepted is False
+    assert "uncited_claim" in uncited.reason_codes
+
+    unsupported_num = validate_decision_memo(
+        base_memo.model_copy(
+            update={
+                "what_would_change": [
+                    DecisionMemoItem(
+                        claim="Upgrade to trade if RSI reaches 99.",
+                        metric_ids=["rsi:2026-09-08"],
+                    )
+                ]
+            }
+        ),
+        request,
+    )
+    assert unsupported_num.accepted is False
+    assert "unsupported_numeric_claim" in unsupported_num.reason_codes
+
+    risk_values = _request_values(baseline_decision="trade", allowed_decisions=["trade", "watchlist", "no_trade"])
+    risk_values["reasons"] = ["Support sits near 8."]
+    risk_req = build_decision_synthesis_request(**risk_values)
+    risk_mismatch = validate_decision_memo(
+        DecisionMemoResponse(
+            run_id=risk_req.run_id,
+            context_hash=risk_req.context_hash,
+            proposed_decision="trade",
+            confidence=risk_req.baseline_confidence,
+            thesis="The setup supports the baseline.",
+            key_reasons=[
+                DecisionMemoItem(
+                    claim="RSI is 60 and momentum is stable.",
+                    metric_ids=["rsi:2026-09-08"],
+                )
+            ],
+            key_risks=[],
+            what_would_change=[
+                DecisionMemoItem(
+                    claim="Invalidate if stop loss moves to 8.",
+                    metric_ids=["rsi:2026-09-08"],
+                )
+            ],
+        ),
+        risk_req,
+    )
+    assert risk_mismatch.accepted is False
+    assert "numeric_risk_mismatch" in risk_mismatch.reason_codes
+
+
+@pytest.mark.parametrize(
+    ("section", "override"),
+    [
+        ("thesis", {"thesis": "Momentum already supports a trade today."}),
+        (
+            "key_reasons",
+            {
+                "key_reasons": [
+                    DecisionMemoItem(
+                        claim="RSI is 60 and supports a trade.",
+                        metric_ids=["rsi:2026-09-08"],
+                    )
+                ]
+            },
+        ),
+        (
+            "key_risks",
+            {
+                "key_risks": [
+                    DecisionMemoItem(
+                        claim="Weak volume makes this a trade only on paper, wait no: this is a trade.",
+                        metric_ids=["rsi:2026-09-08"],
+                    )
+                ]
+            },
+        ),
+    ],
+)
+def test_decision_label_mismatch_still_rejected_and_feedback_ignores_what_would_change(
+    section: str,
+    override: dict,
+):
+    from app.services.decision_synthesizer import _decision_label_mismatch_feedback_line
+
+    del section
+    request = _request(baseline_decision="watchlist", allowed_decisions=["watchlist", "no_trade"])
+    memo = DecisionMemoResponse(
+        run_id=request.run_id,
+        context_hash=request.context_hash,
+        proposed_decision="watchlist",
+        confidence=request.baseline_confidence,
+        thesis="Held on watchlist.",
+        key_reasons=[],
+        key_risks=[],
+        what_would_change=[
+            DecisionMemoItem(
+                claim="Downgrade to no_trade or pass if support breaks.",
+                metric_ids=["rsi:2026-09-08"],
+            )
+        ],
+    ).model_copy(update=override)
+
+    validation = validate_decision_memo(memo, request)
+    feedback_line = _decision_label_mismatch_feedback_line(memo)
+
+    assert validation.accepted is False
+    assert "decision_label_mismatch" in validation.reason_codes
+    assert "proposed_decision 'watchlist'" in feedback_line
+    assert "conflicting decision label(s) [trade]" in feedback_line
+
+
+def test_hard_blocker_no_trade_memo_accepts_preventing_any_trade_in_thesis():
+    values = _request_values(baseline_decision="no_trade", allowed_decisions=["no_trade"])
+    values.update(
+        entry_range=None,
+        stop_loss=None,
+        take_profit=None,
+        risk_reward=None,
+        position_size_eur=None,
+        time_stop_at=None,
+        reasons=["A deterministic hard rule blocks the setup."],
+        warnings=["hard_veto:security restriction"],
+        analyst_views=[],
+        known_metric_ids=[],
+        known_warning_codes=["hard_veto"],
+    )
+    request = build_decision_synthesis_request(**values)
+    memo = DecisionMemoResponse(
+        run_id=request.run_id,
+        context_hash=request.context_hash,
+        proposed_decision="no_trade",
+        confidence=request.baseline_confidence,
+        thesis="A deterministic blocker remains decisive, preventing any trade.",
+        key_reasons=[],
+        key_risks=[
+            DecisionMemoItem(
+                claim="A hard rule blocks the setup.",
+                warning_codes=["hard_veto"],
+            )
+        ],
+        what_would_change=[],
+    )
+
+    validation = validate_decision_memo(memo, request)
+
+    assert validation.accepted is True
+    assert validation.reason_codes == []

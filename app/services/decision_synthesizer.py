@@ -639,7 +639,7 @@ def _memo_content_reason_codes(
         reason_codes.append("unresolved_unsupported_claim")
     if _downgrade_missing_cited_risk(response, request):
         reason_codes.append("downgrade_requires_cited_risk")
-    if check_memo_decision_labels(_memo_prose(response), response.proposed_decision):
+    if check_memo_decision_labels(_memo_decision_label_prose(response), response.proposed_decision):
         reason_codes.append("decision_label_mismatch")
     deterministic_response = _baseline_response(request)
     if any(issue.severity == "failure" for issue in check_memo_risk_numbers(
@@ -1530,6 +1530,15 @@ def _warning_citation(warning: str, request: DecisionSynthesisRequest) -> dict[s
     return {"metric_ids": [], "chunk_ids": [], "warning_codes": []}
 
 
+def _memo_decision_label_prose(response: DecisionMemoResponse) -> str:
+    return "\n".join(
+        [
+            response.thesis,
+            *(item.claim for item in [*response.key_reasons, *response.key_risks]),
+        ]
+    )
+
+
 def _memo_prose(response: DecisionMemoResponse) -> str:
     return "\n".join(
         [response.thesis, *(item.claim for item in _all_items(response))]
@@ -1745,21 +1754,21 @@ def _unsupported_numeric_feedback_lines(
 def _decision_label_mismatch_feedback_line(response: DecisionMemoResponse | None) -> str:
     if response is None:
         return (
-            "- Ensure thesis and every item claim match proposed_decision and avoid conflicting "
+            "- Ensure thesis, key_reasons, and key_risks match proposed_decision and avoid conflicting "
             'decision words ("trade", "watchlist", "no_trade", "not a trade", "pass").'
         )
-    issues = check_memo_decision_labels(_memo_prose(response), response.proposed_decision)
+    issues = check_memo_decision_labels(_memo_decision_label_prose(response), response.proposed_decision)
     conflicting_labels = sorted({issue.actual for issue in issues if issue.actual})
     safe_decision = _sanitize_retry_token(response.proposed_decision)
     if conflicting_labels:
         safe_conflicts = ", ".join(_sanitize_retry_token(label) for label in conflicting_labels)
         return (
-            f"- thesis and every item claim must match proposed_decision '{safe_decision}'; "
+            f"- thesis, key_reasons, and key_risks must match proposed_decision '{safe_decision}'; "
             f"avoid conflicting decision label(s) [{safe_conflicts}] and conflicting decision words "
             '("trade", "watchlist", "no_trade", "not a trade", "pass").'
         )
     return (
-        f"- thesis and every item claim must match proposed_decision '{safe_decision}'; "
+        f"- thesis, key_reasons, and key_risks must match proposed_decision '{safe_decision}'; "
         'avoid conflicting decision words ("trade", "watchlist", "no_trade", "not a trade", "pass").'
     )
 

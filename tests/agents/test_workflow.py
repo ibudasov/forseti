@@ -2124,3 +2124,180 @@ def test_real_adk_workflow_all_modes_off_runs_zero_llm_calls_and_zero_tokens_on_
         )
         == []
     )
+
+
+def test_what_would_change_excludes_decision_labels_across_blackboard_workflow_and_critic(monkeypatch):
+    from agents.orchestration.blackboard import _build_unclamped_candidate_draft, _extract_memo_claims
+    from app.schemas.memo import DecisionMemoItem
+    from app.services.critic_rules import evaluate_deterministic_objections
+    from app.services.decision_synthesizer import render_decision_memo
+    from app.services.synthesis_context import build_synthesis_request
+
+    baseline = _watchlist_response().model_copy(update={"warnings": ["stale_price_data"]}, deep=True)
+    synth_request = build_synthesis_request(
+        run_id="run-1",
+        response=baseline,
+        analyst_views=[],
+        as_of_date=date(2026, 9, 27),
+        snapshot_at=datetime(2026, 9, 27, 12, 0, tzinfo=timezone.utc),
+    )
+    memo_response = DecisionMemoResponse(
+        run_id=synth_request.run_id,
+        context_hash=synth_request.context_hash,
+        proposed_decision="watchlist",
+        confidence=0.5,
+        thesis="Price data is stale.",
+        key_reasons=[DecisionMemoItem(claim="Prices are stale.", warning_codes=["stale_price_data"])],
+        key_risks=[DecisionMemoItem(claim="Stale pricing blurs entry timing.", warning_codes=["stale_price_data"])],
+        what_would_change=[
+            DecisionMemoItem(
+                claim="Upgrade to trade once fresh bars confirm, or downgrade to no_trade on breakdown.",
+                warning_codes=["stale_price_data"],
+            )
+        ],
+    )
+    rendered_memo = render_decision_memo(memo_response, synth_request)
+    memo_result = DecisionMemoResult(
+        response=memo_response,
+        validation=DecisionMemoValidation(accepted=True),
+        rendered_memo=rendered_memo,
+        used_fallback=False,
+        model_name="scripted-synthesizer",
+        prompt_version="decision-synthesizer.v1",
+    )
+
+    expected_claims = [
+        "Price data is stale.",
+        "Prices are stale.",
+        "Stale pricing blurs entry timing.",
+    ]
+    assert _extract_memo_claims(memo_result) == expected_claims
+    assert workflow_module._TypedSynthesisRun(request=synth_request, results=[memo_result]).memo_claims() == expected_claims
+
+    typed_draft, _ = _build_unclamped_candidate_draft(
+        base_response=baseline,
+        typed_result=memo_result,
+        raw_output=rendered_memo,
+        state_draft=None,
+        snapshot_state_draft=None,
+    )
+    assert typed_draft.memo_claims == expected_claims
+    assert (
+        evaluate_deterministic_objections(
+            request=_critique_request(typed_draft),
+            baseline=typed_draft,
+        )
+        == []
+    )
+
+    # End-to-end workflow + real evaluate_deterministic_objections produces zero objections.
+    seen_critique_requests: list[CritiqueRequest] = []
+    _enable_critic(monkeypatch, mode="shadow")
+    workflow = _typed_workflow(
+        monkeypatch,
+        _ScriptedSynthesizerModel(
+            {
+                "proposed_decision": "watchlist",
+                "confidence": 0.5,
+                "thesis": "Price data is stale.",
+                "key_reasons": [{"claim": "Prices are stale.", "warning_codes": ["stale_price_data"]}],
+                "key_risks": [{"claim": "Stale pricing blurs entry timing.", "warning_codes": ["stale_price_data"]}],
+                "what_would_change": [
+                    {
+                        "claim": "Upgrade to trade once fresh bars confirm, or downgrade to no_trade on breakdown.",
+                        "warning_codes": ["stale_price_data"],
+                    }
+                ],
+            }
+        ),
+        critic_mode="shadow",
+    )
+    monkeypatch.setattr(workflow_module, "evaluate_deterministic_objections", evaluate_deterministic_objections)
+    monkeypatch.setattr(
+        workflow_module,
+        "build_critique_request",
+        lambda *args, **kwargs: (
+            seen_critique_requests.append(_critique_request(kwargs["draft"])) or seen_critique_requests[-1]
+        ),
+    )
+
+    response = workflow.analyze("NVDA")
+
+    assert seen_critique_requests[0].draft.memo_claims == expected_claims
+    critic_step = next(step for step in response.trace.steps if step.agent_name == "critic_guardrail")
+    assert critic_step.output is not None
+    assert critic_step.output["objections"] == []
+
+
+@pytest.mark.parametrize("untyped_fallback", [False, True])
+def test_blackboard_candidate_draft_still_flags_wrong_stop_loss_in_what_would_change_once(
+    untyped_fallback: bool,
+):
+    from agents.orchestration.blackboard import _build_unclamped_candidate_draft
+    from app.schemas.memo import DecisionMemoItem
+    from app.services.critic_rules import evaluate_deterministic_objections
+    from app.services.synthesis_context import build_synthesis_request
+
+    baseline = _watchlist_response().model_copy(
+        update={"stop_loss": 95.0, "warnings": ["stale_price_data"]},
+        deep=True,
+    )
+    synth_request = build_synthesis_request(
+        run_id="run-1",
+        response=baseline,
+        analyst_views=[],
+        as_of_date=date(2026, 9, 27),
+        snapshot_at=datetime(2026, 9, 27, 12, 0, tzinfo=timezone.utc),
+    )
+    memo_response = DecisionMemoResponse(
+        run_id=synth_request.run_id,
+        context_hash=synth_request.context_hash,
+        proposed_decision="watchlist",
+        confidence=0.5,
+        thesis="Price data is stale.",
+        key_reasons=[DecisionMemoItem(claim="Prices are stale.", warning_codes=["stale_price_data"])],
+        key_risks=[],
+        what_would_change=[
+            DecisionMemoItem(
+                claim="Upgrade to trade if stop loss holds at 80.00; otherwise pass.",
+                warning_codes=["stale_price_data"],
+            )
+        ],
+    )
+    rendered_with_wrong_stop = (
+        "Decision: watchlist (confidence 0.50)\n\n"
+        "Price data is stale.\n\n"
+        "Key reasons:\n"
+        "- Prices are stale.\n\n"
+        "What would change:\n"
+        "- Upgrade to trade if stop loss holds at 80.00; otherwise pass.\n\n"
+        "Deterministic risk:\n"
+        "- Stop loss: 95"
+    )
+    memo_result = DecisionMemoResult(
+        response=memo_response,
+        validation=DecisionMemoValidation(accepted=True),
+        rendered_memo=rendered_with_wrong_stop,
+        used_fallback=False,
+        model_name="scripted-synthesizer",
+        prompt_version="decision-synthesizer.v1",
+    )
+
+    draft, _ = _build_unclamped_candidate_draft(
+        base_response=baseline,
+        typed_result=memo_result,
+        raw_output="" if untyped_fallback else rendered_with_wrong_stop,
+        state_draft=rendered_with_wrong_stop if untyped_fallback else None,
+        snapshot_state_draft="" if untyped_fallback else None,
+    )
+    objections = evaluate_deterministic_objections(
+        request=_critique_request(draft),
+        baseline=draft,
+    )
+    memo_objections = [
+        obj for obj in objections if obj.objection_id.startswith("det:memo_claim_mismatch")
+    ]
+
+    assert len(memo_objections) == 1
+    assert memo_objections[0].warning_codes == ["memo_claim_mismatch:numeric_claim_mismatch"]
+    assert "stop_loss" in memo_objections[0].claim

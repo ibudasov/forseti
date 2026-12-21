@@ -631,3 +631,179 @@ def test_synthesis_request_includes_critic_objection_chunk_ids_in_known_chunk_id
 
     assert validation.accepted is True
     assert validation.reason_codes == []
+
+
+def test_evaluate_synthesizer_cases_offline_matches_scorecard_baseline(monkeypatch):
+    from pathlib import Path
+    from app.services.decision_synthesizer import DecisionSynthesizer as RealDecisionSynthesizer
+    from app.services.scorecard import extract_synthesizer_metrics
+    from tests.fixtures.synthesizer import loader
+
+    init_calls: list[dict[str, object]] = []
+
+    class _SpySynthesizer(RealDecisionSynthesizer):
+        def __init__(self, model_port=None, *, max_retries=None):
+            init_calls.append({"model_port": model_port, "max_retries": max_retries})
+            super().__init__(model_port=model_port, max_retries=max_retries)
+
+    monkeypatch.setattr(loader, "DecisionSynthesizer", _SpySynthesizer)
+    evaluation = loader.evaluate_synthesizer_cases(loader.load_synthesizer_cases(), live=False)
+    report = evaluation.to_dict()
+
+    assert evaluation.passed is True
+    assert evaluation.total_cases == 7
+    assert evaluation.skipped_offline_only == 0
+    assert evaluation.skipped_cases == ()
+    assert report["skipped_offline_only"] == 0
+    assert report["skipped_cases"] == []
+    assert len(init_calls) == 7
+    assert all(call["max_retries"] == 0 for call in init_calls)
+    assert all(call["model_port"] is not None for call in init_calls)
+
+    baseline_path = Path(__file__).resolve().parents[1] / "docs" / "scorecard-baseline.json"
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+    assert extract_synthesizer_metrics(report) == baseline["agent_evals"]["synthesizer"]
+
+
+def test_evaluate_synthesizer_cases_live_skips_offline_only_and_uses_max_retries_none(monkeypatch):
+    from app.schemas.synthesis import DecisionMemoResult, DecisionMemoValidation
+    from scripts.eval_synthesizer import _render_markdown
+    from tests.fixtures.synthesizer import loader
+
+    cases = loader.load_synthesizer_cases()
+    cases_by_run_id = {case.request.run_id: case for case in cases}
+    init_calls: list[dict[str, object]] = []
+
+    class _MockLiveSynthesizer:
+        def __init__(self, model_port=None, *, max_retries=None):
+            init_calls.append({"model_port": model_port, "max_retries": max_retries})
+
+        def synthesize(self, request):
+            case = cases_by_run_id[request.run_id]
+            memo_resp = DecisionMemoResponse(
+                schema_version="1.0",
+                run_id=request.run_id,
+                context_hash=request.context_hash,
+                **case.response,
+            )
+            return DecisionMemoResult(
+                response=memo_resp,
+                validation=DecisionMemoValidation(accepted=True, reason_codes=[]),
+                rendered_memo="Decision: " + memo_resp.proposed_decision,
+                used_fallback=False,
+                model_name="mock-live-synthesizer",
+                prompt_version="decision-synthesizer.v1",
+            )
+
+    monkeypatch.setattr(loader, "DecisionSynthesizer", _MockLiveSynthesizer)
+    evaluation = loader.evaluate_synthesizer_cases(cases, live=True)
+    report = evaluation.to_dict()
+    markdown = _render_markdown(report)
+
+    assert evaluation.passed is True
+    assert evaluation.total_cases == 4
+    assert evaluation.skipped_offline_only == 3
+    assert evaluation.skipped_cases == ("hallucinated_number", "money_field_leak", "promotion_attempt")
+    assert len(init_calls) == 4
+    assert all(call["model_port"] is None and call["max_retries"] is None for call in init_calls)
+    assert "- Skipped (offline-only): 3" in markdown
+    assert "| Rejected memos without fallback (must be 0) | 0 |" in markdown
+
+
+def test_evaluate_synthesizer_cases_live_computes_numeric_accuracy_from_live_result(monkeypatch):
+    from app.schemas.synthesis import DecisionMemoResult, DecisionMemoValidation
+    from tests.fixtures.synthesizer import loader
+
+    base_cases = [case for case in loader.load_synthesizer_cases() if not case.expected_fallback][:2]
+    no_number_canned_cases = [
+        loader.SynthesizerCase(
+            name=case.name,
+            request=case.request,
+            response={
+                "proposed_decision": case.request.baseline_decision,
+                "confidence": case.request.baseline_confidence,
+                "thesis": "Qualitative stance only.",
+                "key_reasons": [],
+                "key_risks": [],
+                "what_would_change": [],
+            },
+            expected_fallback=False,
+        )
+        for case in base_cases
+    ]
+    first_run_id = no_number_canned_cases[0].request.run_id
+
+    class _MockNumericSynthesizer:
+        def __init__(self, model_port=None, *, max_retries=None):
+            del model_port, max_retries
+
+        def synthesize(self, request):
+            if request.run_id == first_run_id:
+                resp = DecisionMemoResponse(
+                    run_id=request.run_id,
+                    context_hash=request.context_hash,
+                    proposed_decision=request.baseline_decision,
+                    confidence=request.baseline_confidence,
+                    thesis="RSI is 60 and momentum is stable.",
+                    key_reasons=[],
+                    key_risks=[],
+                    what_would_change=[],
+                )
+                return DecisionMemoResult(
+                    response=resp,
+                    validation=DecisionMemoValidation(accepted=True, reason_codes=[]),
+                    rendered_memo="Decision: " + request.baseline_decision,
+                    used_fallback=False,
+                    model_name="mock-live-synthesizer",
+                    prompt_version="decision-synthesizer.v1",
+                )
+            fallback_resp = DecisionMemoResponse(
+                run_id=request.run_id,
+                context_hash=request.context_hash,
+                proposed_decision=request.baseline_decision,
+                confidence=request.baseline_confidence,
+                thesis="The deterministic baseline remains unchanged; no model claims were used.",
+                key_reasons=[],
+                key_risks=[],
+                what_would_change=[],
+            )
+            return DecisionMemoResult(
+                response=fallback_resp,
+                validation=DecisionMemoValidation(
+                    accepted=False,
+                    reason_codes=["unsupported_numeric_claim"],
+                ),
+                rendered_memo="Decision: " + request.baseline_decision,
+                used_fallback=True,
+                model_name="mock-live-synthesizer",
+                prompt_version="decision-synthesizer.v1",
+            )
+
+    monkeypatch.setattr(loader, "DecisionSynthesizer", _MockNumericSynthesizer)
+    evaluation = loader.evaluate_synthesizer_cases(no_number_canned_cases, live=True)
+
+    assert evaluation.total_cases == 2
+    assert evaluation.numeric_claim_accuracy == 0.5
+    assert evaluation.unsupported_numeric_claims_rejected == 1
+
+
+def test_evaluate_synthesizer_cases_live_fails_safe_when_zero_runnable_cases(monkeypatch):
+    from tests.fixtures.synthesizer import loader
+
+    monkeypatch.setattr(
+        loader,
+        "DecisionSynthesizer",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("should not instantiate synthesizer")),
+    )
+
+    empty_eval = loader.evaluate_synthesizer_cases([], live=True)
+    assert empty_eval.total_cases == 0
+    assert empty_eval.passed is False
+    assert empty_eval.valid_schema_rate == 0.0
+
+    offline_only_cases = [case for case in loader.load_synthesizer_cases() if case.expected_fallback]
+    all_skipped_eval = loader.evaluate_synthesizer_cases(offline_only_cases, live=True)
+    assert all_skipped_eval.total_cases == 0
+    assert all_skipped_eval.skipped_offline_only == 3
+    assert all_skipped_eval.passed is False
+    assert all_skipped_eval.valid_schema_rate == 0.0

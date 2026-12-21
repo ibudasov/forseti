@@ -494,3 +494,62 @@ def _finding(
         source_agent=source_agent,
         origin=origin,
     )
+
+
+def test_memo_claim_objections_ignore_decision_labels_in_what_would_change() -> None:
+    rendered_memo = (
+        "Decision: watchlist (confidence 0.72)\n\n"
+        "Held on watchlist pending confirmation.\n\n"
+        "What would change:\n"
+        "- Upgrade to trade on breakout or downgrade to no_trade on support failure."
+    )
+    baseline = _watchlist_draft().model_copy(
+        update={
+            "memo": rendered_memo,
+            "memo_claims": [
+                "Held on watchlist pending confirmation.",
+                "What would change:\n- Upgrade to trade on breakout or downgrade to no_trade on support failure.",
+            ],
+        }
+    )
+
+    objections = evaluate_deterministic_objections(
+        request=_request(draft=baseline),
+        baseline=baseline,
+    )
+
+    assert objections == []
+
+
+@pytest.mark.parametrize("untyped_fallback", [False, True])
+def test_memo_claim_objections_flag_wrong_stop_loss_in_what_would_change_once(
+    untyped_fallback: bool,
+) -> None:
+    rendered_memo = (
+        "Decision: watchlist (confidence 0.72)\n\n"
+        "Held on watchlist pending confirmation.\n\n"
+        "What would change:\n"
+        "- Upgrade to trade if stop loss holds at 80.00; otherwise downgrade to no_trade.\n\n"
+        "Deterministic risk:\n"
+        "- Stop loss: 95"
+    )
+    memo_claims = [rendered_memo] if untyped_fallback else ["Held on watchlist pending confirmation."]
+    draft = _watchlist_draft().model_copy(
+        update={
+            "stop_loss": 95.0,
+            "memo": rendered_memo,
+            "memo_claims": memo_claims,
+        }
+    )
+
+    objections = evaluate_deterministic_objections(
+        request=_request(draft=draft),
+        baseline=draft,
+    )
+    memo_objections = [
+        obj for obj in objections if obj.objection_id.startswith("det:memo_claim_mismatch")
+    ]
+
+    assert len(memo_objections) == 1
+    assert memo_objections[0].warning_codes == ["memo_claim_mismatch:numeric_claim_mismatch"]
+    assert "stop_loss" in memo_objections[0].claim

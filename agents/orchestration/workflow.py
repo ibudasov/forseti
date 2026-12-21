@@ -179,7 +179,7 @@ class _TypedSynthesisRun:
 
     def memo_claims(self) -> list[str]:
         response = self.result.response
-        items = [*response.key_reasons, *response.key_risks, *response.what_would_change]
+        items = [*response.key_reasons, *response.key_risks]
         return [response.thesis, *(item.claim for item in items)]
 
     def effect(self, final_decision: Literal["trade", "watchlist", "no_trade"]) -> SynthesizerEffect:

@@ -79,10 +79,20 @@ def check_memo_consistency(
 ) -> MemoCheckResult:
     issues = [
         *check_memo_risk_numbers(memo_text, response),
-        *check_memo_decision_labels(memo_text, response.decision),
+        *check_memo_decision_labels(strip_what_would_change_section(memo_text), response.decision),
         *check_memo_indicator_values(memo_text, indicators),
     ]
     return MemoCheckResult(issues=tuple(issues))
+
+
+def extract_what_would_change_section(memo_text: str) -> str:
+    matches = [match.group(0).strip() for match in _WHAT_WOULD_CHANGE_SECTION_RE.finditer(memo_text)]
+    return "\n".join(part for part in matches if part)
+
+
+def strip_what_would_change_section(memo_text: str) -> str:
+    stripped = _WHAT_WOULD_CHANGE_SECTION_RE.sub("", memo_text)
+    return re.sub(r"\n{3,}", "\n\n", stripped).strip()
 
 
 def check_memo_risk_numbers(memo_text: str, response: AnalyzeResponse) -> list[MemoCheckIssue]:
@@ -428,8 +438,63 @@ _SMA50_PATTERNS = _keyword_number_patterns("sma50", "sma 50", "50 day sma", "50-
 _SMA200_PATTERNS = _keyword_number_patterns("sma200", "sma 200", "200 day sma", "200-day sma")
 _VIX_PATTERNS = _keyword_number_patterns("vix")
 _VOLUME_TREND_PATTERNS = _keyword_number_patterns("volume trend", "volume_trend")
+_WHAT_WOULD_CHANGE_SECTION_RE = re.compile(
+    r"^What would change:[ \t]*\r?\n.*?(?=^(?:Key reasons|Key risks|Deterministic risk|Risk block):|\Z)",
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
+)
 _DECISION_PATTERNS: tuple[tuple[re.Pattern[str], _Decision], ...] = (
-    (re.compile(r"\bnot\s+(?:a\s+)?trade\b", re.IGNORECASE), "no_trade"),
+    (
+        re.compile(
+            r"\b(?:not|cannot|can\s+not|can't|doesn't|don't|won't|wouldn't|shouldn't)\s+"
+            r"(?:(?:support|justify|warrant|recommend|take|enter|execute|make|allow|permit|to)\s+)?"
+            r"(?:a\s+|an\s+|any\s+)?(?:(?:new|valid|viable|actionable|clear|active)\s+)?trade\b",
+            re.IGNORECASE,
+        ),
+        "no_trade",
+    ),
+    (
+        re.compile(
+            r"\bprevent(?:s|ed|ing)?\s+(?:any\s+|a\s+|the\s+)?(?:(?:new|valid|viable|actionable|clear|active)\s+)?trade\b",
+            re.IGNORECASE,
+        ),
+        "no_trade",
+    ),
+    (
+        re.compile(
+            r"\bblock(?:s|ed|ing)?\s+(?:any\s+|a\s+|the\s+)(?:(?:new|valid|viable|actionable|clear|active)\s+)?trade\b",
+            re.IGNORECASE,
+        ),
+        "no_trade",
+    ),
+    (
+        re.compile(
+            r"\bavoid(?:s|ed|ing)?\s+(?:any\s+|a\s+|the\s+)?(?:(?:new|valid|viable|actionable|clear|active)\s+)?trade\b",
+            re.IGNORECASE,
+        ),
+        "no_trade",
+    ),
+    (
+        re.compile(
+            r"\bpreclud(?:e|es|ed|ing)\s+(?:any\s+|a\s+|the\s+)?(?:(?:new|valid|viable|actionable|clear|active)\s+)?trade\b",
+            re.IGNORECASE,
+        ),
+        "no_trade",
+    ),
+    (
+        re.compile(
+            r"\bprohibit(?:s|ed|ing)?\s+(?:any\s+|a\s+|the\s+)?(?:(?:new|valid|viable|actionable|clear|active)\s+)?trade\b",
+            re.IGNORECASE,
+        ),
+        "no_trade",
+    ),
+    (
+        re.compile(
+            r"\bwithout\s+(?:any\s+|a\s+)?(?:(?:new|valid|viable|actionable|clear|active)\s+)?trade\b",
+            re.IGNORECASE,
+        ),
+        "no_trade",
+    ),
+    (re.compile(r"\bno\s+(?:valid|viable|actionable|clear|new|active)\s+trade\b", re.IGNORECASE), "no_trade"),
     (re.compile(r"\bno[\s_-]?trade\b", re.IGNORECASE), "no_trade"),
     (re.compile(r"\bpass\b", re.IGNORECASE), "no_trade"),
     (re.compile(r"\bwatch[\s-]?list\b", re.IGNORECASE), "watchlist"),
