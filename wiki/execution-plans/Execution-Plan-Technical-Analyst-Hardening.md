@@ -10,13 +10,27 @@ Goal: turn the Technical Analyst from a free-text ADK agent into a typed, valida
 
 ## Target pipeline
 
-```text
-bars + features + VIX + earnings
-  → DeterministicTechnicalAnalysis
-  → TechnicalAnalysisRequest (hashed, derived facts)
-  → TechnicalAnalyst.assess() (Gemini JSON, validation, fallback)
-  → apply_technical_policy() (downgrade-only, off|shadow|enforced)
-  → TechnicalAgentEffect → Critic + Decision Synthesizer
+```mermaid
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 35, "rankSpacing": 55}}}%%
+flowchart LR
+    IN(["<b>Inputs</b><br/>bars · features · VIX · earnings"])
+    DTA("<b>DeterministicTechnicalAnalysis</b><br/>Deterministic baseline")
+    REQ("<b>TechnicalAnalysisRequest</b><br/>Hashed, derived facts")
+    TA("<b>TechnicalAnalyst.assess()</b><br/>Gemini JSON · validation · fallback")
+    POL("<b>apply_technical_policy()</b><br/>Downgrade-only · off / shadow / enforced")
+    EFF("<b>TechnicalAgentEffect</b><br/>Typed effect")
+    OUT(["<b>Critic + Decision Synthesizer</b><br/>Downstream consumers"])
+
+    IN --> DTA --> REQ --> TA --> POL --> EFF --> OUT
+
+    classDef slate  fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#0f172a
+    classDef blue   fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a
+    classDef purple fill:#ede9fe,stroke:#8b5cf6,stroke-width:1.5px,color:#4c1d95
+    classDef green  fill:#d1fae5,stroke:#10b981,stroke-width:1.5px,color:#065f46
+
+    class IN slate
+    class DTA,REQ,POL,EFF blue
+    class TA,OUT purple
 ```
 
 ## Roadmap
