@@ -11,13 +11,16 @@ from __future__ import annotations
 import re
 import socket
 from datetime import datetime, timezone
+from decimal import Decimal
 
 import pytest
 
 from app.db.models import AgentRun, AgentRunStep
+from app.domain.technical_facts import calculate_dist_pct
 from app.settings import get_settings
 from scripts import eval_technical_agent as eval_script
 from tests.fixtures.technical.loader import (
+    LIVE_FIXTURE_DIR,
     build_shadow_report,
     build_shadow_sample,
     evaluate_suite,
@@ -174,6 +177,26 @@ def test_live_technical_fixture_case_passes_with_stubbed_model(case_path, block_
     result = run_technical_case(case, live=True, model_port=_StubTechnicalModel())
 
     assert result.passed, result.failure_message
+
+
+def test_live_breakdown_fixture_supplies_consistent_close_and_swing_low_distance():
+    case = load_technical_case(LIVE_FIXTURE_DIR / "breakdown.json")
+
+    metrics_by_name = {metric.metric_name: metric for metric in case.request.deterministic_result.metrics}
+    facts_by_name = {fact.name: fact for fact in case.request.facts}
+
+    assert "close" in metrics_by_name
+    assert "swing_low_20" in facts_by_name
+    assert "dist_swing_low_20_pct" in facts_by_name
+
+    close = Decimal(str(metrics_by_name["close"].value))
+    swing_low_20 = facts_by_name["swing_low_20"].value
+    dist_swing_low_20_pct = facts_by_name["dist_swing_low_20_pct"].value
+
+    assert swing_low_20 is not None
+    assert close < swing_low_20
+    assert dist_swing_low_20_pct == calculate_dist_pct(close, swing_low_20)
+    assert case.expected["required_risk_flag_categories"] == ["support_resistance"]
 
 
 def test_shadow_report_aggregates_adjustments_decisions_and_reason_codes():
