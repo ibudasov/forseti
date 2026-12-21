@@ -81,6 +81,7 @@ class PortfolioAllocationTracker:
     sector_heat_usd: dict[str, Decimal]
     unbracketed_positions: tuple[str, ...] = ()
     unbracketed_orders: tuple[str, ...] = ()
+    fx_usd_per_eur: Decimal = Decimal("1")
 
     @classmethod
     def from_snapshot(
@@ -88,8 +89,10 @@ class PortfolioAllocationTracker:
         snapshot: PortfolioRiskSnapshot | None,
         *,
         config: PortfolioRiskConfig,
+        fx_usd_per_eur: Decimal | None = None,
     ) -> PortfolioAllocationTracker:
         """Initialize tracker from a live broker snapshot, or empty batch state when broker is None."""
+        resolved_fx = _resolve_fx_usd_per_eur(fx_usd_per_eur)
         if snapshot is None:
             return cls(
                 equity=None,
@@ -109,6 +112,7 @@ class PortfolioAllocationTracker:
                 sector_open_orders={},
                 sector_slots={},
                 sector_heat_usd={},
+                fx_usd_per_eur=resolved_fx,
             )
         return cls(
             equity=snapshot.equity_usd,
@@ -130,6 +134,7 @@ class PortfolioAllocationTracker:
             sector_heat_usd={k: v.heat_usd for k, v in snapshot.by_sector.items()},
             unbracketed_positions=snapshot.unbracketed_positions,
             unbracketed_orders=snapshot.unbracketed_orders,
+            fx_usd_per_eur=resolved_fx,
         )
 
     def record_accepted(self, *, sector_tag: str, candidate_heat_usd: Decimal) -> None:
@@ -160,9 +165,11 @@ class PortfolioAllocationTracker:
                 heat_usd=heat_usd,
                 heat_pct=(heat_usd / equity) if equity > 0 else Decimal("0"),
             )
-        exceeds_phase1 = (
-            self.drawdown_usd > self.phase1_drawdown_cap_eur
-            or self.current_heat_usd > self.phase1_drawdown_cap_eur
+        exceeds_phase1 = _exceeds_phase1_cap(
+            drawdown_usd=self.drawdown_usd,
+            heat_usd=self.current_heat_usd,
+            phase1_drawdown_cap_eur=self.phase1_drawdown_cap_eur,
+            fx_usd_per_eur=self.fx_usd_per_eur,
         )
         return PortfolioRiskSnapshot(
             equity_usd=equity,
@@ -253,6 +260,7 @@ def build_portfolio_risk_snapshot(
     config: PortfolioRiskConfig,
     sector_by_ticker: Mapping[str, str] | None = None,
     stored_hwm: Decimal | None = None,
+    fx_usd_per_eur: Decimal | None = None,
 ) -> tuple[PortfolioRiskSnapshot, tuple[str, ...]]:
     """Compute live broker-backed portfolio heat, per-sector exposure, and drawdown snapshot."""
     resolved_hwm = _resolve_stored_hwm(config, stored_hwm=stored_hwm)
@@ -301,7 +309,12 @@ def build_portfolio_risk_snapshot(
         pos_sectors=pos_sectors,
         ord_sectors=ord_sectors,
     )
-    exceeds_phase1 = drawdown_usd > config.phase1_drawdown_cap_eur or total_heat_usd > config.phase1_drawdown_cap_eur
+    exceeds_phase1 = _exceeds_phase1_cap(
+        drawdown_usd=drawdown_usd,
+        heat_usd=total_heat_usd,
+        phase1_drawdown_cap_eur=config.phase1_drawdown_cap_eur,
+        fx_usd_per_eur=_resolve_fx_usd_per_eur(fx_usd_per_eur),
+    )
     snapshot = PortfolioRiskSnapshot(
         equity_usd=equity,
         peak_equity_usd=peak_equity,
@@ -462,10 +475,39 @@ def evaluate_portfolio_slot(
     )
 
 
-def to_backtest_strategy_config_dict(config: PortfolioRiskConfig | None) -> dict[str, Any] | None:
+def _resolve_fx_usd_per_eur(fx_usd_per_eur: Decimal | None) -> Decimal:
+    if fx_usd_per_eur is not None and fx_usd_per_eur.is_finite() and fx_usd_per_eur > 0:
+        return fx_usd_per_eur
+    return Decimal("1")
+
+
+def _exceeds_phase1_cap(
+    *,
+    drawdown_usd: Decimal,
+    heat_usd: Decimal,
+    phase1_drawdown_cap_eur: Decimal,
+    fx_usd_per_eur: Decimal,
+) -> bool:
+    phase1_cap_usd = phase1_drawdown_cap_eur * _resolve_fx_usd_per_eur(fx_usd_per_eur)
+    return drawdown_usd > phase1_cap_usd or heat_usd > phase1_cap_usd
+
+
+def to_backtest_strategy_config_dict(
+    config: PortfolioRiskConfig | None,
+    *,
+    fx_usd_per_eur: Decimal | None = None,
+) -> dict[str, Any] | None:
     """Map active PortfolioRiskConfig to BacktestStrategyConfig JSON dict (None if uncapped)."""
     if config is None or not config.has_active_governance:
         return None
+    drawdown_throttle_eur: Decimal | None = None
+    if config.drawdown_throttle_usd is not None:
+        resolved_fx = _resolve_fx_usd_per_eur(fx_usd_per_eur)
+        drawdown_throttle_eur = (
+            (config.drawdown_throttle_usd / resolved_fx).quantize(Decimal("0.01"))
+            if resolved_fx != Decimal("1")
+            else config.drawdown_throttle_usd
+        )
     payload: dict[str, Any] = {
         "phase1_max_drawdown_cap_eur": str(config.phase1_drawdown_cap_eur),
         "max_portfolio_heat_pct": str(config.max_portfolio_heat_pct) if config.max_portfolio_heat_pct is not None else None,
@@ -473,7 +515,7 @@ def to_backtest_strategy_config_dict(config: PortfolioRiskConfig | None) -> dict
         "max_sector_heat_pct": str(config.max_sector_heat_pct) if config.max_sector_heat_pct is not None else None,
         "max_open_positions": config.max_open_positions,
         "drawdown_throttle_pct": str(config.drawdown_throttle_pct) if config.drawdown_throttle_pct is not None else None,
-        "drawdown_throttle_eur": str(config.drawdown_throttle_usd) if config.drawdown_throttle_usd is not None else None,
+        "drawdown_throttle_eur": str(drawdown_throttle_eur) if drawdown_throttle_eur is not None else None,
         "drawdown_throttle_mode": config.drawdown_throttle_mode,
         "drawdown_risk_multiplier": str(config.drawdown_risk_multiplier),
     }

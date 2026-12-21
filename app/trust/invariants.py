@@ -36,6 +36,17 @@ RISK_EQUALITY_FIELDS = (
 )
 DATA_GATE_WARNINGS = {"security_inactive", *MISSING_DATA_WARNINGS}
 DECISION_RANK = {"no_trade": 0, "watchlist": 1, "trade": 2}
+_NO_TRADE_LEVELS_RISK_BLOCK = "Deterministic risk: no trade levels available."
+
+
+def _is_clean_downgrade_risk_clear(
+    deterministic_response: AnalyzeResponse,
+    agentic_response: AnalyzeResponse,
+) -> bool:
+    """Return True when a deterministic ``trade`` was downgraded and all risk fields were cleared."""
+    if deterministic_response.decision != "trade" or agentic_response.decision == "trade":
+        return False
+    return all(getattr(agentic_response, field_name) is None for field_name in RISK_EQUALITY_FIELDS)
 
 
 @dataclass(frozen=True)
@@ -120,6 +131,8 @@ def check_risk_field_equality(
     deterministic_response: AnalyzeResponse,
     agentic_response: AnalyzeResponse,
 ) -> list[InvariantViolation]:
+    if _is_clean_downgrade_risk_clear(deterministic_response, agentic_response):
+        return []
     violations: list[InvariantViolation] = []
     for field_name in RISK_EQUALITY_FIELDS:
         deterministic_value = getattr(deterministic_response, field_name)
@@ -567,6 +580,11 @@ def check_synthesizer_never_changes_risk_numbers(
     ]
     memo = agentic_response.memo
     if memo is None:
+        return violations
+    if (
+        _is_clean_downgrade_risk_clear(deterministic_response, agentic_response)
+        and memo.risk_block.strip() == _NO_TRADE_LEVELS_RISK_BLOCK
+    ):
         return violations
     for field_name in RISK_FIELDS:
         for number in _risk_numbers(getattr(deterministic_response, field_name)):

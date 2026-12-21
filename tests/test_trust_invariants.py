@@ -846,3 +846,98 @@ def test_workflow_analyze_clears_sizing_metadata_on_enforced_technical_downgrade
     assert result.fx_usd_per_eur is None
     assert result.account_size_eur is None
     assert result.time_stop_at is None
+
+
+def test_apply_downgrade_only_transition_clears_trade_risk_fields_on_non_trade():
+    from datetime import date
+
+    from agents.orchestration.blackboard import apply_downgrade_only_transition
+
+    # Confidence-only penalty keeping decision="trade" preserves risk fields.
+    kept_trade = _response(decision="trade", confidence=0.8, account_size_eur=10000.0).model_copy(
+        update={"time_stop_at": date(2026, 6, 1)}
+    )
+    changed_conf = apply_downgrade_only_transition(
+        response=kept_trade,
+        proposed_decision="trade",
+        proposed_confidence=0.6,
+    )
+    assert changed_conf is True
+    assert kept_trade.decision == "trade"
+    assert kept_trade.confidence == 0.6
+    assert kept_trade.entry_range == (10.0, 11.0)
+    assert kept_trade.stop_loss == 9.0
+    assert kept_trade.shares == 2
+    assert kept_trade.time_stop_at == date(2026, 6, 1)
+
+    # Downgrade from trade to watchlist clears all 10 trade risk/sizing fields.
+    downgraded = _response(decision="trade", confidence=0.8, account_size_eur=10000.0).model_copy(
+        update={"time_stop_at": date(2026, 6, 1)}
+    )
+    changed = apply_downgrade_only_transition(
+        response=downgraded,
+        proposed_decision="watchlist",
+        proposed_confidence=0.65,
+    )
+    assert changed is True
+    assert downgraded.decision == "watchlist"
+    assert downgraded.confidence == 0.65
+    assert downgraded.entry_range is None
+    assert downgraded.stop_loss is None
+    assert downgraded.take_profit is None
+    assert downgraded.risk_reward is None
+    assert downgraded.position_size_eur is None
+    assert downgraded.shares is None
+    assert downgraded.position_size_usd is None
+    assert downgraded.fx_usd_per_eur is None
+    assert downgraded.account_size_eur is None
+    assert downgraded.time_stop_at is None
+
+
+def test_risk_field_equality_allows_complete_downgrade_clear_and_rejects_partial_or_mutated():
+    from agents.orchestration.blackboard import apply_downgrade_only_transition
+    from app.schemas.analyze import SynthesizerEffect
+    from app.schemas.memo import DecisionMemo
+    from app.trust.invariants import check_synthesizer_never_changes_risk_numbers
+
+    deterministic = _response(decision="trade", confidence=0.8, account_size_eur=10000.0)
+    clean_downgrade = deterministic.model_copy(deep=True)
+    apply_downgrade_only_transition(
+        response=clean_downgrade,
+        proposed_decision="watchlist",
+        proposed_confidence=0.65,
+    )
+    clean_downgrade.memo = DecisionMemo(
+        thesis="Downgraded on material risk.",
+        risk_block="Deterministic risk: no trade levels available.",
+    )
+    typed_trace = _trace().model_copy(
+        update={
+            "synthesizer_effect": SynthesizerEffect(
+                contract="typed",
+                prompt_version="decision-synthesizer.v1",
+                fallback_used=False,
+                baseline_decision="trade",
+                proposed_decision="watchlist",
+                final_decision="watchlist",
+                decision_changed=True,
+                downgrade_reason_codes=["synthesizer_downgrade"],
+                validation_failures=[],
+                memo_hash="abc123",
+            )
+        }
+    )
+
+    assert check_risk_field_equality(deterministic, clean_downgrade) == []
+    assert check_synthesizer_never_changes_risk_numbers(deterministic, clean_downgrade, typed_trace) == []
+
+    # Partial clear (shares left populated) must still trigger risk_field_mismatch.
+    partial_clear = clean_downgrade.model_copy(update={"shares": deterministic.shares})
+    partial_violations = check_risk_field_equality(deterministic, partial_clear)
+    assert partial_violations
+    assert all(v.code == "risk_field_mismatch" for v in partial_violations)
+
+    # Mutated risk number on downgraded response must still trigger risk_field_mismatch.
+    mutated = clean_downgrade.model_copy(update={"stop_loss": 8.5})
+    mutated_violations = check_risk_field_equality(deterministic, mutated)
+    assert any(v.details["field_name"] == "stop_loss" for v in mutated_violations)

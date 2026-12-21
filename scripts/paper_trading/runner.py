@@ -205,6 +205,7 @@ def execute_signals(
     tp1_partial_exit_pct: Decimal = Decimal("0.5"),
     stale_gtc_sessions: int | None = DEFAULT_STALE_GTC_SESSIONS,
     now_utc: datetime | None = None,
+    fx_usd_per_eur: Decimal | None = None,
 ) -> ExecutionReport:
     """Plan and optionally submit Alpaca Paper bracket orders for parsed Forseti signals."""
     if account_mode not in ("paper", "live"):
@@ -218,6 +219,7 @@ def execute_signals(
         )
 
     resolved_config = risk_config if risk_config is not None else PortfolioRiskConfig.uncapped()
+    effective_fx = _resolve_signals_fx_usd_per_eur(signals, explicit=fx_usd_per_eur)
     notes: list[str] = []
     signal_sectors = {
         sig.ticker.upper(): sig.sector_tag.strip()
@@ -233,6 +235,7 @@ def execute_signals(
         notes=notes,
         stale_gtc_sessions=stale_gtc_sessions,
         now_utc=now_utc,
+        fx_usd_per_eur=effective_fx,
     )
     snapshot_context = _BacktestSnapshotContext(
         forseti=forseti,
@@ -240,10 +243,14 @@ def execute_signals(
         as_of_date=as_of_date,
         pending_snapshot_dir=pending_snapshot_dir,
         notes=notes,
-        strategy_config=to_backtest_strategy_config_dict(resolved_config),
+        strategy_config=to_backtest_strategy_config_dict(resolved_config, fx_usd_per_eur=effective_fx),
     )
     suffix = _resolve_duplicate_suffix(allow_duplicate, duplicate_suffix)
-    tracker = PortfolioAllocationTracker.from_snapshot(broker_context.risk_snapshot, config=resolved_config)
+    tracker = PortfolioAllocationTracker.from_snapshot(
+        broker_context.risk_snapshot,
+        config=resolved_config,
+        fx_usd_per_eur=effective_fx,
+    )
 
     if resolved_config.slot_ranking == "input_order":
         results = _execute_input_order(
@@ -496,6 +503,19 @@ def _render_attribution_status_lines(attribution: AttributionSummary) -> list[st
     return lines
 
 
+def _resolve_signals_fx_usd_per_eur(
+    signals: Sequence[TradeSignal],
+    *,
+    explicit: Decimal | None = None,
+) -> Decimal | None:
+    if explicit is not None and explicit.is_finite() and explicit > 0:
+        return explicit
+    for sig in signals:
+        if sig.fx_usd_per_eur is not None and sig.fx_usd_per_eur.is_finite() and sig.fx_usd_per_eur > 0:
+            return sig.fx_usd_per_eur
+    return None
+
+
 def _load_broker_context(
     broker: PaperBroker | None,
     *,
@@ -505,6 +525,7 @@ def _load_broker_context(
     notes: list[str],
     stale_gtc_sessions: int | None = DEFAULT_STALE_GTC_SESSIONS,
     now_utc: datetime | None = None,
+    fx_usd_per_eur: Decimal | None = None,
 ) -> _BrokerContext:
     if broker is None:
         notes.append("Alpaca credentials not configured (or --skip-broker-check used); duplicate broker checks skipped.")
@@ -549,6 +570,7 @@ def _load_broker_context(
             risk_config=risk_config,
             sector_resolver=sector_resolver,
             notes=notes,
+            fx_usd_per_eur=fx_usd_per_eur,
         )
         if risk_config.has_active_governance
         else None
@@ -625,6 +647,7 @@ def _build_initial_risk_snapshot(
     risk_config: PortfolioRiskConfig,
     sector_resolver: _SectorResolver,
     notes: list[str],
+    fx_usd_per_eur: Decimal | None = None,
 ) -> PortfolioRiskSnapshot:
     stored_hwm = load_hwm_state(risk_config.hwm_state_path) if risk_config.hwm_state_path is not None else None
     sector_resolver.prefetch_for_symbols(open_symbols)
@@ -635,6 +658,7 @@ def _build_initial_risk_snapshot(
         config=risk_config,
         sector_by_ticker=sector_resolver.known_sectors(),
         stored_hwm=stored_hwm,
+        fx_usd_per_eur=fx_usd_per_eur,
     )
     notes.extend(risk_notes)
     if risk_snapshot.exceeds_phase1_cap:

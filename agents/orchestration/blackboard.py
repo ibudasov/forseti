@@ -253,21 +253,38 @@ def _downgrade_only_outcome(
     return decision, confidence
 
 
+def _clear_trade_risk_fields(response: AnalyzeResponse) -> None:
+    """Clear trade-only risk levels and sizing metadata on non-trade responses."""
+    response.entry_range = None
+    response.stop_loss = None
+    response.take_profit = None
+    response.risk_reward = None
+    response.position_size_eur = None
+    response.shares = None
+    response.position_size_usd = None
+    response.fx_usd_per_eur = None
+    response.account_size_eur = None
+    response.time_stop_at = None
+
+
 def apply_downgrade_only_transition(
     *,
     response: AnalyzeResponse,
     proposed_decision: str,
     proposed_confidence: float,
 ) -> bool:
+    previous_decision = response.decision
     next_decision, next_confidence = _downgrade_only_outcome(
-        baseline_decision=response.decision,
+        baseline_decision=previous_decision,
         baseline_confidence=response.confidence,
         proposed_decision=proposed_decision,
         proposed_confidence=proposed_confidence,
     )
-    was_changed = next_decision != response.decision or next_confidence != response.confidence
+    was_changed = next_decision != previous_decision or next_confidence != response.confidence
     response.decision = next_decision
     response.confidence = next_confidence
+    if previous_decision == "trade" and next_decision != "trade":
+        _clear_trade_risk_fields(response)
     return was_changed
 
 
@@ -279,16 +296,7 @@ def apply_technical_effect_to_response(effect: TechnicalAgentEffect, response: A
     response.confidence = effect.final_confidence
     if effect.final_decision == "trade":
         return
-    response.entry_range = None
-    response.stop_loss = None
-    response.take_profit = None
-    response.risk_reward = None
-    response.position_size_eur = None
-    response.shares = None
-    response.position_size_usd = None
-    response.fx_usd_per_eur = None
-    response.account_size_eur = None
-    response.time_stop_at = None
+    _clear_trade_risk_fields(response)
 
 
 def _critic_findings(critique_result: CritiqueResult) -> list[str]:

@@ -227,6 +227,12 @@ def run_screen_and_trade(
     )
     screening = extract_screening_summary(screening_payload)
     merged_sectors = _merge_screening_sectors(screening_payload, sector_by_ticker=sector_by_ticker)
+    effective_fx_float = fx_usd_per_eur if (fx_usd_per_eur is not None and fx_usd_per_eur > 0) else None
+    if effective_fx_float is None:
+        extracted_fx = _extract_fx_from_screening(screening_payload)
+        effective_fx = extracted_fx if (extracted_fx is not None and extracted_fx > 0) else None
+    else:
+        effective_fx = Decimal(str(effective_fx_float))
 
     if not screening.trade_candidates:
         notes.append("No deterministic trade candidates from /screening; skipped /analyze and order submission.")
@@ -238,6 +244,7 @@ def run_screen_and_trade(
             config=resolved_config,
             sector_by_ticker=merged_sectors,
             notes=notes,
+            fx_usd_per_eur=effective_fx,
         )
         attribution = _build_attribution_safely(
             broker=broker,
@@ -284,6 +291,7 @@ def run_screen_and_trade(
         split_tp2=split_tp2,
         tp1_partial_exit_pct=tp1_partial_exit_pct,
         stale_gtc_sessions=None,
+        fx_usd_per_eur=effective_fx,
     )
     account_after = _capture_account_snapshot(broker, notes)
     attribution = _build_attribution_safely(
@@ -393,6 +401,7 @@ def _capture_zero_candidate_risk_snapshot(
     config: PortfolioRiskConfig,
     sector_by_ticker: Mapping[str, str],
     notes: list[str],
+    fx_usd_per_eur: Decimal | None = None,
 ) -> PortfolioRiskSnapshot | None:
     if broker is None or not config.has_active_governance:
         return None
@@ -412,6 +421,7 @@ def _capture_zero_candidate_risk_snapshot(
         config=config,
         sector_by_ticker=sectors,
         stored_hwm=stored_hwm,
+        fx_usd_per_eur=fx_usd_per_eur,
     )
     notes.extend(risk_notes)
     if execute and config.hwm_state_path is not None and snapshot.peak_equity_usd > 0:
