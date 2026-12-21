@@ -291,3 +291,37 @@ def test_decision_synthesizer_model_delegates_to_google_genai(monkeypatch):
     monkeypatch.setattr(synth_module, "generate_structured_json", _boom)
     with pytest.raises(SynthRetryableError, match="transient_error"):
         synth_model.generate("synth prompt")
+
+
+def test_generate_structured_json_passes_http_timeout_milliseconds(monkeypatch):
+    captured: dict[str, object] = {}
+
+    class _FakeModels:
+        def generate_content(self, *, model: str, contents: str, config: types.GenerateContentConfig):
+            return SimpleNamespace(text='{"ok": true}', usage_metadata=None)
+
+    class _FakeClient:
+        def __init__(self, **kwargs: object):
+            captured["kwargs"] = kwargs
+            self.models = _FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(genai, "Client", _FakeClient)
+
+    text, _ = generate_structured_json(
+        model_name="gemini-4-neon",
+        prompt="timeout check",
+        vertex_project="forseti-test",
+        vertex_location="europe-west4",
+        timeout_seconds=180.0,
+    )
+
+    assert text == '{"ok": true}'
+    http_options = captured["kwargs"]["http_options"]
+    assert isinstance(http_options, types.HttpOptions)
+    assert http_options.timeout == 180000

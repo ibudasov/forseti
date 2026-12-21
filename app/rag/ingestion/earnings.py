@@ -40,6 +40,15 @@ class EarningsCallIngestor:
         self._transcript_url_template = transcript_url_template
         self._session = requests.Session()
 
+    def close(self) -> None:
+        self._session.close()
+
+    def __enter__(self) -> EarningsCallIngestor:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
     def fetch(self, ticker: str) -> IngestionResult:
         documents: List[RawDocument] = []
         coverage: List[SourceCoverage] = []

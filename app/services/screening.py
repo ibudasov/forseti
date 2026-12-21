@@ -10,6 +10,7 @@ from app.schemas.analyze import AnalyzeResponse
 from app.schemas.screening import ScreeningItem, ScreeningResponse
 from app.services import analyzer as analyzer_module
 from app.services.analyzer import ENGINE_VERSION
+from app.services.redaction import redact
 from app.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,8 @@ def _to_screening_item(security, response: AnalyzeResponse, verbose: bool = Fals
 
 
 def _to_error_item(security, exc: Exception) -> ScreeningItem:
+    redacted_error = redact(str(exc))
+    first_line = redacted_error.splitlines()[0] if redacted_error else type(exc).__name__
     return ScreeningItem(
         ticker=security.ticker,
         sector_tag=security.sector_tag.value if hasattr(security.sector_tag, "value") else str(security.sector_tag),
@@ -55,8 +58,8 @@ def _to_error_item(security, exc: Exception) -> ScreeningItem:
         position_size_eur=None,
         confidence=None,
         warnings=[],
-        error=str(exc),
-        debug_reason=f"error/{type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}",
+        error=redacted_error,
+        debug_reason=f"error/{type(exc).__name__}: {first_line}",
     )
 
 

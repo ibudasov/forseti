@@ -117,5 +117,7 @@ def retrieve_diverse(
                 continue
             seen_ids.add(chunk.id)
             combined.append(chunk)
+            if len(combined) >= top_k:
+                return combined
 
-    return combined
+    return combined[:top_k]

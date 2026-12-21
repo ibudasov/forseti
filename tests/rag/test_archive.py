@@ -109,6 +109,7 @@ def test_pipeline_archives_before_chunking(tmp_path, monkeypatch):
     monkeypatch.setattr("app.rag.pipeline.SECEdgarIngestor", StubIngestor)
     monkeypatch.setattr("app.rag.pipeline.CompanyNewsIngestor", EmptyIngestor)
     monkeypatch.setattr("app.rag.pipeline.EarningsCallIngestor", EmptyIngestor)
+    monkeypatch.setattr("app.rag.pipeline.existing_document_chunk_hashes", lambda hashes, engine=None: set())
     monkeypatch.setattr("app.rag.pipeline.upsert_document_chunks", lambda chunks, engine=None: len(chunks))
     monkeypatch.setenv("RAW_DOCUMENT_DIR", str(tmp_path))
 

@@ -232,14 +232,17 @@ def _parse_arguments(argv: Optional[Sequence[str]]) -> argparse.Namespace:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     from app.observability.logging import configure_logging
-    from app.observability.tracing import configure_tracing
+    from app.observability.tracing import configure_tracing, shutdown_tracing
 
     configure_logging()
     configure_tracing()
-    arguments = _parse_arguments(argv)
-    context = context_from_settings(get_settings(), arguments.dry_run, arguments.reindex)
-    run_housekeeping(context, arguments.step)
-    return 0
+    try:
+        arguments = _parse_arguments(argv)
+        context = context_from_settings(get_settings(), arguments.dry_run, arguments.reindex)
+        run_housekeeping(context, arguments.step)
+        return 0
+    finally:
+        shutdown_tracing()
 
 
 if __name__ == "__main__":

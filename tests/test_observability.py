@@ -908,3 +908,33 @@ def test_events_emits_synthesizer_downgrade_and_warns_on_degraded_step(caplog):
     degraded = [r for r in caplog.records if getattr(r, "event", None) == "agent_degraded"]
     assert len(degraded) == 1
     assert degraded[0].levelno == logging.WARNING
+
+
+def test_sqlalchemy_engine_fallback_emits_spans_without_error_logs(monkeypatch, caplog):
+    import sqlalchemy as sa
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", lambda name: provider.get_tracer(name))
+    monkeypatch.setattr(tracing, "_configured", True)
+    monkeypatch.setattr(tracing, "_sqlalchemy_engine_fallback", False)
+    monkeypatch.setattr(tracing, "_instrumented_engines", set())
+
+    with caplog.at_level(logging.ERROR):
+        tracing._instrument_sqlalchemy_globally()
+
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert tracing._sqlalchemy_engine_fallback is True
+
+    engine = sa.create_engine("sqlite:///:memory:")
+    try:
+        assert tracing.instrument_sqlalchemy_engine(engine) is True
+        assert tracing.instrument_sqlalchemy_engine(engine) is False
+        with engine.connect() as connection:
+            assert connection.execute(sa.text("SELECT 1")).scalar() == 1
+    finally:
+        engine.dispose()
+
+    spans = exporter.get_finished_spans()
+    assert any("SELECT" in span.name for span in spans)

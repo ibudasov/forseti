@@ -132,9 +132,9 @@ jobs:
               exit 0
             fi
 
-            build_conclusion="$(gh api --paginate \
+            build_conclusion="$(gh api --paginate --slurp \
               "repos/$REPOSITORY/actions/workflows/test.yml/runs?head_sha=$SOURCE_SHA&event=push&per_page=100" \
-              --jq '.workflow_runs | map(select(.head_sha == env.SOURCE_SHA)) | sort_by(.run_number) | last | .conclusion // empty')"
+              --jq '[.[].workflow_runs[]] | map(select(.head_sha == env.SOURCE_SHA)) | sort_by(.run_number) | last | .conclusion // empty')"
             if [ "$build_conclusion" != success ]; then
               echo "::notice::Deferring deployment because Build-n-test has not succeeded for this commit."
               echo "should_deploy=false" >> "$GITHUB_OUTPUT"

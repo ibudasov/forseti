@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 from collections.abc import Awaitable, Callable, Iterable, Iterator, MutableMapping
@@ -9,6 +10,8 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+
+logger = logging.getLogger(__name__)
 
 SESSION_ID_HEADER = "X-Forseti-Session-Id"
 SESSION_ID_SPAN_ATTRIBUTE = "forseti.session_id"
@@ -55,6 +58,8 @@ _ASGIApp = Callable[[_Scope, _Receive, _Send], Awaitable[None]]
 _configured = False
 _provider: Any = None
 _instrumented_apps: set[int] = set()
+_sqlalchemy_engine_fallback = False
+_instrumented_engines: set[int] = set()
 
 
 def _is_token_or_secret_like(value: str) -> bool:
@@ -276,6 +281,45 @@ class SessionContextMiddleware:
             reset_session_id(session_token)
 
 
+def _instrument_sqlalchemy_globally() -> None:
+    global _sqlalchemy_engine_fallback
+    from opentelemetry.instrumentation.dependencies import DependencyConflictError
+    from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+
+    try:
+        SQLAlchemyInstrumentor().instrument(raise_exception_on_conflict=True)
+        _sqlalchemy_engine_fallback = False
+    except DependencyConflictError:
+        _sqlalchemy_engine_fallback = True
+        logger.info(
+            "sqlalchemy_global_instrumentor_skipped_using_sync_engine_tracer"
+        )
+
+
+def instrument_sqlalchemy_engine(engine: Any) -> bool:
+    """Attach OpenTelemetry SQLAlchemy EngineTracer to sync engines when global hook is unavailable."""
+    if not (_configured and _sqlalchemy_engine_fallback):
+        return False
+    engine_id = id(engine)
+    if engine_id in _instrumented_engines:
+        return False
+    try:
+        from opentelemetry import metrics, trace
+        from opentelemetry.instrumentation.sqlalchemy.engine import EngineTracer
+    except ImportError:
+        return False
+
+    tracer = trace.get_tracer("opentelemetry.instrumentation.sqlalchemy")
+    counter = metrics.get_meter("opentelemetry.instrumentation.sqlalchemy").create_up_down_counter(
+        name="db.client.connections.usage",
+        unit="connections",
+        description="The number of connections that are currently in state described by the state attribute.",
+    )
+    EngineTracer(tracer, engine, counter)
+    _instrumented_engines.add(engine_id)
+    return True
+
+
 def configure_tracing(app: FastAPI | None = None) -> bool:
     """Install Cloud Trace instrumentation only when explicitly enabled."""
     global _configured, _provider
@@ -293,7 +337,6 @@ def configure_tracing(app: FastAPI | None = None) -> bool:
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
         from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
         from opentelemetry.instrumentation.requests import RequestsInstrumentor
-        from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 
         provider = TracerProvider(
             resource=Resource.create(
@@ -316,7 +359,7 @@ def configure_tracing(app: FastAPI | None = None) -> bool:
             )
         )
         RequestsInstrumentor().instrument()
-        SQLAlchemyInstrumentor().instrument()
+        _instrument_sqlalchemy_globally()
         _configured = True
 
     if app is not None and id(app) not in _instrumented_apps:

@@ -43,6 +43,7 @@ def generate_structured_json(
     response_schema: dict[str, Any] | None = None,
     temperature: float | None = 0.0,
     thinking_level: str | None = None,
+    timeout_seconds: float | None = None,
 ) -> tuple[str, dict[str, int]]:
     """Call Vertex AI via ``google-genai`` and return ``(json_text, token_usage)``."""
     from google import genai
@@ -63,11 +64,14 @@ def generate_structured_json(
         config_kwargs["temperature"] = temperature
 
     config = types.GenerateContentConfig(**config_kwargs)
-    with genai.Client(
-        enterprise=True,
-        project=vertex_project,
-        location=resolved_location,
-    ) as client:
+    client_kwargs: dict[str, Any] = {
+        "enterprise": True,
+        "project": vertex_project,
+        "location": resolved_location,
+    }
+    if timeout_seconds is not None and timeout_seconds > 0:
+        client_kwargs["http_options"] = types.HttpOptions(timeout=int(timeout_seconds * 1000))
+    with genai.Client(**client_kwargs) as client:
         response = client.models.generate_content(
             model=model_name,
             contents=prompt,

@@ -23,8 +23,8 @@ def _parse_published_at(content: dict, article: dict) -> datetime | None:
     if isinstance(published_at_ts, str) and published_at_ts:
         try:
             return datetime.fromisoformat(published_at_ts.replace("Z", "+00:00"))
-        except Exception:
-            return datetime.now(timezone.utc)
+        except ValueError:
+            logger.warning("Ignoring unparseable news pubDate value.")
     provider_ts = article.get("providerPublishTime")
     if isinstance(provider_ts, (int, float)):
         return datetime.fromtimestamp(provider_ts, tz=timezone.utc)

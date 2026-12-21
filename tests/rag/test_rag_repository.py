@@ -154,3 +154,16 @@ class TestDocumentChunkRepository:
         assert rows[0]["document_count"] == 1
         assert rows[1]["source_type"] == SourceType.filing_risk.value
         assert rows[1]["chunk_count"] == 1
+
+    def test_existing_document_chunk_hashes_returns_persisted_subset(self, pgvector_engine):
+        from app.db.repository import existing_document_chunk_hashes
+
+        stored = _make_chunk("HASH", 0, "Persisted filing paragraph.")
+        upsert_document_chunks([stored], engine=pgvector_engine)
+
+        found = existing_document_chunk_hashes(
+            [stored.source_hash, "nonexistent-hash", ""],
+            engine=pgvector_engine,
+        )
+        assert found == {stored.source_hash}
+        assert existing_document_chunk_hashes([], engine=pgvector_engine) == set()

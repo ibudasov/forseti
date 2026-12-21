@@ -39,10 +39,14 @@ def _create_engine(url: str) -> Engine:
         connect_args = {"options": "-c timezone=utc"}
         pool_options = {"pool_size": settings.DB_POOL_SIZE, "max_overflow": settings.DB_MAX_OVERFLOW}
 
-    return create_engine(
+    engine = create_engine(
         engine_url, echo=False, future=True, connect_args=connect_args,
         pool_recycle=settings.DB_POOL_RECYCLE_SECONDS, pool_pre_ping=True, **pool_options,
     )
+    from app.observability.tracing import instrument_sqlalchemy_engine
+
+    instrument_sqlalchemy_engine(engine)
+    return engine
 
 
 def dispose_engines() -> None:

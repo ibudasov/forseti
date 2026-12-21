@@ -21,6 +21,7 @@ from app.schemas.technicals import (
     TechnicalAssessmentResult,
 )
 from app.schemas.tension import CrossDomainTension, TensionConflictType
+from app.services.redaction import redact
 
 logger = logging.getLogger(__name__)
 
@@ -325,7 +326,7 @@ def _retrieve_tension_candidates(
                 engine=engine,
             )
         except Exception as exc:
-            logger.warning("cross_domain_tension_lookup_failed ticker=%s error=%s", ticker, exc)
+            logger.warning("cross_domain_tension_lookup_failed ticker=%s error=%s", ticker, redact(str(exc)))
             return []
     if not _can_embed(embedding_client):
         return []
@@ -340,7 +341,7 @@ def _retrieve_tension_candidates(
             engine=engine,
         )
     except Exception as exc:
-        logger.warning("cross_domain_tension_lookup_failed ticker=%s error=%s", ticker, exc)
+        logger.warning("cross_domain_tension_lookup_failed ticker=%s error=%s", ticker, redact(str(exc)))
         return []
 
 

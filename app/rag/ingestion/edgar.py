@@ -561,6 +561,15 @@ class SECEdgarIngestor:
         self._session = requests.Session()
         self._session.headers["User-Agent"] = user_agent
 
+    def close(self) -> None:
+        self._session.close()
+
+    def __enter__(self) -> SECEdgarIngestor:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
     def fetch(self, ticker: str) -> IngestionResult:
         normalized_ticker = ticker.upper()
         try:

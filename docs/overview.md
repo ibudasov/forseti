@@ -8,6 +8,7 @@ Use the API documentation to include a trace in an analysis response or fetch a
 persisted run by id. A specialist or tool failure returns the deterministic
 recommendation with a warning rather than changing the risk math or producing
 a server error.
+
 # Pet Project
 
 This page turns the study plan into a concrete implementation roadmap for the trading pet project described in [Trading](https://app.notion.com/p/Trading-3705752d31288089bf35e21f420cc055?pvs=21).
@@ -126,9 +127,7 @@ Use **deterministic code** for calculations and hard rules. Use **LLM + RAG** fo
 
 ### Dataflow Diagram
 
-[AI Swing-Trade Analyst — dataflow diagram](Pet%20Project/dataflow.html)
-
-AI Swing-Trade Analyst — dataflow diagram
+See [GCP Architecture & Dataflow](architecture-gcp.md) for the current system and dataflow documentation.
 
 ## Tech stack (Google-focused)
 
