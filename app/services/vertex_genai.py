@@ -1,10 +1,11 @@
-"""Unified google-genai Vertex AI structured-JSON client for Critic and LLM Judges.
+"""Unified google-genai Vertex AI structured-JSON client for Critic, Synthesizer, and LLM Judges.
 
 Replaces the deprecated ``vertexai.generative_models`` module for newer Gemini 3.x / 4.x
 models:
-- Routes Gemini 4 models (which are deployed on ``eu`` / ``us`` / ``global`` multi-region
-  endpoints rather than single regions like ``europe-west4``) to the matching data-residency
-  multi-region (``europe-*`` -> ``eu``, ``us-*`` -> ``us``, otherwise ``global``).
+- Routes Gemini 4 models (which are deployed on ``global`` / ``eu`` / ``us`` multi-region
+  endpoints rather than single regions like ``europe-west4``) to ``global`` by default for
+  higher stability and availability, while honoring explicit ``global`` / ``eu`` / ``us``
+  multi-region overrides.
 - Omits legacy sampling parameters (``temperature``) on Gemini 3.x / 4.x models where they
   are unsupported or ignored, and sets ``thinking_config.thinking_level`` instead.
 - Preserves ``temperature`` for legacy Gemini 2.x models.
@@ -24,10 +25,6 @@ def resolve_vertex_location(model_name: str, vertex_location: str) -> str:
     if model_name.strip().lower().startswith("gemini-4-"):
         if location in _GEMINI_4_MULTI_REGIONS:
             return location
-        if location.startswith("europe-"):
-            return "eu"
-        if location.startswith("us-"):
-            return "us"
         return "global"
     return location
 
