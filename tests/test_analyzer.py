@@ -550,6 +550,7 @@ def test_analyze_missing_fx_fails_closed_for_usd_and_bypasses_for_eur(monkeypatc
     assert usd_resp.diagnosis.stage == "risk_math"
     assert usd_resp.diagnosis.rule_id == "missing_fx_rate"
     assert usd_resp.shares is None
+    assert usd_resp.account_size_eur is None
 
     _patch_analyzer_dependencies(
         monkeypatch,
@@ -566,6 +567,7 @@ def test_analyze_missing_fx_fails_closed_for_usd_and_bypasses_for_eur(monkeypatc
     assert eur_resp.fx_usd_per_eur == 1.0
     assert eur_resp.position_size_usd is None
     assert eur_resp.shares is not None and eur_resp.shares >= 1
+    assert eur_resp.account_size_eur == float(get_settings().ACCOUNT_CAPITAL_EUR)
 
 
 def test_analyze_request_forwards_sizing_overrides_and_persists_payload(monkeypatch):
@@ -603,6 +605,7 @@ def test_analyze_request_forwards_sizing_overrides_and_persists_payload(monkeypa
     assert resp.position_size_eur is not None and resp.position_size_eur <= 1500.0
     assert resp.position_size_usd == pytest.approx(resp.shares * 102.0, abs=0.01)
     assert resp.fx_usd_per_eur == 1.1
+    assert resp.account_size_eur == 25000.0
     assert len(saved_records) == 1
     payload = saved_records[0].full_payload
     assert payload["shares"] == resp.shares
@@ -645,6 +648,8 @@ def test_analyze_caps_high_score_at_watchlist_when_not_above_sma50(monkeypatch, 
     assert resp.confidence == pytest.approx(10 / 11, abs=0.01)
     assert resp.entry_range is None
     assert resp.shares is None
+    assert resp.account_size_eur is None
+    assert "account_size_eur" not in resp.model_dump()
     assert "below_sma50: close <= sma_50 or missing (capped at watchlist)" in resp.reasons
     assert resp.diagnosis is not None
     assert resp.diagnosis.stage == "checklist"

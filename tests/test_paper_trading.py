@@ -5161,3 +5161,380 @@ def test_cli_no_manage_lifecycle_suppresses_stale_gtc_across_modes(
     assert auto_out["lifecycle"] is None
     assert auto_out["execution"]["lifecycle_actions"] == []
     assert auto_out["execution"]["results"][0]["reason"] == "already_open_order"
+
+
+# ---------------------------------------------------------------------------
+# Issue #327: Paper-Trading Sizing Equity Sync Across All Entry Points
+# ---------------------------------------------------------------------------
+
+
+def test_planner_parses_account_size_eur_from_analyze_and_screening_payloads():
+    analyze_payload = _sample_trade_response(ticker="NVDA")
+    analyze_payload["account_size_eur"] = 90909.09
+    analyze_signals = parse_forseti_payload(analyze_payload)
+    assert analyze_signals[0].account_size_eur == Decimal("90909.09")
+
+    screening_payload = _sample_screening_response()
+    screening_payload["account_size_eur"] = 50000.0
+    screening_payload["items"][1]["account_size_eur"] = 12345.0
+    screening_signals = parse_forseti_payload(screening_payload)
+    assert screening_signals[0].account_size_eur == Decimal("50000.0")
+    assert screening_signals[1].account_size_eur == Decimal("12345.0")
+
+
+def _equity_sync_forseti_response(
+    request: httpx.Request,
+    *,
+    macro_flag: dict[str, bool],
+    analyze_requests: list[dict[str, Any]],
+    screening_params: list[dict[str, str]],
+) -> httpx.Response:
+    if request.url.path == "/macro/latest":
+        if not macro_flag["available"]:
+            return httpx.Response(404)
+        return httpx.Response(200, json={"obs_date": "2026-12-09", "vix": 16.0, "eur_usd": 1.10})
+    if request.url.path == "/analyze":
+        body = json.loads(request.content.decode("utf-8"))
+        analyze_requests.append(body)
+        if body["ticker"] == "LMT":
+            return httpx.Response(200, json={"ticker": "LMT", "decision": "watchlist", "warnings": []})
+        resp = _sample_trade_response(ticker=body["ticker"])
+        resp["fx_usd_per_eur"] = 1.10
+        resp["account_size_eur"] = body.get("account_size_eur", 10000.0)
+        return httpx.Response(200, json=resp)
+    if request.url.path == "/screening":
+        screening_params.append(dict(request.url.params))
+        payload = _sample_screening_response()
+        payload["fx_usd_per_eur"] = 1.10
+        payload["account_size_eur"] = float(request.url.params.get("account_size_eur", 10000.0))
+        return httpx.Response(200, json=payload)
+    if request.url.path == "/universe":
+        return httpx.Response(200, json={"universe_size": 0, "items": []})
+    return httpx.Response(404)
+
+
+def _equity_sync_alpaca_response(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/v2/account":
+        return httpx.Response(
+            200,
+            json={
+                "account_number": "PA3SYNC01",
+                "status": "ACTIVE",
+                "currency": "USD",
+                "buying_power": "110000.00",
+                "cash": "110000.00",
+                "equity": "110000.00",
+                "portfolio_value": "110000.00",
+                "trading_blocked": False,
+                "account_blocked": False,
+            },
+        )
+    if request.url.path in {"/v2/positions", "/v2/orders"}:
+        return httpx.Response(200, json=[])
+    return httpx.Response(404)
+
+
+def _install_equity_sync_cli_mocks(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    macro_flag: dict[str, bool],
+    analyze_requests: list[dict[str, Any]],
+    screening_params: list[dict[str, str]],
+) -> None:
+    original_forseti = cli_main.ForsetiApiClient
+    original_alpaca = cli_main.AlpacaPaperClient
+    forseti_transport = httpx.MockTransport(
+        lambda request: _equity_sync_forseti_response(
+            request,
+            macro_flag=macro_flag,
+            analyze_requests=analyze_requests,
+            screening_params=screening_params,
+        )
+    )
+    alpaca_transport = httpx.MockTransport(_equity_sync_alpaca_response)
+    monkeypatch.setattr(
+        cli_main,
+        "ForsetiApiClient",
+        lambda base_url, **kwargs: original_forseti(base_url, transport=forseti_transport, **kwargs),
+    )
+    monkeypatch.setattr(
+        cli_main,
+        "AlpacaPaperClient",
+        lambda creds, **kwargs: original_alpaca(creds, transport=alpaca_transport, **kwargs),
+    )
+
+
+def test_cli_ticker_and_screening_sync_equity_and_fallback_fx(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    _clear_paper_risk_env(monkeypatch)
+    monkeypatch.setenv("ALPACA_PAPER_API_KEY", "PK-SYNC-KEY")
+    monkeypatch.setenv("ALPACA_PAPER_API_SECRET", "SYNC-SECRET")
+    monkeypatch.setenv("FORSETI_API_BASE_URL", "https://forseti.local")
+
+    analyze_requests: list[dict[str, Any]] = []
+    screening_params: list[dict[str, str]] = []
+    macro_flag = {"available": True}
+    _install_equity_sync_cli_mocks(
+        monkeypatch,
+        macro_flag=macro_flag,
+        analyze_requests=analyze_requests,
+        screening_params=screening_params,
+    )
+
+    # 1. --ticker dry-run syncs equity from /macro/latest + forwards --max-position-pct & --risk-percentage
+    rc_ticker = cli_main.main([
+        "--ticker", "NVDA",
+        "--max-position-pct", "0.2",
+        "--risk-percentage", "0.015",
+        "--json",
+    ])
+    assert rc_ticker == 0
+    capsys.readouterr()
+    assert analyze_requests == [
+        {
+            "ticker": "NVDA",
+            "account_size_eur": 100000.0,
+            "risk_percentage": 0.015,
+            "max_position_size_eur": 20000.0,
+        }
+    ]
+
+    # 2. --ticker multi-ticker when /macro/latest returns 404: scans tickers, finds FX on NVDA, re-queries trade only
+    analyze_requests.clear()
+    macro_flag["available"] = False
+    rc_multi = cli_main.main(["--ticker", "LMT,NVDA", "--json"])
+    assert rc_multi == 0
+    capsys.readouterr()
+    assert analyze_requests == [
+        {"ticker": "LMT"},
+        {"ticker": "NVDA"},
+        {"ticker": "NVDA", "account_size_eur": 100000.0, "max_position_size_eur": 25000.0},
+    ]
+
+    # 3. --screening when /macro/latest returns 404: extracts FX from screening payload and re-queries once
+    rc_screen = cli_main.main(["--screening", "--json"])
+    assert rc_screen == 0
+    capsys.readouterr()
+    assert screening_params == [
+        {},
+        {"account_size_eur": "100000.0", "max_position_size_eur": "25000.0"},
+    ]
+
+    # 4. --skip-broker-check skips equity sync, logs note, and still forwards --risk-percentage
+    analyze_requests.clear()
+    rc_skip = cli_main.main(["--ticker", "NVDA", "--skip-broker-check", "--risk-percentage", "0.02", "--json"])
+    skip_out = json.loads(capsys.readouterr().out)
+    assert rc_skip == 0
+    assert analyze_requests == [{"ticker": "NVDA", "risk_percentage": 0.02}]
+    assert any("Equity sync skipped (broker unavailable)" in note for note in skip_out["notes"])
+
+
+def test_cli_input_file_sizing_mismatch_protection_and_offline_safety(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    _clear_paper_risk_env(monkeypatch)
+    monkeypatch.setenv("ALPACA_PAPER_API_KEY", "PK-FILE-KEY")
+    monkeypatch.setenv("ALPACA_PAPER_API_SECRET", "FILE-SECRET")
+    monkeypatch.delenv("FORSETI_API_BASE_URL", raising=False)
+
+    posted_orders: list[dict[str, Any]] = []
+
+    def alpaca_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v2/account":
+            return httpx.Response(
+                200,
+                json={
+                    "account_number": "PA3FILE01",
+                    "status": "ACTIVE",
+                    "currency": "USD",
+                    "buying_power": "100000.00",
+                    "cash": "100000.00",
+                    "equity": "100000.00",
+                    "portfolio_value": "100000.00",
+                    "trading_blocked": False,
+                    "account_blocked": False,
+                },
+            )
+        if request.url.path in {"/v2/positions", "/v2/orders"} and request.method == "GET":
+            return httpx.Response(200, json=[])
+        if request.method == "POST" and request.url.path == "/v2/orders":
+            body = json.loads(request.content.decode("utf-8"))
+            posted_orders.append(body)
+            return httpx.Response(
+                200,
+                json={
+                    "id": "ord-mismatch-override",
+                    "client_order_id": body["client_order_id"],
+                    "symbol": body["symbol"],
+                    "status": "accepted",
+                    "qty": body["qty"],
+                    "limit_price": body["limit_price"],
+                    "legs": [{}, {}],
+                },
+            )
+        return httpx.Response(404)
+
+    def forbidden_forseti(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("Offline --input-file dry-run must not open ForsetiApiClient when URL is unset")
+
+    original_alpaca = cli_main.AlpacaPaperClient
+    original_forseti = cli_main.ForsetiApiClient
+    monkeypatch.setattr(
+        cli_main,
+        "AlpacaPaperClient",
+        lambda creds, **kwargs: original_alpaca(creds, transport=httpx.MockTransport(alpaca_handler), **kwargs),
+    )
+    monkeypatch.setattr(cli_main, "ForsetiApiClient", forbidden_forseti)
+
+    mismatch_payload = _sample_trade_response(ticker="NVDA")
+    mismatch_payload["fx_usd_per_eur"] = 1.10
+    mismatch_payload["account_size_eur"] = 10000.0  # vs ~90909 EUR broker equity (>20% diff)
+    mismatch_file = tmp_path / "mismatch.json"
+    mismatch_file.write_text(json.dumps(mismatch_payload), encoding="utf-8")
+
+    # 1. Offline dry-run with active broker warns cleanly without contacting Forseti API
+    rc_dry = cli_main.main(["--input-file", str(mismatch_file), "--json"])
+    dry_out = json.loads(capsys.readouterr().out)
+    assert rc_dry == 0
+    assert any("sizing_basis_mismatch" in note for note in dry_out["notes"])
+
+    # 2. --execute refuses before submitting any broker order unless --allow-sizing-mismatch is set
+    monkeypatch.setattr(
+        cli_main,
+        "ForsetiApiClient",
+        lambda base_url, **kwargs: original_forseti(
+            base_url,
+            transport=httpx.MockTransport(lambda _req: httpx.Response(404)),
+            **kwargs,
+        ),
+    )
+    rc_refused = cli_main.main(["--input-file", str(mismatch_file), "--execute"])
+    err_out = capsys.readouterr().err
+    assert rc_refused == 1
+    assert "sizing_basis_mismatch" in err_out
+    assert posted_orders == []
+
+    # 3. --execute --allow-sizing-mismatch permits submission with warning note
+    rc_override = cli_main.main([
+        "--input-file", str(mismatch_file),
+        "--execute",
+        "--allow-sizing-mismatch",
+        "--json",
+    ])
+    override_out = json.loads(capsys.readouterr().out)
+    assert rc_override == 0
+    assert len(posted_orders) == 1
+    assert any("sizing_basis_mismatch" in note for note in override_out["notes"])
+
+    # 4. Legacy payload omitting account_size_eur warns without blocking --execute
+    legacy_payload = _sample_trade_response(ticker="AMD")
+    legacy_payload["fx_usd_per_eur"] = 1.10
+    legacy_file = tmp_path / "legacy.json"
+    legacy_file.write_text(json.dumps(legacy_payload), encoding="utf-8")
+    rc_legacy = cli_main.main(["--input-file", str(legacy_file), "--execute", "--json"])
+    legacy_out = json.loads(capsys.readouterr().out)
+    assert rc_legacy == 0
+    assert len(posted_orders) == 2
+    assert any(
+        "sizing_basis_mismatch_suspected" in note or "sizing_basis_unverified" in note
+        for note in legacy_out["notes"]
+    )
+
+
+@pytest.mark.parametrize("bad_account_size", [0.0, -5000.0])
+def test_cli_input_file_rejects_non_positive_account_size_eur(
+    bad_account_size: float,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    _clear_paper_risk_env(monkeypatch)
+    monkeypatch.setenv("ALPACA_PAPER_API_KEY", "PK-FILE-KEY")
+    monkeypatch.setenv("ALPACA_PAPER_API_SECRET", "FILE-SECRET")
+    monkeypatch.delenv("FORSETI_API_BASE_URL", raising=False)
+
+    posted_orders: list[dict[str, Any]] = []
+
+    def alpaca_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v2/account":
+            return httpx.Response(
+                200,
+                json={
+                    "account_number": "PA3NONPOS",
+                    "status": "ACTIVE",
+                    "currency": "USD",
+                    "buying_power": "100000.00",
+                    "cash": "100000.00",
+                    "equity": "100000.00",
+                    "portfolio_value": "100000.00",
+                    "trading_blocked": False,
+                    "account_blocked": False,
+                },
+            )
+        if request.url.path in {"/v2/positions", "/v2/orders"} and request.method == "GET":
+            return httpx.Response(200, json=[])
+        if request.method == "POST" and request.url.path == "/v2/orders":
+            body = json.loads(request.content.decode("utf-8"))
+            posted_orders.append(body)
+            return httpx.Response(
+                200,
+                json={
+                    "id": "ord-nonpos-override",
+                    "client_order_id": body["client_order_id"],
+                    "symbol": body["symbol"],
+                    "status": "accepted",
+                    "qty": body["qty"],
+                    "limit_price": body["limit_price"],
+                    "legs": [{}, {}],
+                },
+            )
+        return httpx.Response(404)
+
+    original_alpaca = cli_main.AlpacaPaperClient
+    original_forseti = cli_main.ForsetiApiClient
+    monkeypatch.setattr(
+        cli_main,
+        "AlpacaPaperClient",
+        lambda creds, **kwargs: original_alpaca(creds, transport=httpx.MockTransport(alpaca_handler), **kwargs),
+    )
+    monkeypatch.setattr(
+        cli_main,
+        "ForsetiApiClient",
+        lambda base_url, **kwargs: original_forseti(
+            base_url,
+            transport=httpx.MockTransport(lambda _req: httpx.Response(404)),
+            **kwargs,
+        ),
+    )
+
+    payload = _sample_trade_response(ticker="NVDA")
+    payload["fx_usd_per_eur"] = 1.10
+    payload["account_size_eur"] = bad_account_size
+    bad_file = tmp_path / "nonpositive.json"
+    bad_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    rc_dry = cli_main.main(["--input-file", str(bad_file), "--json"])
+    dry_out = json.loads(capsys.readouterr().out)
+    assert rc_dry == 0
+    assert any("sizing_basis_mismatch" in note for note in dry_out["notes"])
+
+    rc_refused = cli_main.main(["--input-file", str(bad_file), "--execute"])
+    err_out = capsys.readouterr().err
+    assert rc_refused == 1
+    assert "sizing_basis_mismatch" in err_out
+    assert posted_orders == []
+
+    rc_override = cli_main.main([
+        "--input-file", str(bad_file),
+        "--execute",
+        "--allow-sizing-mismatch",
+        "--json",
+    ])
+    override_out = json.loads(capsys.readouterr().out)
+    assert rc_override == 0
+    assert len(posted_orders) == 1
+    assert any("sizing_basis_mismatch" in note for note in override_out["notes"])

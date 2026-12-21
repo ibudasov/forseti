@@ -48,6 +48,7 @@ FORBIDDEN_RESPONSE_FIELDS = frozenset(
         "take_profit",
         "risk_reward",
         "position_size_eur",
+        "account_size_eur",
         "time_stop_at",
         "price",
         "money",

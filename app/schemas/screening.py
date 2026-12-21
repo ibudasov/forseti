@@ -42,5 +42,6 @@ class ScreeningResponse(BaseModel):
     items: list[ScreeningItem]
     summary: Optional[dict[str, int]] = None
     fx_usd_per_eur: Optional[float] = None
+    account_size_eur: Optional[float] = None
 
     model_config = ConfigDict(extra="allow")

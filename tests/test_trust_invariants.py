@@ -73,6 +73,7 @@ def _response(
     shares: int | None = 2,
     position_size_usd: float | None = 110.0,
     fx_usd_per_eur: float | None = 1.1,
+    account_size_eur: float | None = None,
 ) -> AnalyzeResponse:
     return AnalyzeResponse(
         ticker="NVDA",
@@ -88,6 +89,7 @@ def _response(
         shares=shares,
         position_size_usd=position_size_usd,
         fx_usd_per_eur=fx_usd_per_eur,
+        account_size_eur=account_size_eur,
         engine_version="v1.rules.0",
         trace_id="run-123",
         time_stop_at=date(2026, 10, 31) if decision == "trade" else None,
@@ -301,6 +303,7 @@ def test_risk_field_equality_fails_when_any_number_changes():
         ("shares", 99),
         ("position_size_usd", 999.0),
         ("fx_usd_per_eur", 1.25),
+        ("account_size_eur", 25000.0),
     ],
 )
 def test_risk_field_equality_and_blackboard_reject_sizing_metadata_mutations(field_name, mutated_value):
@@ -316,7 +319,7 @@ def test_risk_field_equality_and_blackboard_reject_sizing_metadata_mutations(fie
 
 
 def test_apply_technical_effect_to_response_clears_sizing_metadata_on_downgrade():
-    response = _response(decision="trade")
+    response = _response(decision="trade", account_size_eur=10000.0)
     effect = _technical_effect(
         mode="enforced",
         baseline_decision="trade",
@@ -332,6 +335,7 @@ def test_apply_technical_effect_to_response_clears_sizing_metadata_on_downgrade(
     assert response.shares is None
     assert response.position_size_usd is None
     assert response.fx_usd_per_eur is None
+    assert response.account_size_eur is None
     assert response.time_stop_at is None
 
 
@@ -693,7 +697,13 @@ def test_workflow_analyze_clears_sizing_metadata_on_enforced_technical_downgrade
 
     as_of = date(2026, 9, 8)
     snapshot_at = datetime(2026, 9, 8, 23, 59, 59, tzinfo=timezone.utc)
-    baseline = _response(decision="trade", shares=10, position_size_usd=1100.0, fx_usd_per_eur=1.1)
+    baseline = _response(
+        decision="trade",
+        shares=10,
+        position_size_usd=1100.0,
+        fx_usd_per_eur=1.1,
+        account_size_eur=10000.0,
+    )
 
     settings = Settings(
         _env_file=None,
@@ -834,4 +844,5 @@ def test_workflow_analyze_clears_sizing_metadata_on_enforced_technical_downgrade
     assert result.shares is None
     assert result.position_size_usd is None
     assert result.fx_usd_per_eur is None
+    assert result.account_size_eur is None
     assert result.time_stop_at is None

@@ -57,8 +57,14 @@ def parse_forseti_payload(payload: Any) -> list[TradeSignal]:
             raise SignalParseError("Screening payload 'items' must be a list.")
         generated_at = _optional_str(payload.get("generated_at"))
         default_fx = _parse_payload_fx(payload)
+        default_account_size = _parse_optional_decimal(payload.get("account_size_eur"), "account_size_eur")
         return [
-            _parse_signal_item(item, generated_at=generated_at, default_fx_usd_per_eur=default_fx)
+            _parse_signal_item(
+                item,
+                generated_at=generated_at,
+                default_fx_usd_per_eur=default_fx,
+                default_account_size_eur=default_account_size,
+            )
             for item in items
         ]
 
@@ -372,6 +378,7 @@ def _parse_signal_item(
     *,
     generated_at: str | None,
     default_fx_usd_per_eur: Decimal | None = None,
+    default_account_size_eur: Decimal | None = None,
 ) -> TradeSignal:
     if not isinstance(raw, dict):
         raise SignalParseError("Each Forseti signal item must be a JSON object.")
@@ -390,6 +397,7 @@ def _parse_signal_item(
         else raw.get("cross_sectional_score")
     )
     item_fx = _parse_payload_fx(raw)
+    item_account_size = _parse_optional_decimal(raw.get("account_size_eur"), "account_size_eur")
     return TradeSignal(
         ticker=ticker,
         decision=decision,
@@ -417,6 +425,7 @@ def _parse_signal_item(
         shares=_parse_optional_int(raw.get("shares")),
         position_size_usd=_parse_optional_decimal(raw.get("position_size_usd"), "position_size_usd"),
         fx_usd_per_eur=item_fx if item_fx is not None else default_fx_usd_per_eur,
+        account_size_eur=item_account_size if item_account_size is not None else default_account_size_eur,
     )
 
 

@@ -443,6 +443,7 @@ class TradeSignal:
     shares: int | None = None
     position_size_usd: Decimal | None = None
     fx_usd_per_eur: Decimal | None = None
+    account_size_eur: Decimal | None = None
 
 
 @dataclass(frozen=True)

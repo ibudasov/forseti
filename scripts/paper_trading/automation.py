@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Literal, Protocol, Sequence, runtime_checkable
@@ -50,6 +50,12 @@ from scripts.paper_trading.runner import (
     PaperBroker,
     execute_signals,
     resolve_universe_sectors,
+)
+from scripts.paper_trading.sizing import (
+    build_sizing_kwargs as _build_sizing_kwargs,
+    extract_fx_from_payload as _extract_fx_from_screening,
+    fetch_account_equity as _fetch_account_equity,
+    resolve_fx_rate as _resolve_fx_rate,
 )
 
 ET_ZONE = ZoneInfo("America/New_York")
@@ -576,80 +582,6 @@ def _resolve_sizing_and_screen(
             notes.append("equity_sync_skipped: missing_fx_rate")
 
     return screening_payload, sizing_kwargs
-
-
-def _fetch_account_equity(broker: PaperBroker | None, notes: list[str]) -> Decimal | None:
-    if broker is None:
-        return None
-    try:
-        account = broker.get_account()
-    except AlpacaApiError as exc:
-        notes.append(f"Equity sync skipped (broker error): {redact_public_text(str(exc))}")
-        return None
-    return account.equity if account.equity > 0 else None
-
-
-def _resolve_fx_rate(
-    *,
-    forseti: ForsetiReader,
-    account_equity: Decimal | None,
-    fx_usd_per_eur: float | None,
-    notes: list[str],
-) -> Decimal | None:
-    if fx_usd_per_eur is not None:
-        if fx_usd_per_eur > 0:
-            return Decimal(str(fx_usd_per_eur))
-        notes.append("Ignoring non-positive --fx-usd-per-eur override.")
-        return None
-    if account_equity is None:
-        return None
-
-    macro_fn = getattr(forseti, "get_latest_macro", None)
-    if not callable(macro_fn):
-        return None
-    try:
-        macro = macro_fn()
-    except (ForsetiApiError, httpx.HTTPError) as exc:
-        if not (isinstance(exc, ForsetiApiError) and exc.status_code == 404):
-            notes.append(f"Macro FX lookup failed: {redact_public_text(str(exc))}")
-        return None
-    eur_usd = getattr(macro, "eur_usd", None)
-    if isinstance(eur_usd, Decimal) and eur_usd.is_finite() and eur_usd > 0:
-        return eur_usd
-    return None
-
-
-def _extract_fx_from_screening(payload: dict[str, Any]) -> Decimal | None:
-    for key in ("fx_usd_per_eur", "fx_rate_eur_usd"):
-        raw = payload.get(key)
-        if raw is None or isinstance(raw, bool):
-            continue
-        try:
-            parsed = Decimal(str(raw))
-        except (InvalidOperation, ValueError):
-            continue
-        if parsed.is_finite() and parsed > 0:
-            return parsed
-    return None
-
-
-def _build_sizing_kwargs(
-    *,
-    account_equity: Decimal | None,
-    fx_usd_per_eur: Decimal | None,
-    max_position_pct: float,
-    risk_percentage: float | None,
-) -> dict[str, float]:
-    kwargs: dict[str, float] = {}
-    if account_equity is not None and fx_usd_per_eur is not None and fx_usd_per_eur > 0:
-        account_size_eur = round(float(account_equity / fx_usd_per_eur), 2)
-        if account_size_eur > 0:
-            kwargs["account_size_eur"] = account_size_eur
-            if max_position_pct > 0:
-                kwargs["max_position_size_eur"] = round(account_size_eur * max_position_pct, 2)
-    if risk_percentage is not None and risk_percentage > 0:
-        kwargs["risk_percentage"] = risk_percentage
-    return kwargs
 
 
 def _call_screen_universe(forseti: ForsetiReader, sizing_kwargs: dict[str, float]) -> dict[str, Any]:

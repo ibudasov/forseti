@@ -168,6 +168,7 @@ class TestAnalyzeEndpoint:
         assert body["decision"] == "watchlist"
         assert body["time_stop_at"] is None
         assert body["warnings"] == ["insufficient_price_data"]
+        assert "account_size_eur" not in body
 
 
 class TestGoldenCaseEndToEnd:
@@ -1548,6 +1549,7 @@ class TestSizingOverridesAndMacroEndpoint:
         assert default_body["decision"] == "trade"
         assert default_body["shares"] == 9
         assert default_body["fx_usd_per_eur"] == 1.1
+        assert default_body["account_size_eur"] == 10000.0
 
         overridden_resp = db_client.post(
             "/analyze",
@@ -1563,6 +1565,7 @@ class TestSizingOverridesAndMacroEndpoint:
         overridden_body = overridden_resp.json()
         assert overridden_body["decision"] == "trade"
         assert overridden_body["shares"] == 12
+        assert overridden_body["account_size_eur"] == 30000.0
         assert overridden_body["position_size_eur"] <= 2000.0
         assert overridden_body["position_size_usd"] == pytest.approx(12 * 181.56, abs=0.01)
 
@@ -1572,5 +1575,6 @@ class TestSizingOverridesAndMacroEndpoint:
         assert screen_resp.status_code == 200
         screen_body = screen_resp.json()
         assert screen_body["fx_usd_per_eur"] == 1.1
+        assert screen_body["account_size_eur"] == 30000.0
         assert screen_body["items"][0]["shares"] == 12
         assert screen_body["items"][0]["position_size_eur"] <= 2000.0

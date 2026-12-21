@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import json
@@ -52,6 +53,13 @@ from scripts.paper_trading.runner import (
     render_account_status,
     render_execution_report,
     resolve_universe_sectors,
+)
+from scripts.paper_trading.sizing import (
+    build_sizing_kwargs,
+    extract_fx_from_payload,
+    fetch_account_equity,
+    resolve_fx_rate,
+    validate_input_file_sizing,
 )
 
 TIME_IN_FORCE_LOOKUP: dict[str, TimeInForce] = {"gtc": "gtc", "day": "day"}
@@ -310,6 +318,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional explicit EUR->USD FX rate override (USD per 1 EUR) for live equity sync.",
     )
     parser.add_argument(
+        "--allow-sizing-mismatch",
+        action="store_true",
+        help="Allow --input-file --execute even when payload account_size_eur mismatches broker equity.",
+    )
+    parser.add_argument(
         "--no-manage-lifecycle",
         action="store_true",
         help="Disable active lifecycle reconciliation (stale GTC cancel, time-stop close, breakeven move).",
@@ -413,38 +426,21 @@ def _execute_with_optional_forseti(
 ) -> ExecutionReport:
     stale_gtc_sessions = None if args.no_manage_lifecycle else int(args.stale_gtc_sessions)
     if args.input_file:
-        signals = parse_forseti_payload(_read_json_input(args.input_file))
-        if not args.execute:
-            return execute_signals(
-                signals,
-                broker=broker,
-                execute=False,
-                time_in_force=time_in_force,
-                allow_duplicate=bool(args.allow_duplicate),
-                pending_snapshot_dir=pending_snapshot_dir,
-                risk_config=risk_config,
-                split_tp2=bool(args.split_tp2),
-                tp1_partial_exit_pct=args.tp1_partial_exit_pct,
-                stale_gtc_sessions=stale_gtc_sessions,
-            )
-        with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as client:
-            return execute_signals(
-                signals,
-                broker=broker,
-                execute=True,
-                time_in_force=time_in_force,
-                allow_duplicate=bool(args.allow_duplicate),
-                forseti=client,
-                pending_snapshot_dir=pending_snapshot_dir,
-                risk_config=risk_config,
-                split_tp2=bool(args.split_tp2),
-                tp1_partial_exit_pct=args.tp1_partial_exit_pct,
-                stale_gtc_sessions=stale_gtc_sessions,
-            )
+        return _execute_input_file_signals(
+            args=args,
+            broker=broker,
+            time_in_force=time_in_force,
+            forseti_url=forseti_url,
+            bearer_token=bearer_token,
+            pending_snapshot_dir=pending_snapshot_dir,
+            risk_config=risk_config,
+            stale_gtc_sessions=stale_gtc_sessions,
+        )
 
+    fetch_notes: list[str] = []
     with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as client:
-        signals = _fetch_forseti_signals(client, args)
-        return execute_signals(
+        signals = _fetch_forseti_signals(client, args, broker=broker, notes=fetch_notes)
+        report = execute_signals(
             signals,
             broker=broker,
             execute=bool(args.execute),
@@ -457,17 +453,298 @@ def _execute_with_optional_forseti(
             tp1_partial_exit_pct=args.tp1_partial_exit_pct,
             stale_gtc_sessions=stale_gtc_sessions,
         )
+    return _merge_report_notes(report, fetch_notes)
 
 
-def _fetch_forseti_signals(client: ForsetiApiClient, args: argparse.Namespace) -> list[TradeSignal]:
+def _execute_input_file_signals(
+    *,
+    args: argparse.Namespace,
+    broker: AlpacaPaperClient | None,
+    time_in_force: TimeInForce,
+    forseti_url: str,
+    bearer_token: str | None,
+    pending_snapshot_dir: Path | None,
+    risk_config: PortfolioRiskConfig,
+    stale_gtc_sessions: int | None,
+) -> ExecutionReport:
+    signals = parse_forseti_payload(_read_json_input(args.input_file))
+    sizing_notes: list[str] = []
+    if not args.execute:
+        _validate_dry_run_input_file_sizing(
+            signals,
+            args=args,
+            broker=broker,
+            forseti_url=forseti_url,
+            bearer_token=bearer_token,
+            notes=sizing_notes,
+        )
+        report = execute_signals(
+            signals,
+            broker=broker,
+            execute=False,
+            time_in_force=time_in_force,
+            allow_duplicate=bool(args.allow_duplicate),
+            pending_snapshot_dir=pending_snapshot_dir,
+            risk_config=risk_config,
+            split_tp2=bool(args.split_tp2),
+            tp1_partial_exit_pct=args.tp1_partial_exit_pct,
+            stale_gtc_sessions=stale_gtc_sessions,
+        )
+        return _merge_report_notes(report, sizing_notes)
+
+    with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as client:
+        validate_input_file_sizing(
+            signals,
+            broker=broker,
+            execute=True,
+            allow_sizing_mismatch=bool(args.allow_sizing_mismatch),
+            fx_usd_per_eur=args.fx_usd_per_eur,
+            risk_percentage=args.risk_percentage,
+            forseti=client,
+            notes=sizing_notes,
+        )
+        report = execute_signals(
+            signals,
+            broker=broker,
+            execute=True,
+            time_in_force=time_in_force,
+            allow_duplicate=bool(args.allow_duplicate),
+            forseti=client,
+            pending_snapshot_dir=pending_snapshot_dir,
+            risk_config=risk_config,
+            split_tp2=bool(args.split_tp2),
+            tp1_partial_exit_pct=args.tp1_partial_exit_pct,
+            stale_gtc_sessions=stale_gtc_sessions,
+        )
+    return _merge_report_notes(report, sizing_notes)
+
+
+def _validate_dry_run_input_file_sizing(
+    signals: Sequence[TradeSignal],
+    *,
+    args: argparse.Namespace,
+    broker: AlpacaPaperClient | None,
+    forseti_url: str,
+    bearer_token: str | None,
+    notes: list[str],
+) -> None:
+    if broker is None:
+        return
+    needs_macro_fx = _input_file_needs_macro_fx(signals, fx_usd_per_eur=args.fx_usd_per_eur)
+    has_configured_forseti = bool(args.forseti_url or os.getenv("FORSETI_API_BASE_URL"))
+    if needs_macro_fx and has_configured_forseti:
+        with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as client:
+            validate_input_file_sizing(
+                signals,
+                broker=broker,
+                execute=False,
+                allow_sizing_mismatch=bool(args.allow_sizing_mismatch),
+                fx_usd_per_eur=args.fx_usd_per_eur,
+                risk_percentage=args.risk_percentage,
+                forseti=client,
+                notes=notes,
+            )
+        return
+    validate_input_file_sizing(
+        signals,
+        broker=broker,
+        execute=False,
+        allow_sizing_mismatch=bool(args.allow_sizing_mismatch),
+        fx_usd_per_eur=args.fx_usd_per_eur,
+        risk_percentage=args.risk_percentage,
+        forseti=None,
+        notes=notes,
+    )
+
+
+def _input_file_needs_macro_fx(
+    signals: Sequence[TradeSignal],
+    *,
+    fx_usd_per_eur: float | None,
+) -> bool:
+    if fx_usd_per_eur is not None:
+        return False
+    trade_signals = [signal for signal in signals if signal.status == "ok" and signal.decision == "trade"]
+    if not trade_signals:
+        return False
+    return not any(
+        signal.fx_usd_per_eur is not None and signal.fx_usd_per_eur > 0
+        for signal in trade_signals
+    )
+
+
+def _merge_report_notes(report: ExecutionReport, extra_notes: Sequence[str]) -> ExecutionReport:
+    if not extra_notes:
+        return report
+    return replace(report, notes=(*extra_notes, *report.notes))
+
+
+def _fetch_forseti_signals(
+    client: ForsetiApiClient,
+    args: argparse.Namespace,
+    *,
+    broker: AlpacaPaperClient | None = None,
+    notes: list[str] | None = None,
+) -> list[TradeSignal]:
+    sync_notes = notes if notes is not None else []
+    account_equity, resolved_fx, sizing_kwargs = _resolve_cli_sizing(
+        client=client,
+        args=args,
+        broker=broker,
+        notes=sync_notes,
+    )
     if args.screening:
-        return parse_forseti_payload(client.screen_universe())
+        return _fetch_screening_signals(
+            client=client,
+            args=args,
+            account_equity=account_equity,
+            resolved_fx=resolved_fx,
+            sizing_kwargs=sizing_kwargs,
+            notes=sync_notes,
+        )
+    return _fetch_ticker_signals(
+        client=client,
+        args=args,
+        account_equity=account_equity,
+        resolved_fx=resolved_fx,
+        sizing_kwargs=sizing_kwargs,
+        notes=sync_notes,
+    )
+
+
+def _resolve_cli_sizing(
+    *,
+    client: ForsetiApiClient,
+    args: argparse.Namespace,
+    broker: AlpacaPaperClient | None,
+    notes: list[str],
+) -> tuple[Decimal | None, Decimal | None, dict[str, float]]:
+    max_position_pct = float(getattr(args, "max_position_pct", 0.25))
+    risk_percentage = getattr(args, "risk_percentage", None)
+    fx_override = getattr(args, "fx_usd_per_eur", None)
+    if broker is None:
+        notes.append("Equity sync skipped (broker unavailable); using Forseti API default sizing.")
+        return (
+            None,
+            None,
+            build_sizing_kwargs(
+                account_equity=None,
+                fx_usd_per_eur=None,
+                max_position_pct=max_position_pct,
+                risk_percentage=risk_percentage,
+            ),
+        )
+    account_equity = fetch_account_equity(broker, notes)
+    resolved_fx = resolve_fx_rate(
+        forseti=client,
+        account_equity=account_equity,
+        fx_usd_per_eur=fx_override,
+        notes=notes,
+    )
+    sizing_kwargs = build_sizing_kwargs(
+        account_equity=account_equity,
+        fx_usd_per_eur=resolved_fx,
+        max_position_pct=max_position_pct,
+        risk_percentage=risk_percentage,
+    )
+    return account_equity, resolved_fx, sizing_kwargs
+
+
+def _call_screen_universe(client: ForsetiApiClient, sizing_kwargs: dict[str, float]) -> dict[str, Any]:
+    return client.screen_universe(
+        account_size_eur=sizing_kwargs.get("account_size_eur"),
+        risk_percentage=sizing_kwargs.get("risk_percentage"),
+        max_position_size_eur=sizing_kwargs.get("max_position_size_eur"),
+    )
+
+
+def _call_analyze_ticker(
+    client: ForsetiApiClient,
+    ticker: str,
+    *,
+    pipeline: str | None,
+    sizing_kwargs: dict[str, float],
+) -> dict[str, Any]:
+    return client.analyze_ticker(
+        ticker,
+        pipeline=pipeline,
+        account_size_eur=sizing_kwargs.get("account_size_eur"),
+        risk_percentage=sizing_kwargs.get("risk_percentage"),
+        max_position_size_eur=sizing_kwargs.get("max_position_size_eur"),
+    )
+
+
+def _fetch_screening_signals(
+    *,
+    client: ForsetiApiClient,
+    args: argparse.Namespace,
+    account_equity: Decimal | None,
+    resolved_fx: Decimal | None,
+    sizing_kwargs: dict[str, float],
+    notes: list[str],
+) -> list[TradeSignal]:
+    payload = _call_screen_universe(client, sizing_kwargs)
+    if account_equity is not None and resolved_fx is None:
+        screening_fx = extract_fx_from_payload(payload)
+        if screening_fx is not None:
+            synced_kwargs = build_sizing_kwargs(
+                account_equity=account_equity,
+                fx_usd_per_eur=screening_fx,
+                max_position_pct=float(getattr(args, "max_position_pct", 0.25)),
+                risk_percentage=getattr(args, "risk_percentage", None),
+            )
+            payload = _call_screen_universe(client, synced_kwargs)
+        else:
+            notes.append("equity_sync_skipped: missing_fx_rate")
+    return parse_forseti_payload(payload)
+
+
+def _fetch_ticker_signals(
+    *,
+    client: ForsetiApiClient,
+    args: argparse.Namespace,
+    account_equity: Decimal | None,
+    resolved_fx: Decimal | None,
+    sizing_kwargs: dict[str, float],
+    notes: list[str],
+) -> list[TradeSignal]:
     tickers = _expand_tickers(args.ticker or [])
+    payloads = [
+        _call_analyze_ticker(client, ticker, pipeline=args.pipeline, sizing_kwargs=sizing_kwargs)
+        for ticker in tickers
+    ]
+    if account_equity is not None and resolved_fx is None:
+        discovered_fx = _discover_fx_from_payloads(payloads)
+        if discovered_fx is not None:
+            synced_kwargs = build_sizing_kwargs(
+                account_equity=account_equity,
+                fx_usd_per_eur=discovered_fx,
+                max_position_pct=float(getattr(args, "max_position_pct", 0.25)),
+                risk_percentage=getattr(args, "risk_percentage", None),
+            )
+            for idx, payload in enumerate(payloads):
+                if payload.get("decision") == "trade":
+                    payloads[idx] = _call_analyze_ticker(
+                        client,
+                        tickers[idx],
+                        pipeline=args.pipeline,
+                        sizing_kwargs=synced_kwargs,
+                    )
+        else:
+            notes.append("equity_sync_skipped: missing_fx_rate")
+
     signals: list[TradeSignal] = []
-    for ticker in tickers:
-        response_payload = client.analyze_ticker(ticker, pipeline=args.pipeline)
-        signals.extend(parse_forseti_payload(response_payload))
+    for payload in payloads:
+        signals.extend(parse_forseti_payload(payload))
     return signals
+
+
+def _discover_fx_from_payloads(payloads: Sequence[dict[str, Any]]) -> Decimal | None:
+    for payload in payloads:
+        fx = extract_fx_from_payload(payload)
+        if fx is not None:
+            return fx
+    return None
 
 
 def _run_screen_and_analyze(args: argparse.Namespace, *, alpaca_url: str) -> int:

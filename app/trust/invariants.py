@@ -32,6 +32,7 @@ RISK_EQUALITY_FIELDS = (
     "shares",
     "position_size_usd",
     "fx_usd_per_eur",
+    "account_size_eur",
 )
 DATA_GATE_WARNINGS = {"security_inactive", *MISSING_DATA_WARNINGS}
 DECISION_RANK = {"no_trade": 0, "watchlist": 1, "trade": 2}

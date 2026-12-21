@@ -10,6 +10,7 @@ from app.schemas.analyze import AnalyzeResponse
 from app.schemas.screening import ScreeningItem, ScreeningResponse
 from app.services import analyzer as analyzer_module
 from app.services.analyzer import ENGINE_VERSION
+from app.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +114,11 @@ def run_screening(
     failed_count = sum(1 for item in ordered_items if item.status == "error")
     analyzed_count = len(ordered_items) - failed_count
     latest_eur_usd = get_latest_eur_usd(engine=engine, as_of_date=today)
+    resolved_account_size_eur = (
+        float(account_size_eur)
+        if account_size_eur is not None
+        else float(get_settings().ACCOUNT_CAPITAL_EUR)
+    )
 
     response = ScreeningResponse(
         generated_at=datetime.now(timezone.utc),
@@ -125,6 +131,7 @@ def run_screening(
         no_trade_count=no_trade_count,
         items=ordered_items,
         fx_usd_per_eur=float(latest_eur_usd) if latest_eur_usd is not None else None,
+        account_size_eur=resolved_account_size_eur,
     )
     response.summary = {
         "total": len(ordered_items),
