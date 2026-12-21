@@ -589,7 +589,10 @@ def similarity_search(
 
     if published_before is not None:
         stmt = stmt.where(
-            sa.or_(table.c.published_at.is_(None), table.c.published_at <= published_before)
+            sa.or_(
+                table.c.published_at <= published_before,
+                sa.and_(table.c.published_at.is_(None), table.c.ingested_at <= published_before),
+            )
         )
 
     stmt = stmt.order_by(
@@ -632,7 +635,10 @@ def summarize_document_coverage(
     if published_before is not None:
         before_bound = _to_utc_bound(published_before, end_of_day=True)
         stmt = stmt.where(
-            sa.or_(table.c.published_at.is_(None), table.c.published_at <= before_bound)
+            sa.or_(
+                table.c.published_at <= before_bound,
+                sa.and_(table.c.published_at.is_(None), table.c.ingested_at <= before_bound),
+            )
         )
     stmt = (
         stmt.group_by(table.c.source_type, table.c.source_quality_tier)

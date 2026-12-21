@@ -167,3 +167,42 @@ class TestDocumentChunkRepository:
         )
         assert found == {stored.source_hash}
         assert existing_document_chunk_hashes([], engine=pgvector_engine) == set()
+
+    def test_similarity_search_excludes_future_ingested_undated_chunks(self, pgvector_engine):
+        from datetime import datetime, timezone
+        from sqlmodel import Session
+        import sqlalchemy as sa
+
+        emb = [1.0] + [0.0] * 767
+        cutoff = datetime(2025, 1, 15, 0, 0, tzinfo=timezone.utc)
+        historical_undated = _make_chunk("UNDT", 0, "Historical undated note.")
+        historical_undated.published_at = None
+        historical_undated.embedding = emb
+        future_undated = _make_chunk("UNDT", 1, "Future undated note.")
+        future_undated.published_at = None
+        future_undated.embedding = emb
+        upsert_document_chunks([historical_undated, future_undated], engine=pgvector_engine)
+
+        # Backdate only the historical chunk's ingested_at; leave future chunk at current time (> cutoff).
+        table = DocumentChunk.__table__
+        with Session(pgvector_engine) as session:
+            session.execute(
+                sa.update(table)
+                .where(table.c.source_hash == historical_undated.source_hash)
+                .values(ingested_at=datetime(2025, 1, 10, 0, 0, tzinfo=timezone.utc))
+            )
+            session.execute(
+                sa.update(table)
+                .where(table.c.source_hash == future_undated.source_hash)
+                .values(ingested_at=datetime(2025, 2, 1, 0, 0, tzinfo=timezone.utc))
+            )
+            session.commit()
+
+        results = similarity_search(
+            ticker="UNDT",
+            query_embedding=emb,
+            top_k=5,
+            published_before=cutoff,
+            engine=pgvector_engine,
+        )
+        assert [row.text for row in results] == ["Historical undated note."]

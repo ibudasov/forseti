@@ -37,12 +37,7 @@ from app.services.backtest.data_loader import (
 )
 from app.services.checklist import evaluate_checklist_with_diagnostics, has_short_term_uptrend
 from app.services.risk import (
-    ATR_STOP_MULTIPLE,
-    ENTRY_BUFFER_PCT,
     PRICE_PRECISION,
-    RISK_REWARD_MIN,
-    SWING_HIGH_LOOKBACK,
-    SWING_LOW_LOOKBACK,
     RiskConfig,
     calculate_atr,
     calculate_risk_levels,
@@ -799,110 +794,34 @@ def _compute_trade_levels(
     equity_for_sizing: Decimal,
     config: BacktestStrategyConfig,
 ) -> Optional[tuple[Decimal, Decimal, Decimal, Decimal, Decimal, int]]:
-    if _uses_baseline_risk_math(config):
-        baseline = calculate_risk_levels(
-            bars,
-            RiskConfig(
-                capital_eur=equity_for_sizing,
-                risk_per_trade_pct=config.risk_percentage,
-            ),
-        )
-        if baseline is None or isinstance(baseline, RiskDowngrade):
-            return None
-        return (
-            baseline.entry_high,
-            baseline.stop_loss,
-            baseline.take_profit_1,
-            baseline.take_profit_2,
-            baseline.risk_reward,
-            baseline.shares,
-        )
-
-    return _compute_configured_trade_levels(bars, equity_for_sizing, config)
-
-
-def _uses_baseline_risk_math(config: BacktestStrategyConfig) -> bool:
+    fx_usd_per_eur = (
+        Decimal("1.0")
+        if config.fx_eur_per_usd == Decimal("1.0")
+        else (Decimal("1") / config.fx_eur_per_usd)
+    )
+    levels = calculate_risk_levels(
+        bars,
+        RiskConfig(
+            capital_eur=equity_for_sizing,
+            risk_per_trade_pct=config.risk_percentage,
+            max_position_size_eur=config.max_position_size_eur,
+            currency="USD",
+            eur_usd=fx_usd_per_eur,
+            tp1_policy=config.tp1_policy,
+            tp1_r_multiple=config.tp1_r_multiple if config.tp1_r_multiple is not None else Decimal("1.5"),
+            tp2_r_multiple=config.tp2_r_multiple,
+        ),
+    )
+    if levels is None or isinstance(levels, RiskDowngrade):
+        return None
     return (
-        config.tp1_policy == "swing_high_60"
-        and config.tp2_r_multiple == Decimal("2.0")
-        and config.fx_eur_per_usd == Decimal("1.0")
-        and config.max_position_size_eur is None
+        levels.entry_high,
+        levels.stop_loss,
+        levels.take_profit_1,
+        levels.take_profit_2,
+        levels.risk_reward,
+        levels.shares,
     )
-
-
-def _compute_configured_trade_levels(
-    bars: list[PriceBar],
-    equity_for_sizing: Decimal,
-    config: BacktestStrategyConfig,
-) -> Optional[tuple[Decimal, Decimal, Decimal, Decimal, Decimal, int]]:
-    if len(bars) < max(SWING_HIGH_LOOKBACK, SWING_LOW_LOOKBACK):
-        return None
-
-    close = Decimal(str(bars[-1].close))
-    highs = [Decimal(str(bar.high)) for bar in bars]
-    lows = [Decimal(str(bar.low)) for bar in bars]
-
-    entry_high = _quantize_price(close * (Decimal("1") + ENTRY_BUFFER_PCT))
-    atr = calculate_atr(bars)
-    swing_low_20 = min(lows[-SWING_LOW_LOOKBACK:])
-    stop_loss = _quantize_price(min(swing_low_20, close - (ATR_STOP_MULTIPLE * atr)))
-
-    entry_risk_per_share = entry_high - stop_loss
-    if entry_risk_per_share < PRICE_PRECISION:
-        return None
-
-    tp1_raw = _resolve_tp1_raw(entry_high, entry_risk_per_share, highs, config)
-    tp1 = _quantize_price(tp1_raw)
-    tp2 = _quantize_price(entry_high + (config.tp2_r_multiple * entry_risk_per_share))
-
-    risk_reward = (tp1_raw - entry_high) / entry_risk_per_share
-    if risk_reward < RISK_REWARD_MIN:
-        return None
-    if tp1 < entry_high + PRICE_PRECISION or stop_loss > entry_high - PRICE_PRECISION:
-        return None
-
-    shares = _compute_shares(entry_high, entry_risk_per_share, equity_for_sizing, config)
-    if shares < 1:
-        return None
-
-    return (entry_high, stop_loss, tp1, tp2, _quantize_price(risk_reward), shares)
-
-
-def _resolve_tp1_raw(
-    entry_high: Decimal,
-    entry_risk_per_share: Decimal,
-    highs: list[Decimal],
-    config: BacktestStrategyConfig,
-) -> Decimal:
-    if config.tp1_policy == "r_multiple":
-        if config.tp1_r_multiple is None:
-            raise ValueError("tp1_r_multiple is required when tp1_policy == 'r_multiple'.")
-        return entry_high + (config.tp1_r_multiple * entry_risk_per_share)
-    return max(highs[-SWING_HIGH_LOOKBACK:])
-
-
-_FLOOR_EPSILON = Decimal("1e-18")
-
-
-def _compute_shares(
-    limit_price: Decimal,
-    entry_risk_per_share: Decimal,
-    equity_for_sizing: Decimal,
-    config: BacktestStrategyConfig,
-) -> int:
-    entry_risk_eur = entry_risk_per_share * config.fx_eur_per_usd
-    risk_budget_eur = equity_for_sizing * config.risk_percentage
-    raw_shares = int(
-        ((risk_budget_eur / entry_risk_eur) + _FLOOR_EPSILON).to_integral_value(rounding=ROUND_FLOOR)
-    )
-    if config.max_position_size_eur is None:
-        return raw_shares
-    cap_shares = int(
-        ((config.max_position_size_eur / (limit_price * config.fx_eur_per_usd)) + _FLOOR_EPSILON).to_integral_value(
-            rounding=ROUND_FLOOR
-        )
-    )
-    return min(raw_shares, cap_shares)
 
 
 def _resolve_time_stop_date(signal_date: date, time_stop_sessions: int) -> date:

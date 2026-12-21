@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Literal, Optional
+from decimal import Decimal
+import hmac
+from typing import Any, Callable, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.engine import Engine
@@ -13,11 +15,12 @@ from app.db.backtest_repository import (
     upsert_trade_backtest_snapshot,
 )
 from app.db.models import TradeBacktestSnapshot
-from app.db.repository import get_security
+from app.db.repository import get_latest_eur_usd, get_security
 from app.db.session import get_engine
 from app.schemas.backtest import (
     BacktestRunRequest,
     BacktestRunResponse,
+    BacktestStrategyConfig,
     TradeBacktestSnapshotListResponse,
     TradeBacktestSnapshotRequest,
     TradeBacktestSnapshotResponse,
@@ -34,6 +37,11 @@ from app.settings import Settings, get_settings
 
 def get_backtest_settings() -> Settings:
     return get_settings()
+
+
+def get_backtest_token_verifier() -> Optional[Callable[[str], bool]]:
+    """Return an optional token verifier callable (e.g., OIDC verifier override)."""
+    return None
 
 
 def get_backtest_engine(request: Request) -> Engine:
@@ -57,6 +65,7 @@ def _parse_bearer_token(authorization: Optional[str]) -> Optional[str]:
 def require_backtest_auth(
     request: Request,
     settings: Settings = Depends(get_backtest_settings),
+    token_verifier: Optional[Callable[[str], bool]] = Depends(get_backtest_token_verifier),
 ) -> Optional[str]:
     """Enforce Bearer auth on /backtests/* when required or when Authorization is supplied."""
     auth_header = request.headers.get("authorization")
@@ -77,7 +86,54 @@ def require_backtest_auth(
             detail="invalid_bearer_token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    expected_token = (settings.BACKTEST_BEARER_TOKEN or "").strip()
+    if expected_token and not hmac.compare_digest(token, expected_token):
+        raise HTTPException(
+            status_code=401,
+            detail="invalid_bearer_token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if token_verifier is not None and not token_verifier(token):
+        raise HTTPException(
+            status_code=401,
+            detail="invalid_bearer_token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return token
+
+
+def build_default_snapshot_strategy_config(
+    settings: Settings,
+    *,
+    as_of_date: date,
+    engine: Engine,
+) -> BacktestStrategyConfig:
+    """Build a BacktestStrategyConfig aligned with live Settings and PIT EUR/USD FX."""
+    eur_usd = get_latest_eur_usd(engine=engine, as_of_date=as_of_date)
+    fx_eur_per_usd = (
+        (Decimal("1") / eur_usd).quantize(Decimal("0.000001"))
+        if eur_usd is not None and eur_usd > Decimal("0")
+        else Decimal("1.0")
+    )
+    tp1_policy = settings.TP1_POLICY
+    return BacktestStrategyConfig(
+        account_size_eur=Decimal(str(settings.ACCOUNT_CAPITAL_EUR)),
+        risk_percentage=Decimal(str(settings.RISK_PER_TRADE_PCT)),
+        max_position_size_eur=(
+            Decimal(str(settings.MAX_POSITION_SIZE_EUR))
+            if settings.MAX_POSITION_SIZE_EUR is not None
+            else None
+        ),
+        fx_eur_per_usd=fx_eur_per_usd,
+        tp1_policy=tp1_policy,
+        tp1_r_multiple=Decimal(str(settings.TP1_R_MULTIPLE)) if tp1_policy == "r_multiple" else None,
+        tp2_r_multiple=Decimal(str(settings.TP2_R_MULTIPLE)),
+        phase1_max_drawdown_cap_eur=(
+            Decimal(str(settings.PHASE1_MAX_RISK_EUR))
+            if settings.PHASE1_MAX_RISK_EUR is not None
+            else Decimal("1000.00")
+        ),
+    )
 
 
 router = APIRouter(
@@ -167,6 +223,7 @@ def post_run_backtest(
 def post_trade_backtest_snapshot(
     payload: TradeBacktestSnapshotRequest,
     engine: Engine = Depends(get_backtest_engine),
+    settings: Settings = Depends(get_backtest_settings),
 ) -> TradeBacktestSnapshotResponse:
     if get_security(payload.ticker, engine=engine) is None:
         raise HTTPException(status_code=404, detail=f"ticker_not_found: {payload.ticker}")
@@ -176,12 +233,17 @@ def post_trade_backtest_snapshot(
             payload.start_date,
             payload.as_of_date,
         )
+        effective_strategy_config = payload.strategy_config or build_default_snapshot_strategy_config(
+            settings,
+            as_of_date=resolved_as_of,
+            engine=engine,
+        )
         symbol_run = run_backtest(
             mode="single_ticker",
             ticker=payload.ticker,
             start_date=resolved_start,
             as_of_date=resolved_as_of,
-            strategy_config=payload.strategy_config,
+            strategy_config=effective_strategy_config,
             use_cache=True,
             engine=engine,
         )
@@ -189,7 +251,7 @@ def post_trade_backtest_snapshot(
             mode="portfolio",
             start_date=resolved_start,
             as_of_date=resolved_as_of,
-            strategy_config=payload.strategy_config,
+            strategy_config=effective_strategy_config,
             use_cache=True,
             engine=engine,
         )

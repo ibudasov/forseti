@@ -141,3 +141,68 @@ class TestRiskManagerTool:
         assert result.downgrade_reason == "invalid_risk_geometry"
         assert result.downgrade_detail == "bad geometry"
         assert result.entry_low is None
+
+    def test_risk_rules_and_retriever_tools_forward_pit_and_live_fx(self, monkeypatch):
+        from datetime import datetime, timezone
+        from decimal import Decimal
+        from agents.tools.retrieval import build_retriever_tool
+
+        captured: dict[str, object] = {}
+
+        def _fake_bars(ticker, n, engine=None, as_of_date=None):
+            captured["bars_as_of"] = as_of_date
+            return []
+
+        monkeypatch.setattr("agents.tools.risk_engine.get_latest_bars", _fake_bars)
+        monkeypatch.setattr(
+            "agents.tools.risk_engine.get_latest_eur_usd",
+            lambda engine=None, as_of_date=None: Decimal("1.15"),
+        )
+
+        def _fake_calc(bars, cfg):
+            captured["resolved_eur_usd"] = cfg.eur_usd
+            return None
+
+        monkeypatch.setattr("agents.tools.risk_engine.calculate_risk_levels", _fake_calc)
+        build_risk_manager_tool(
+            RiskConfig(capital_eur=10000, risk_per_trade_pct=0.01, eur_usd=None),
+            as_of_date=date(2026, 3, 1),
+        )("NVDA")
+        assert captured["bars_as_of"] == date(2026, 3, 1)
+        assert captured["resolved_eur_usd"] == Decimal("1.15")
+
+        rules_as_of: dict[str, object] = {}
+        monkeypatch.setattr(
+            "agents.tools.rules_engine.get_latest_bars",
+            lambda t, n, engine=None, as_of_date=None: rules_as_of.setdefault("bars", as_of_date) and [] or [],
+        )
+        monkeypatch.setattr(
+            "agents.tools.rules_engine.get_latest_technical_feature",
+            lambda t, engine=None, as_of_date=None: rules_as_of.setdefault("tech", as_of_date) and None,
+        )
+        monkeypatch.setattr(
+            "agents.tools.rules_engine.get_latest_fundamental",
+            lambda t, engine=None, as_of_date=None: rules_as_of.setdefault("fund", as_of_date) and None,
+        )
+        monkeypatch.setattr(
+            "agents.tools.rules_engine.get_latest_macro_daily",
+            lambda engine=None, as_of_date=None: rules_as_of.setdefault("macro", as_of_date) and None,
+        )
+        monkeypatch.setattr("agents.tools.rules_engine.get_next_earnings_event", lambda *a, **k: None)
+        monkeypatch.setattr("agents.tools.rules_engine.check_vetoes", lambda **k: None)
+        monkeypatch.setattr("agents.tools.rules_engine.evaluate_checklist", lambda **k: (0, []))
+        build_rules_engine_tool(today=date(2026, 3, 1))("NVDA")
+        assert rules_as_of == {
+            "bars": date(2026, 3, 1),
+            "tech": date(2026, 3, 1),
+            "fund": date(2026, 3, 1),
+            "macro": date(2026, 3, 1),
+        }
+
+        cutoff = datetime(2026, 3, 1, 23, 59, 59, tzinfo=timezone.utc)
+        monkeypatch.setattr(
+            "agents.tools.retrieval.retrieve",
+            lambda **kwargs: captured.setdefault("published_before", kwargs["published_before"]) and [] or [],
+        )
+        build_retriever_tool(object(), published_before=cutoff)("NVDA", "growth?")
+        assert captured["published_before"] == cutoff

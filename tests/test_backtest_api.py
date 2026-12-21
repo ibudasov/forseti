@@ -525,3 +525,105 @@ class TestBacktestAuthEnforcement:
         )
         assert malformed.status_code == 401
         assert malformed.headers["www-authenticate"] == "Bearer"
+
+    def test_require_backtest_auth_validates_configured_token_and_verifier_hook(self, db_engine):
+        from app.api.backtests import get_backtest_token_verifier
+
+        _seed_market_history(db_engine)
+        secured_settings = Settings(
+            _env_file=None,
+            APP_ENV="cloud",
+            BACKTEST_REQUIRE_AUTH=True,
+            BACKTEST_BEARER_TOKEN="expected-secret-token",
+        )
+        app.dependency_overrides[get_backtest_engine] = lambda: db_engine
+        app.dependency_overrides[get_analysis_engine] = lambda: db_engine
+        app.dependency_overrides[get_backtest_settings] = lambda: secured_settings
+        try:
+            client = TestClient(app)
+            wrong = client.get(
+                "/backtests/trade-snapshots",
+                headers={"Authorization": "Bearer wrong-token"},
+            )
+            assert wrong.status_code == 401
+            assert wrong.headers["www-authenticate"] == "Bearer"
+
+            ok = client.get(
+                "/backtests/trade-snapshots",
+                headers={"Authorization": "Bearer expected-secret-token"},
+            )
+            assert ok.status_code == 200
+
+            # Verifier hook enforces custom OIDC/token validation even without static token.
+            app.dependency_overrides[get_backtest_settings] = lambda: Settings(
+                _env_file=None,
+                APP_ENV="cloud",
+                BACKTEST_REQUIRE_AUTH=True,
+            )
+            app.dependency_overrides[get_backtest_token_verifier] = lambda: (lambda tok: tok == "oidc-ok")
+            rejected = client.get(
+                "/backtests/trade-snapshots",
+                headers={"Authorization": "Bearer oidc-bad"},
+            )
+            assert rejected.status_code == 401
+            accepted = client.get(
+                "/backtests/trade-snapshots",
+                headers={"Authorization": "Bearer oidc-ok"},
+            )
+            assert accepted.status_code == 200
+        finally:
+            app.dependency_overrides.clear()
+
+    def test_trade_snapshot_defaults_align_with_live_settings_and_fx(self, db_engine):
+        from app.api.backtests import build_default_snapshot_strategy_config
+        from app.services.backtest.config import compute_strategy_config_hash
+
+        start_date, as_of_date = _seed_market_history(db_engine)
+        upsert_macro_daily_rows(
+            [MacroDaily(obs_date=as_of_date, vix=Decimal("16.50"), eur_usd=Decimal("1.2500"))],
+            engine=db_engine,
+        )
+        live_settings = Settings(
+            _env_file=None,
+            APP_ENV="local",
+            BACKTEST_REQUIRE_AUTH=False,
+            ACCOUNT_CAPITAL_EUR=15000.0,
+            RISK_PER_TRADE_PCT=0.015,
+            TP1_POLICY="r_multiple",
+            TP1_R_MULTIPLE=1.5,
+            TP2_R_MULTIPLE=2.5,
+            PHASE1_MAX_RISK_EUR=850.0,
+        )
+        expected_cfg = build_default_snapshot_strategy_config(
+            live_settings,
+            as_of_date=as_of_date,
+            engine=db_engine,
+        )
+        assert expected_cfg.account_size_eur == Decimal("15000.0")
+        assert expected_cfg.tp1_policy == "r_multiple"
+        assert expected_cfg.tp1_r_multiple == Decimal("1.5")
+        assert expected_cfg.tp2_r_multiple == Decimal("2.5")
+        assert expected_cfg.phase1_max_drawdown_cap_eur == Decimal("850.0")
+        assert expected_cfg.fx_eur_per_usd == Decimal("0.800000")
+
+        app.dependency_overrides[get_backtest_engine] = lambda: db_engine
+        app.dependency_overrides[get_analysis_engine] = lambda: db_engine
+        app.dependency_overrides[get_backtest_settings] = lambda: live_settings
+        try:
+            client = TestClient(app)
+            resp = client.post(
+                "/backtests/trade-snapshots",
+                json={
+                    "client_order_id": "forseti-nvda-live-defaults",
+                    "account_mode": "paper",
+                    "ticker": "NVDA",
+                    "start_date": start_date.isoformat(),
+                    "as_of_date": as_of_date.isoformat(),
+                    "order_plan": {"ticker": "NVDA", "qty": 2},
+                },
+            )
+            assert resp.status_code == 200
+            body = TradeBacktestSnapshotResponse(**resp.json())
+            assert body.strategy_config_hash == compute_strategy_config_hash(expected_cfg)
+        finally:
+            app.dependency_overrides.clear()

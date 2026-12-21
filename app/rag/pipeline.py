@@ -11,11 +11,12 @@ from app.db.repository import existing_document_chunk_hashes, upsert_document_ch
 from app.rag.archive import archive_raw_document
 from app.rag.chunking import chunk_text
 from app.rag.embedding import EmbeddingClient, embedding_usage_of
-from app.rag.ingestion.base import IngestionResult, RawDocument, compute_source_hash
+from app.rag.ingestion.base import IngestionResult, RawDocument, SourceCoverage, compute_source_hash
 from app.rag.ingestion.earnings import EarningsCallIngestor
 from app.rag.ingestion.edgar import SECEdgarIngestor
 from app.rag.ingestion.news import CompanyNewsIngestor, SectorNewsIngestor
 from app.services.cost_model import CHARACTER_USAGE_FIELD, CostEstimate, price_lines, price_usage
+from app.services.redaction import redact
 from app.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,8 @@ def _build_chunks(
 class IngestionSummary:
     chunk_count: int
     embedding_cost: CostEstimate
+    provider_errors: tuple[str, ...] = ()
+    coverage: tuple[SourceCoverage, ...] = ()
 
 
 def ingest_ticker(
@@ -131,9 +134,22 @@ def ingest_ticker_with_cost(
     raw_document_dir = getattr(settings, "RAW_DOCUMENT_DIR", None)
     all_chunks: List[DocumentChunk] = []
     seen_hashes: set[str] = set()
+    all_coverage: list[SourceCoverage] = []
+    provider_errors: list[str] = []
     try:
         for ingestor in ingestors:
             result: IngestionResult = ingestor.fetch(ticker)
+            for cov in result.coverage:
+                all_coverage.append(cov)
+                if cov.status == "provider_error":
+                    redacted_detail = redact(cov.detail)
+                    logger.warning(
+                        "rag_ingestor_provider_error ticker=%s source=%s detail=%s",
+                        ticker,
+                        cov.source_type.value,
+                        redacted_detail,
+                    )
+                    provider_errors.append(f"{cov.source_type.value}:{redacted_detail}")
             for doc in result.documents:
                 archive_raw_document(doc, raw_document_dir)
                 new_entries = _prepare_new_chunk_entries(
@@ -149,7 +165,7 @@ def ingest_ticker_with_cost(
                 try:
                     embeddings = embedding_client.embed_texts(texts)
                 except Exception as exc:
-                    logger.warning("Embedding failed for %s (%s): %s", ticker, doc.source_url, exc)
+                    logger.warning("Embedding failed for %s (%s): %s", ticker, doc.source_url, redact(str(exc)))
                     raise RuntimeError(f"Google embedding failed for {ticker}") from exc
 
                 all_chunks.extend(_build_chunks(doc, embeddings, new_entries))
@@ -161,6 +177,8 @@ def ingest_ticker_with_cost(
     return IngestionSummary(
         chunk_count=len(all_chunks),
         embedding_cost=_embedding_cost(usage, characters_before),
+        provider_errors=tuple(provider_errors),
+        coverage=tuple(all_coverage),
     )
 
 
