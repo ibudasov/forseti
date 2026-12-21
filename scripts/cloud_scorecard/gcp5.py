@@ -26,6 +26,7 @@ EXPECTED_ENV = {
 }
 FRESHNESS_MAX_AGE = timedelta(hours=26)
 RUN_GRACE_PERIOD = timedelta(minutes=30)
+UNIVERSE_DIAGNOSTICS_TIMEOUT_SECONDS = 120
 ET_ZONE = ZoneInfo("America/New_York")
 _XNYS_CALENDAR: Any = None
 
@@ -364,13 +365,19 @@ def check_universe_coverage(env: Environment) -> Outcome:
         return Outcome.pending(f"Cloud Run service {gcp4.SERVICE_NAME} has no URL yet")
 
     token = gcp4._identity_token(service_url)
-    status, body = gcp4._http_get(f"{service_url}/diagnostics/universe", token)
+    status, body = gcp4._http_get(
+        f"{service_url}/diagnostics/universe",
+        token,
+        timeout=UNIVERSE_DIAGNOSTICS_TIMEOUT_SECONDS,
+    )
     if status != 200:
         return Outcome.failed(f"authenticated /diagnostics/universe returned HTTP {status}")
     try:
         payload = json.loads(body)
     except json.JSONDecodeError:
         return Outcome.failed("/diagnostics/universe response was not valid JSON")
+    if not isinstance(payload, dict):
+        return Outcome.failed("/diagnostics/universe response was not a JSON object")
 
     universe_size = int(payload.get("universe_size") or 0)
     coverage = payload.get("coverage") or {}
