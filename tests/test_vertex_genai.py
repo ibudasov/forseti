@@ -16,12 +16,13 @@ from app.services.vertex_genai import (
 @pytest.mark.parametrize(
     ("model_name", "vertex_location", "expected"),
     [
-        ("gemini-4-hydrogen", "europe-west4", "eu"),
-        ("gemini-4-neon", "europe-west1", "eu"),
-        ("gemini-4-neon", "eu", "eu"),
-        ("gemini-4-neon", "global", "global"),
-        ("gemini-4-neon", "us-central1", "us"),
+        ("gemini-4-hydrogen", "europe-west4", "global"),
+        ("gemini-4-neon", "europe-west1", "global"),
+        ("gemini-4-neon", "us-central1", "global"),
         ("gemini-4-neon", "asia-northeast1", "global"),
+        ("gemini-4-neon", "global", "global"),
+        ("gemini-4-neon", "eu", "eu"),
+        ("gemini-4-neon", "us", "us"),
         ("gemini-3.8-flash", "europe-west4", "europe-west4"),
         ("gemini-2.5-flash-lite", "europe-west4", "europe-west4"),
     ],
@@ -45,7 +46,7 @@ def test_uses_thinking_level_only(model_name: str, expected: bool):
     assert uses_thinking_level_only(model_name) is expected
 
 
-def test_generate_structured_json_routes_gemini_4_to_eu_with_thinking_level(monkeypatch):
+def test_generate_structured_json_routes_gemini_4_to_global_with_thinking_level(monkeypatch):
     captured: dict[str, object] = {}
 
     class _FakeModels:
@@ -103,7 +104,7 @@ def test_generate_structured_json_routes_gemini_4_to_eu_with_thinking_level(monk
     assert captured["client_init"] == {
         "enterprise": True,
         "project": "forseti-test",
-        "location": "eu",
+        "location": "global",
     }
     assert captured["entered"] is True
     assert captured["exited"] is True
@@ -114,6 +115,39 @@ def test_generate_structured_json_routes_gemini_4_to_eu_with_thinking_level(monk
     assert config.response_schema == schema
     assert config.thinking_config is not None
     assert config.thinking_config.thinking_level == types.ThinkingLevel.MEDIUM
+
+
+def test_generate_structured_json_honors_explicit_multi_region_override(monkeypatch):
+    captured: dict[str, object] = {}
+
+    class _FakeModels:
+        def generate_content(self, *, model: str, contents: str, config: types.GenerateContentConfig):
+            del model, contents, config
+            return SimpleNamespace(text='{"ok": true}', usage_metadata=None)
+
+    class _FakeClient:
+        def __init__(self, *, enterprise: bool, project: str, location: str):
+            del enterprise, project
+            captured["location"] = location
+            self.models = _FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(genai, "Client", _FakeClient)
+
+    text, usage = generate_structured_json(
+        model_name="gemini-4-neon",
+        prompt="grade this",
+        vertex_project="forseti-test",
+        vertex_location="eu",
+    )
+    assert text == '{"ok": true}'
+    assert usage == {}
+    assert captured["location"] == "eu"
 
 
 def test_generate_structured_json_keeps_temperature_for_legacy_gemini_2_and_rejects_empty(monkeypatch):

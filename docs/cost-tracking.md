@@ -24,8 +24,9 @@ use `GEMINI_MODEL`, the Critic (`critic_guardrail`) uses `CRITIC_MODEL`
 judges use `JUDGE_MODEL` (default `gemini-4-neon` with
 `JUDGE_THINKING_LEVEL=LOW`; low thinking budget reduces judge latency and
 thinking-token cost while preserving calibration recall and kappa). Gemini 4 models automatically route regional
-`europe-*` locations (such as `europe-west4`) to the `eu` multi-region endpoint
-via `app/services/vertex_genai.py` to preserve EU data residency.
+locations (such as `europe-west4`) to the `global` multi-region endpoint
+via `app/services/vertex_genai.py` for higher availability (explicit `eu` /
+`us` / `global` multi-region overrides remain honored).
 
 ## How pricing works
 
