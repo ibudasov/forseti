@@ -111,7 +111,7 @@ If the result is <b>Trade</b>, the system should also return:
 
 ### Dataflow Diagram
 
-> 🗺️ **Dataflow diagram:** [view the original HTML source](Dataflow-Diagram) (copy it to a file and open in a browser).
+> 🗺️ **Dataflow diagram:** see the [Dataflow Diagram](Dataflow-Diagram) (original Level 1 DFD, Mermaid).
 
 ## Tech stack (Google-focused)
 
@@ -454,12 +454,27 @@ Add a thin conversational ADK agent, hosted on Agent Engine, that uses the deplo
 
 ### Architecture
 
-```text
-User chat: "How does NVDA look for a swing trade?"
-  → Forseti conversational agent (ADK on Agent Engine)
-  → tool: POST /analyze on Cloud Run (service-account auth)
-  → typed recommendation + memo
-  → agent explains decision, risk block, warnings and confidence in chat
+```mermaid
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 35, "rankSpacing": 55}}}%%
+flowchart LR
+    USER(["<b>User chat</b><br/>How does NVDA look for a swing trade?"])
+    AGENT("<b>Forseti Conversational Agent</b><br/>ADK on Agent Engine")
+    API("<b>POST /analyze</b><br/>Cloud Run · service-account auth")
+    OUT(["<b>Chat explanation</b><br/>Decision · risk block · warnings · confidence"])
+
+    USER --> AGENT
+    AGENT -->|"tool call"| API
+    API -->|"typed recommendation + memo"| AGENT
+    AGENT --> OUT
+
+    classDef slate  fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#0f172a
+    classDef blue   fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px,color:#1e3a8a
+    classDef purple fill:#ede9fe,stroke:#8b5cf6,stroke-width:1.5px,color:#4c1d95
+    classDef green  fill:#d1fae5,stroke:#10b981,stroke-width:1.5px,color:#065f46
+
+    class USER,OUT slate
+    class API blue
+    class AGENT purple
 ```
 
 ### Tasks
