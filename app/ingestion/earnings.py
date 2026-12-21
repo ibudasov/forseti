@@ -4,13 +4,14 @@ import csv
 import io
 import json
 import logging
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Optional
 
 import httpx
 
 from app.db.models import EarningsEvent
 from app.db.repository import list_active_securities, upsert_earnings_events
+from app.services.redaction import redact
 from app.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,13 @@ def mask_api_key(api_key: str) -> str:
         return "*" * len(api_key)
 
     return f"{api_key[:2]}***{api_key[-2:]}"
+
+
+def _sanitize_earnings_error(exc: Exception, api_key: str) -> str:
+    detail = str(exc)
+    if api_key:
+        detail = detail.replace(api_key, mask_api_key(api_key))
+    return redact(detail)
 
 
 def _refusal_reason(payload_text: str) -> Optional[str]:
@@ -187,7 +195,7 @@ def _extract_earnings_dates_fallback(ticker_obj: Any, *, today: Optional[date] =
     index = getattr(frame, "index", None)
     if index is None:
         return None
-    cutoff = today or date.today()
+    cutoff = today or datetime.now(timezone.utc).date()
     upcoming = [
         parsed
         for item in index
@@ -332,14 +340,23 @@ def ingest_earnings(engine=None, ticker: Optional[str] = None) -> tuple[int, lis
             validate_earnings_payload(fetch_earnings_calendar_csv(api_key)),
             active_tickers,
         )
-    except Exception:
+    except Exception as exc:
+        sanitized_detail = _sanitize_earnings_error(exc, api_key)
         if fallback_enabled:
-            logger.warning("earnings_primary_source_failed: using_yahoo_fallback=true", exc_info=True)
+            logger.warning(
+                "earnings_primary_source_failed: using_yahoo_fallback=true error_type=%s detail=%s",
+                type(exc).__name__,
+                sanitized_detail,
+            )
             events = _fallback_earnings_events(active_tickers)
             if events:
                 return _persist_and_summarize(events, active_tickers, engine=engine)
         else:
-            logger.exception("earnings_ingestion_failed")
+            logger.error(
+                "earnings_ingestion_failed: error_type=%s detail=%s",
+                type(exc).__name__,
+                sanitized_detail,
+            )
         return 0, [SOURCE_FAILURE_MARKER]
 
     events = _merge_fallback_events(events, active_tickers, fallback_enabled=fallback_enabled)

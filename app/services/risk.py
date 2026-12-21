@@ -251,7 +251,7 @@ def calculate_atr(bars: List[PriceBar]) -> Decimal:
 
     true_ranges = []
     last_completed_bar_index = len(bars) - 1
-    start_idx = last_completed_bar_index - ATR_PERIOD
+    start_idx = max(1, last_completed_bar_index - ATR_PERIOD)
     for i in range(start_idx, last_completed_bar_index):
         high = Decimal(str(bars[i].high))
         low = Decimal(str(bars[i].low))

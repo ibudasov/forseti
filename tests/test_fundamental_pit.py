@@ -774,3 +774,36 @@ def test_pit_20f_null_filed_at_lag_and_20fa_amendment_precedence(db_engine):
         "NBIS20F", metric_name="net_margin", authoritative_only=True, as_of_date=date(2026, 4, 15), engine=db_engine
     )
     assert [obs.form_type for obs in apr15_obs] == ["20-F/A"]
+
+
+def test_build_fundamental_history_handles_none_filed_at_same_period(db_engine):
+    from app.services.fundamental_history import _sorted_history, build_fundamental_history
+
+    security = _seed_security(db_engine, "HISTNONE")
+    obs_null = _obs(
+        security.id,
+        metric_name="net_margin",
+        value="0.18",
+        period_end=date(2025, 12, 31),
+        fiscal_period="FY",
+        form_type="10-K",
+        filed_at=None,
+        accession_number="accn-null-filed",
+    )
+    obs_dated = _obs(
+        security.id,
+        metric_name="net_margin",
+        value="0.20",
+        period_end=date(2025, 12, 31),
+        fiscal_period="FY",
+        form_type="10-K/A",
+        filed_at=date(2026, 3, 1),
+        accession_number="accn-dated",
+    )
+    ordered = _sorted_history([obs_dated, obs_null], fiscal_periods={"FY"})
+    assert [obs.accession_number for obs in ordered] == ["accn-null-filed", "accn-dated"]
+
+    upsert_fundamental_observations([obs_null, obs_dated], engine=db_engine)
+    snapshot = build_fundamental_history("HISTNONE", engine=db_engine, metric_names=["net_margin"])
+    assert len(snapshot.series) == 1
+    assert len(snapshot.series[0].annual) == 1

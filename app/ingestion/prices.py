@@ -46,7 +46,7 @@ def to_price_bars(security_id: int, frame: pd.DataFrame) -> list[PriceBar]:
     filtered_frame = normalized_frame[normalized_frame["Close"].notna()]
     bars: list[PriceBar] = []
     for index, row in filtered_frame.iterrows():
-        if pd.isna(row.get("Volume")):
+        if any(pd.isna(row.get(col)) for col in ("Open", "High", "Low", "Volume")):
             continue
 
         bars.append(

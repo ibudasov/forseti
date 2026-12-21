@@ -282,3 +282,17 @@ def test_live_scorecard_renders_technical_shadow_cost_for_priced_and_unpriced_mo
     finally:
         monkeypatch.undo()
         get_settings.cache_clear()
+
+
+def test_fundamental_shadow_summary_counts_promotion_outcomes():
+    scorecard = build_live_scorecard(
+        _diagnostics(),
+        fundamental_shadow={
+            "run_count": 20,
+            "outcome_counts": {"downgrade": 3, "promotion": 2, "unchanged": 15},
+        },
+        technical_shadow={"run_count": 0},
+        critic_shadow={"run_count": 0},
+    )
+    payload = json.loads(scorecard.as_json())
+    assert payload["shadow_agents"][0]["decision_change_rate"] == pytest.approx(5 / 20)

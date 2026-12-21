@@ -902,3 +902,24 @@ def test_recommendation_persists_large_position_size_without_overflow(db_engine)
         loaded = session.get(Recommendation, saved.id)
         assert loaded is not None
         assert loaded.position_size == Decimal("2500000.0000")
+
+
+def test_normalize_database_url_and_create_engine_support_legacy_postgres_scheme(monkeypatch):
+    from app.db import session as db_session
+
+    normalized = db_session.normalize_database_url("postgres://user:pass@db.example:5432/forseti")
+    assert normalized.drivername == "postgresql+psycopg2"
+
+    captured: dict[str, object] = {}
+
+    def _fake_create_engine(url, **kwargs):
+        captured["url"] = url
+        captured["kwargs"] = kwargs
+        return object()
+
+    monkeypatch.setattr(db_session, "create_engine", _fake_create_engine)
+    db_session._create_engine("postgres://user:pass@db.example:5432/forseti")
+
+    assert captured["url"].drivername == "postgresql+psycopg2"
+    assert captured["kwargs"]["connect_args"] == {"options": "-c timezone=utc"}
+    assert "pool_size" in captured["kwargs"]

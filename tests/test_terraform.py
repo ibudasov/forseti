@@ -780,3 +780,10 @@ def test_verifier_and_ops_workflow_separation():
     assert 'local.account_emails["forseti-ops"]' in github_tf
     assert "forseti-ops" not in exit_criteria._resource_mutators(manifest)
     assert "forseti-verifier" not in exit_criteria._resource_mutators(manifest)
+
+
+def test_doc_coverage_cli_returns_usage_error_when_no_args(capsys):
+    from scripts import doc_coverage
+
+    assert doc_coverage.main([]) == 2
+    assert "Usage:" in capsys.readouterr().err

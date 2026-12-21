@@ -196,3 +196,29 @@ class TestIngestionRun:
         handlers = run._source_handlers()
         assert "fx" in handlers
         assert run._attempted_count_for_source("fx", None, ["NVDA", "AMD"]) == 1
+
+    def test_total_earnings_source_failure_marks_failed_sources_for_daily_refresh(self, monkeypatch):
+        from app.ingestion.earnings import SOURCE_FAILURE_MARKER
+        from app.jobs.daily_refresh import evaluate_refresh_exit_code
+
+        monkeypatch.setattr(run, "seed_universe", lambda: 0)
+        monkeypatch.setattr(run, "_write_coverage_report", lambda: None)
+        monkeypatch.setattr(
+            run,
+            "_source_handlers",
+            lambda: {
+                "prices": lambda _: (100, []),
+                "earnings": lambda _: (0, [SOURCE_FAILURE_MARKER]),
+            },
+        )
+        tickers = [f"T{idx}" for idx in range(68)]
+        result = run.run_structured_ingestion(source="all", active_tickers=tickers)
+
+        assert "earnings" in result.failed_sources
+        exit_code, _, _ = evaluate_refresh_exit_code(
+            failed_sources=result.failed_sources,
+            failed_tickers_by_source=result.failed_tickers_by_source,
+            attempted_tickers_by_source=result.attempted_tickers_by_source,
+            max_failed_ratio=0.1,
+        )
+        assert exit_code == 1

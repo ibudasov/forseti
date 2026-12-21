@@ -210,7 +210,7 @@ class TechnicalAnalyst:
                     model_name=self.model_port.model_name,
                     prompt_version=PROMPT_VERSION,
                 )
-            logger.info(
+            logger.warning(
                 "technical_assessment_rejected run_id=%s reasons=%s",
                 request.run_id,
                 validation.reason_codes,

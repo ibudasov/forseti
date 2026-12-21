@@ -455,8 +455,10 @@ def test_cli_component_judge_exits_nonzero_on_failure_and_unpriced_models():
 
 
 def test_cli_component_judge_live_grades_live_analyst_results(monkeypatch):
+    from app.settings import Settings
+
     suite = load_fundamental_evaluation_suite()
-    monkeypatch.setenv("VERTEX_AI_PROJECT", "forseti-test")
+    monkeypatch.setattr(eval_script, "get_settings", lambda: Settings(_env_file=None, VERTEX_AI_PROJECT="forseti-test"))
 
     class _FakeAnalyst:
         def assess(self, request):
@@ -479,7 +481,9 @@ def test_cli_component_judge_live_grades_live_analyst_results(monkeypatch):
 
 
 def test_cli_component_judge_passes_judge_model_override_with_confirm_cost(monkeypatch):
-    monkeypatch.setenv("VERTEX_AI_PROJECT", "forseti-test")
+    from app.settings import Settings
+
+    monkeypatch.setattr(eval_script, "get_settings", lambda: Settings(_env_file=None, VERTEX_AI_PROJECT="forseti-test"))
     captured: dict[str, object] = {}
 
     class _FakeGeminiJudgeModel:

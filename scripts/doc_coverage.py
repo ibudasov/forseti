@@ -36,6 +36,9 @@ def undocumented(resources: Iterable[str], document: str) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
+    if not argv:
+        print("Usage: python -m scripts.doc_coverage <doc-path>", file=sys.stderr)
+        return 2
     document = Path(argv[0]).read_text()
     missing = undocumented(resource_names(sys.stdin), document)
     for resource in missing:

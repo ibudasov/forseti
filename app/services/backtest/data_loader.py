@@ -395,6 +395,7 @@ def _load_observations_by_security(
     rows = session.exec(
         select(FundamentalObservation)
         .where(table.c.security_id.in_(sec_ids))
+        .where(table.c.metric_name.in_(sorted(PROJECTED_FUNDAMENTAL_METRICS)))
         .order_by(
             table.c.metric_name.asc(),
             table.c.fiscal_period.asc(),
@@ -420,14 +421,33 @@ def _load_fundamentals_by_security(
         return {}
     table = Fundamental.__table__
     rows = session.exec(
-        select(Fundamental)
+        select(
+            table.c.security_id,
+            table.c.as_of_date,
+            table.c.revenue_growth,
+            table.c.fcf,
+            table.c.debt_to_equity,
+            table.c.eps_trend,
+            table.c.margins,
+        )
         .where(table.c.security_id.in_(sec_ids))
         .where(table.c.as_of_date <= as_of_date)
         .order_by(table.c.security_id.asc(), table.c.as_of_date.asc())
     ).all()
     grouped: dict[int, list[Fundamental]] = {}
     for row in rows:
-        grouped.setdefault(row.security_id, []).append(row)
+        grouped.setdefault(row.security_id, []).append(
+            Fundamental(
+                security_id=row.security_id,
+                as_of_date=row.as_of_date,
+                revenue_growth=row.revenue_growth,
+                fcf=row.fcf,
+                debt_to_equity=row.debt_to_equity,
+                eps_trend=row.eps_trend,
+                margins=row.margins,
+                raw_payload={},
+            )
+        )
     return {sec_id: tuple(items) for sec_id, items in grouped.items()}
 
 
@@ -440,6 +460,7 @@ def _load_macro_series(
     rows = session.exec(
         select(MacroDaily)
         .where(table.c.obs_date <= as_of_date)
+        .where(table.c.vix.is_not(None))
         .order_by(table.c.obs_date.asc())
     ).all()
     dates: list[date] = []

@@ -88,7 +88,7 @@ def _persisted_cost_usd(trace: AnalysisTrace | None) -> float | None:
 def _was_downgraded(agent: str, effect: dict[str, Any]) -> bool:
     if agent in {"fundamental_analyst", "technical_analyst"}:
         return effect.get("applied_adjustment", 0) < 0
-    if agent == "critic_guardrail":
+    if agent in {"critic_guardrail", "decision_synthesizer"}:
         decision_rank = {"trade": 2, "watchlist": 1, "no_trade": 0}
         final_decision = effect.get("final_decision")
         baseline_decision = effect.get("baseline_decision")
@@ -135,7 +135,7 @@ def _log_agent_effects(
         reason = "unknown"
         if step.output is not None:
             reason = str(step.output.get("reason", step.status))
-        logger.info(
+        logger.warning(
             "agent_degraded",
             extra={
                 "event": "agent_degraded",

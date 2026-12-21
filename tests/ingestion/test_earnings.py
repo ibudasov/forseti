@@ -384,3 +384,42 @@ class TestYahooEarningsFallbackResilience:
             2: date(2026, 12, 1),
             3: future_date,
         }
+
+
+def test_ingest_earnings_redacts_api_key_in_http_error_logs(db_engine, monkeypatch, caplog):
+    import logging
+
+    secret_key = "SUPERSECRETAVKEY99"
+
+    class _SettingsStub:
+        ALPHA_VANTAGE_API_KEY = secret_key
+        EARNINGS_FALLBACK_ENABLED = False
+
+    with Session(db_engine) as session:
+        session.add(Security(ticker="NVDA", name="NVIDIA Corporation", exchange="NASDAQ", sector_tag="ai"))
+        session.commit()
+
+    monkeypatch.setattr("app.ingestion.earnings.get_settings", _SettingsStub)
+    request = httpx.Request(
+        "GET",
+        f"https://www.alphavantage.co/query?function=EARNINGS_CALENDAR&horizon=12month&apikey={secret_key}",
+    )
+    response = httpx.Response(503, request=request)
+    monkeypatch.setattr(
+        "app.ingestion.earnings.fetch_earnings_calendar_csv",
+        lambda _: (_ for _ in ()).throw(
+            httpx.HTTPStatusError(
+                f"Server error for url '{request.url}'",
+                request=request,
+                response=response,
+            )
+        ),
+    )
+
+    with caplog.at_level(logging.WARNING, logger="app.ingestion.earnings"):
+        rows, failed = ingest_earnings(engine=db_engine)
+
+    assert rows == 0
+    assert failed == [SOURCE_FAILURE_MARKER]
+    assert secret_key not in caplog.text
+    assert "earnings_ingestion_failed" in caplog.text

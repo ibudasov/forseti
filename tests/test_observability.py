@@ -799,3 +799,112 @@ def test_analyze_endpoint_propagates_all_correlation_headers_and_resets_on_excep
     assert get_session_id() is None
     assert get_caller_channel() is None
     assert get_actor_ref() is None
+
+
+def test_json_formatter_preserves_redacted_exception_and_extended_extra_fields():
+    formatter = JsonFormatter()
+    test_logger = logging.getLogger("tests.test_observability.exc")
+    records: list[logging.LogRecord] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = _Capture()
+    test_logger.addHandler(handler)
+    test_logger.setLevel(logging.INFO)
+    try:
+        try:
+            raise RuntimeError("failed calling https://api.example.com with Authorization: Bearer super-secret-token")
+        except RuntimeError:
+            test_logger.exception(
+                "screening_failed",
+                extra={
+                    "trace_id": "trace-xyz",
+                    "mode": "agentic",
+                    "universe_size": 68,
+                    "analyzed_count": 67,
+                    "failed_count": 1,
+                    "duration_ms": 420.5,
+                    "warnings": ["stale_price_data"],
+                    "action": "redact",
+                    "categories": ["secrets"],
+                    "issue_count": 2,
+                    "field_counts": {"summary": 1},
+                },
+            )
+    finally:
+        test_logger.removeHandler(handler)
+
+    assert len(records) == 1
+    payload = json.loads(formatter.format(records[0]))
+    assert "exception" in payload
+    assert "RuntimeError" in payload["exception"]
+    assert "https://api.example.com" not in payload["exception"]
+    assert "super-secret-token" not in payload["exception"]
+    assert payload["trace_id"] == "trace-xyz"
+    assert payload["mode"] == "agentic"
+    assert payload["universe_size"] == 68
+    assert payload["analyzed_count"] == 67
+    assert payload["failed_count"] == 1
+    assert payload["duration_ms"] == 420.5
+    assert payload["warnings"] == ["stale_price_data"]
+    assert payload["action"] == "redact"
+    assert payload["categories"] == ["secrets"]
+    assert payload["issue_count"] == 2
+    assert payload["field_counts"] == {"summary": 1}
+
+
+def test_events_emits_synthesizer_downgrade_and_warns_on_degraded_step(caplog):
+    from app.schemas.memo import SynthesizerEffect
+
+    trace = AnalysisTrace(
+        run_id="run-synth-down",
+        trace_id="b" * 32,
+        ticker="NVDA",
+        total_latency_ms=90,
+        synthesizer_effect=SynthesizerEffect(
+            contract="typed",
+            prompt_version="decision-synthesizer.v1",
+            fallback_used=False,
+            baseline_decision="trade",
+            proposed_decision="watchlist",
+            final_decision="watchlist",
+            decision_changed=True,
+            downgrade_reason_codes=["cross_domain_tension"],
+            memo_hash="a" * 64,
+        ),
+        steps=[
+            TraceStep(
+                sequence=1,
+                agent_name="decision_synthesizer",
+                status="degraded",
+                output={"reason": "provider_timeout"},
+                latency_ms=40,
+            ),
+        ],
+    )
+    response = AnalyzeResponse(
+        ticker="NVDA",
+        decision="watchlist",
+        confidence=0.65,
+        reasons=[],
+        warnings=[],
+        engine_version="test",
+        trace_id="run-synth-down",
+        trace=trace,
+    )
+
+    with caplog.at_level(logging.INFO, logger="app.observability.events"):
+        log_analysis_completed(
+            response,
+            pipeline="agentic",
+            agent_modes={"fundamental": "enforced", "technical": "enforced", "critic": "enforced"},
+        )
+
+    downgraded = [r for r in caplog.records if getattr(r, "event", None) == "agent_downgraded"]
+    assert [getattr(r, "agent", None) for r in downgraded] == ["decision_synthesizer"]
+
+    degraded = [r for r in caplog.records if getattr(r, "event", None) == "agent_degraded"]
+    assert len(degraded) == 1
+    assert degraded[0].levelno == logging.WARNING

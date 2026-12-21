@@ -540,11 +540,34 @@ def test_workflow_skips_tension_step_and_lookup_when_assessments_align(
         lambda: SimpleNamespace(assess=_aligned_technical_assessment),
     )
 
+    class _AlignedOfflineSynth:
+        model_name = "aligned-offline-synth"
+
+        def generate(self, prompt: str) -> ModelOutput:
+            payload = json.loads(prompt.split("DecisionSynthesisRequest:\n", 1)[1])
+            return ModelOutput(
+                text=json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "run_id": payload["run_id"],
+                        "context_hash": payload["context_hash"],
+                        "proposed_decision": payload["baseline_decision"],
+                        "confidence": 0.75,
+                        "thesis": "Aligned fundamental and technical outlook.",
+                        "key_reasons": [],
+                        "key_risks": [],
+                        "what_would_change": [],
+                    }
+                ),
+                token_usage={"total_token_count": 5},
+            )
+
     embedder = DeterministicEmbeddingClient()
     workflow = AgenticAnalysisWorkflow(
         load_agent_config(settings),
         engine=db_engine,
         embedding_client=embedder,
+        decision_synthesizer=DecisionSynthesizer(model_port=_AlignedOfflineSynth(), max_retries=0),
     )
 
     response = workflow.analyze(ticker, request=AnalyzeRequest(ticker=ticker, as_of_date=AS_OF_DATE))

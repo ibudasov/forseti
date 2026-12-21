@@ -745,3 +745,34 @@ class TestRiskMath:
         )
         assert hasattr(bad_r_mult, "reason")
         assert bad_r_mult.reason == "risk_reward_below_min"
+
+    def test_calculate_atr_at_15_bars_does_not_wrap_to_newest_bar_close(self):
+        from app.services.risk import calculate_atr
+
+        bars = []
+        for idx in range(14):
+            bars.append(
+                PriceBar(
+                    security_id=1,
+                    bar_date=date(2026, 1, 1) + timedelta(days=idx),
+                    open=Decimal("100.00"),
+                    high=Decimal("101.00"),
+                    low=Decimal("99.00"),
+                    close=Decimal("100.00"),
+                    volume=1000,
+                )
+            )
+        # 15th bar has a massive jump; bars[0] must NOT compare against bars[-1].close.
+        bars.append(
+            PriceBar(
+                security_id=1,
+                bar_date=date(2026, 1, 15),
+                open=Decimal("500.00"),
+                high=Decimal("505.00"),
+                low=Decimal("495.00"),
+                close=Decimal("500.00"),
+                volume=1000,
+            )
+        )
+
+        assert calculate_atr(bars) == Decimal("2.00")
