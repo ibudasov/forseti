@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal, Optional, cast
+from typing import Any, Literal, Optional
 
 from pydantic import (
     BaseModel,
@@ -12,7 +12,6 @@ from pydantic import (
     model_validator,
 )
 from pydantic.json_schema import JsonSchemaValue
-from pydantic_core import CoreSchema
 
 SYNTHESIZER_CONTRACT = Literal["legacy", "typed"]
 MEMO_DECISION = Literal["trade", "watchlist", "no_trade"]
@@ -81,9 +80,9 @@ class SynthesizerEffect(BaseModel):
     @classmethod
     def __get_pydantic_json_schema__(
         cls,
-        core_schema: CoreSchema,
+        core_schema: Any,
         handler: GetJsonSchemaHandler,
     ) -> JsonSchemaValue:
-        stripped = dict(core_schema)
+        stripped: Any = dict(core_schema)
         stripped.pop("serialization", None)
-        return handler(cast(CoreSchema, stripped))
+        return handler(stripped)
