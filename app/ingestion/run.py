@@ -10,7 +10,11 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from app.ingestion.coverage import build_coverage_report
-from app.ingestion.earnings import ingest_earnings
+from app.ingestion.earnings import (
+    MISSING_API_KEY_MARKER,
+    SOURCE_FAILURE_MARKER,
+    ingest_earnings,
+)
 from app.ingestion.features import compute_technical_features
 from app.ingestion.fundamentals import backfill_fundamental_observations, ingest_fundamentals
 from app.ingestion.fx import ingest_fx
@@ -20,6 +24,7 @@ from app.ingestion.vix import ingest_vix
 from app.settings import get_settings
 
 logger = logging.getLogger(__name__)
+_EARNINGS_SOURCE_FAILURE_MARKERS = frozenset({MISSING_API_KEY_MARKER, SOURCE_FAILURE_MARKER})
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -195,6 +200,12 @@ def run_structured_ingestion(
             rows_upserted, failed_tickers = handler(ticker)
             rows_by_source[source_name] = rows_upserted
             failed_tickers_by_source[source_name] = failed_tickers
+            if (
+                source_name == "earnings"
+                and rows_upserted == 0
+                and any(marker in _EARNINGS_SOURCE_FAILURE_MARKERS for marker in failed_tickers)
+            ):
+                failed_sources.append(source_name)
         except Exception:
             rows_by_source[source_name] = 0
             failed_tickers_by_source[source_name] = []

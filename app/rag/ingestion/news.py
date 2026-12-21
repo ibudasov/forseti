@@ -167,7 +167,8 @@ class SectorNewsIngestor:
                 ],
             )
         except Exception as exc:
-            logger.warning("Sector news fetch failed for %s/%s: %s", ticker, self._sector, exc)
+            sector_label = self._sector.value if hasattr(self._sector, "value") else str(self._sector)
+            logger.warning("Sector news fetch failed for %s/%s: %s", ticker, sector_label, exc)
             return IngestionResult(
                 documents=[],
                 coverage=[

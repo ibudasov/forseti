@@ -16,6 +16,7 @@ from app.observability.tracing import (
     validate_caller_channel,
     validate_session_id,
 )
+from app.services.redaction import redact
 
 
 class JsonFormatter(logging.Formatter):
@@ -47,6 +48,17 @@ class JsonFormatter(logging.Formatter):
         "duration_seconds",
         "stored_chunks",
         "failed_sources",
+        "trace_id",
+        "mode",
+        "universe_size",
+        "analyzed_count",
+        "failed_count",
+        "duration_ms",
+        "warnings",
+        "action",
+        "categories",
+        "issue_count",
+        "field_counts",
     )
 
     def format(self, record: logging.LogRecord) -> str:
@@ -75,8 +87,20 @@ class JsonFormatter(logging.Formatter):
                 payload[field_name] = resolved
             else:
                 payload.pop(field_name, None)
+        payload.update(self._format_diagnostic_fields(record))
         payload.update(_current_trace_fields())
         return json.dumps(payload, default=str, separators=(",", ":"))
+
+    def _format_diagnostic_fields(self, record: logging.LogRecord) -> dict[str, str]:
+        diagnostics: dict[str, str] = {}
+        exception_text = record.exc_text
+        if not exception_text and record.exc_info:
+            exception_text = self.formatException(record.exc_info)
+        if exception_text:
+            diagnostics["exception"] = redact(exception_text)
+        if record.stack_info:
+            diagnostics["stack_info"] = redact(self.formatStack(record.stack_info))
+        return diagnostics
 
 
 def _resolve_record_field(

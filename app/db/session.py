@@ -24,7 +24,7 @@ def get_engine(database_url: Optional[str] = None) -> Engine:
 
 def normalize_database_url(database_url: str) -> URL:
     engine_url = make_url(database_url)
-    if engine_url.drivername != "postgresql":
+    if engine_url.drivername not in {"postgresql", "postgres"}:
         return engine_url
     return engine_url.set(drivername="postgresql+psycopg2")
 
@@ -35,7 +35,7 @@ def _create_engine(url: str) -> Engine:
     pool_options = {}
     engine_url = normalize_database_url(url)
 
-    if url.startswith("postgresql"):
+    if engine_url.drivername.startswith("postgresql"):
         connect_args = {"options": "-c timezone=utc"}
         pool_options = {"pool_size": settings.DB_POOL_SIZE, "max_overflow": settings.DB_MAX_OVERFLOW}
 

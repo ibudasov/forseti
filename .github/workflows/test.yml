@@ -93,7 +93,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e .[test]
+          pip install -e '.[test]'
 
       - name: Dependency check (deptry)
         run: deptry .
@@ -156,7 +156,12 @@ jobs:
 
       - name: Publish scorecard to job summary
         if: always()
-        run: cat scorecard.md >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          if [ -f scorecard.md ]; then
+            cat scorecard.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "scorecard.md not generated (upstream step failed)." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Post scorecard PR comment
         if: always() && github.event_name == 'pull_request'
@@ -164,6 +169,10 @@ jobs:
         with:
           script: |
             const fs = require('fs');
+            if (!fs.existsSync('scorecard.md')) {
+              core.info('scorecard.md not found; skipping PR scorecard comment.');
+              return;
+            }
             const marker = '<!-- forseti-scorecard -->';
             const body = fs.readFileSync('scorecard.md', 'utf8');
             const commentBody = `${marker}\n${body}`;

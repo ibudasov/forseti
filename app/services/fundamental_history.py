@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from typing import Optional
 
 from app.db.models import FundamentalObservation
@@ -79,7 +80,7 @@ def _sorted_history(
         [observation for observation in observations if observation.fiscal_period in fiscal_periods],
         key=lambda observation: (
             observation.period_end,
-            observation.filed_at,
+            observation.filed_at or date.min,
             observation.accession_number or "",
             observation.id or 0,
         ),

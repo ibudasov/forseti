@@ -75,3 +75,20 @@ class TestPriceIngestion:
 
         assert rows_upserted == 0
         assert failed_tickers == ["FAIL1"]
+
+    def test_to_price_bars_skips_nan_ohlc_values_without_crashing(self):
+        frame = pd.DataFrame(
+            [
+                [100.0, 101.0, 99.0, 100.5, 1000],
+                [float("nan"), 102.0, 100.0, 101.5, 1100],
+                [101.0, float("nan"), 100.0, 101.5, 1200],
+                [101.0, 102.0, float("nan"), 101.5, 1300],
+            ],
+            index=pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04"]),
+            columns=["Open", "High", "Low", "Close", "Volume"],
+        )
+
+        bars = to_price_bars(7, frame)
+
+        assert len(bars) == 1
+        assert bars[0].bar_date == date(2026, 1, 1)

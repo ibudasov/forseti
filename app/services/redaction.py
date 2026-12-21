@@ -63,9 +63,11 @@ __all__ = [
 
 
 def redact(text: str) -> str:
-    """Replace URLs, emails, project numbers, JWTs and long identifiers with placeholders."""
-    scrubbed = URL.sub("[url]", text)
+    """Replace URLs, emails, bearer tokens, keys, project numbers, JWTs and long identifiers."""
+    scrubbed = BEARER_TOKEN.sub("[token]", text)
+    scrubbed = URL.sub("[url]", scrubbed)
     scrubbed = EMAIL.sub("[email]", scrubbed)
+    scrubbed = ALPACA_KEY.sub("[secret]", scrubbed)
     scrubbed = PROJECT_NUMBER.sub(r"\1[project-number]", scrubbed)
     scrubbed = LONG_NUMBER.sub("[id]", scrubbed)
     scrubbed = JWT.sub("[id]", scrubbed)

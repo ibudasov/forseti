@@ -119,6 +119,9 @@ test: check-compose
 		-e FUNDAMENTAL_AGENT_MODE=off \
 		-e TECHNICAL_AGENT_MODE=off \
 		-e DEBUG_LLM_IO=false \
+		-e VERTEX_AI_PROJECT= \
+		-e GOOGLE_CLOUD_PROJECT= \
+		-e GOOGLE_GENAI_USE_VERTEXAI=FALSE \
 		-v "$$PWD/tests:/app/tests" \
 		-v "$$PWD/scripts:/app/scripts" \
 		-v "$$PWD/infra:/app/infra:ro" \
@@ -140,6 +143,9 @@ test-live-preflight: check-compose
 		-e FUNDAMENTAL_AGENT_MODE=off \
 		-e TECHNICAL_AGENT_MODE=off \
 		-e DEBUG_LLM_IO=false \
+		-e VERTEX_AI_PROJECT= \
+		-e GOOGLE_CLOUD_PROJECT= \
+		-e GOOGLE_GENAI_USE_VERTEXAI=FALSE \
 		-v "$$PWD/tests:/app/tests" \
 		app python -m pytest tests/test_live_preflight.py -q
 

@@ -233,7 +233,11 @@ class LiveScorecard:
 def _fundamental_shadow_summary(report: Mapping[str, Any]) -> ShadowAgentSummary:
     run_count = int(report.get("run_count", 0))
     outcomes = report.get("outcome_counts") or {}
-    changed = int(outcomes.get("downgrade", 0)) + int(outcomes.get("upgrade", 0))
+    changed = (
+        int(outcomes.get("downgrade", 0))
+        + int(outcomes.get("promotion", 0))
+        + int(outcomes.get("upgrade", 0))
+    )
     change_rate = (changed / run_count) if run_count > 0 else None
     latency = report.get("latency_ms") or {}
     tokens = report.get("token_usage") or {}

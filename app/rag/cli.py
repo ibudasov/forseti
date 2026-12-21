@@ -14,7 +14,6 @@ import sys
 
 from app.observability.logging import configure_logging
 
-configure_logging()
 logger = logging.getLogger(__name__)
 
 
@@ -37,6 +36,7 @@ def _run_ticker(ticker: str, sector: str | None, embedding_client) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_logging()
     parser = argparse.ArgumentParser(description="Forseti RAG ingestion pipeline")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--ticker", help="Single ticker to ingest")

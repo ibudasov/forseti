@@ -12,6 +12,7 @@ import requests
 
 from app.db.models import SourceQualityTier, SourceType
 from app.rag.ingestion.base import IngestionResult, RawDocument, SourceCoverage
+from app.services.redaction import redact
 from app.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -191,7 +192,7 @@ class EarningsCallIngestor:
                 quality_tier=SourceQualityTier.unknown,
             )
         except Exception as exc:
-            logger.warning("Transcript fetch failed for %s: %s", ticker, exc)
+            logger.warning("Transcript fetch failed for %s: %s", ticker, redact(str(exc)))
             return None, self._error_note(ticker, SourceType.earnings_call_transcript, exc, SourceQualityTier.unknown)
 
     def _coverage_note(
@@ -224,5 +225,5 @@ class EarningsCallIngestor:
             source_type=source_type,
             source_quality_tier=quality_tier,
             status="provider_error",
-            detail=str(error),
+            detail=redact(str(error)),
         )

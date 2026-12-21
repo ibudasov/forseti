@@ -8,7 +8,7 @@ TICKERS="${TICKERS:-FSLR NVDA AMD PLTR MSFT GOOGL IBM RTX ENPH IONQ}"
 fail=0
 for ticker in $TICKERS; do
   body=$(cat <<JSON
-{"ticker":"$ticker","account_size_eur":10000,"risk_percentage":1,"max_position_size_eur":2000,"as_of_date":"$(date +%Y-%m-%d)"}
+{"ticker":"$ticker","account_size_eur":10000,"risk_percentage":0.01,"max_position_size_eur":2000,"as_of_date":"$(date +%Y-%m-%d)"}
 JSON
 )
   response=$(curl -s -w '\n%{http_code}' -X POST "$URL" -H 'Content-Type: application/json' -d "$body")

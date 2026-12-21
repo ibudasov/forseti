@@ -1938,3 +1938,86 @@ def test_simulator_skips_pullback_or_missing_sma50_even_with_high_score(sma_50_v
     res = run_walk_forward_simulation(dataset, BacktestStrategyConfig())
     assert res.metrics.total_trades == 0
     assert res.trades == []
+
+
+def test_load_backtest_dataset_skips_fx_only_macro_rows_raw_payload_and_unprojected_obs(db_engine):
+    from app.db.models import FundamentalObservation, MacroDaily
+    from app.db.repository import upsert_fundamental, upsert_macro_daily_rows
+    from app.services.backtest.data_loader import load_backtest_dataset, resolve_vix_as_of
+
+    with Session(db_engine) as session:
+        sec = Security(ticker="MEMOPT", name="Memory Opt Corp", exchange="NASDAQ", sector_tag="ai")
+        session.add(sec)
+        session.commit()
+        session.refresh(sec)
+
+    upsert_fundamental(
+        Fundamental(
+            security_id=sec.id,
+            as_of_date=date(2025, 12, 31),
+            revenue_growth=Decimal("0.20"),
+            fcf=Decimal("500"),
+            debt_to_equity=Decimal("0.40"),
+            eps_trend=Decimal("0.15"),
+            margins=Decimal("0.25"),
+            raw_payload={"huge_sec_blob": "x" * 2048},
+        ),
+        engine=db_engine,
+    )
+    upsert_fundamental_observations(
+        [
+            FundamentalObservation(
+                security_id=sec.id,
+                metric_name="revenue_growth_yoy",
+                value=Decimal("0.20"),
+                unit="ratio",
+                period_start=date(2025, 1, 1),
+                period_end=date(2025, 12, 31),
+                fiscal_year=2025,
+                fiscal_period="FY",
+                form_type="10-K",
+                filed_at=date(2026, 2, 1),
+                accession_number="accn-proj",
+                source_concept="derived:revenue_growth_yoy",
+                source_url="sec://accn-proj/revenue_growth_yoy",
+                is_derived=True,
+            ),
+            FundamentalObservation(
+                security_id=sec.id,
+                metric_name="raw_unprojected_xbrl_metric",
+                value=Decimal("999"),
+                unit="USD",
+                period_start=date(2025, 1, 1),
+                period_end=date(2025, 12, 31),
+                fiscal_year=2025,
+                fiscal_period="FY",
+                form_type="10-K",
+                filed_at=date(2026, 2, 1),
+                accession_number="accn-raw",
+                source_concept="us-gaap:Assets",
+                source_url="sec://accn-raw/assets",
+                is_derived=False,
+            ),
+        ],
+        engine=db_engine,
+    )
+    upsert_macro_daily_rows(
+        [
+            MacroDaily(obs_date=date(2026, 3, 1), vix=Decimal("18.500")),
+            MacroDaily(obs_date=date(2026, 3, 2), vix=None, eur_usd=Decimal("1.095000")),
+        ],
+        engine=db_engine,
+    )
+
+    dataset = load_backtest_dataset(
+        start_date=date(2026, 2, 1),
+        as_of_date=date(2026, 3, 2),
+        ticker="MEMOPT",
+        engine=db_engine,
+    )
+
+    assert resolve_vix_as_of(dataset, date(2026, 3, 2)) == Decimal("18.500")
+    ticker_data = dataset.tickers["MEMOPT"]
+    assert len(ticker_data.fundamentals) == 1
+    assert ticker_data.fundamentals[0].raw_payload == {}
+    assert [obs.metric_name for obs in ticker_data.fundamental_observations] == ["revenue_growth_yoy"]
