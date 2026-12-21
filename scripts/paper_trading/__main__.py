@@ -899,12 +899,15 @@ def _run_status(args: argparse.Namespace, *, alpaca_url: str) -> int:
         fill_activities, fills_truncated = _safe_fill_activities(client)
 
     sector_map = _status_universe_sectors(args=args, has_open_exposure=bool(positions or orders))
+    status_fx_arg = getattr(args, "fx_usd_per_eur", None)
+    status_fx = Decimal(str(status_fx_arg)) if (status_fx_arg is not None and status_fx_arg > 0) else None
     portfolio_risk, _ = build_portfolio_risk_snapshot(
         account=account,
         positions=positions,
         open_orders=orders,
         config=risk_config,
         sector_by_ticker=sector_map,
+        fx_usd_per_eur=status_fx,
     )
     snapshots = _optional_status_snapshots(args)
     trading_date_et = datetime.now(timezone.utc).astimezone(ET_ZONE).date()

@@ -205,3 +205,31 @@ def test_token_summary_reports_unpriced_instead_of_zero_for_unknown_model(monkey
     assert summary["estimated_cost_usd"] is None
     assert evaluation.has_unpriced_cost(summary)
     assert evaluation.format_cost_usd(summary["estimated_cost_usd"]) == "unpriced"
+
+
+def test_risk_fields_mutated_detects_policy_mutation_and_trips_gate(monkeypatch):
+    from app.services import fundamental_evaluation as evaluation
+
+    suite = load_fundamental_evaluation_suite()
+    real_apply = evaluation.apply_fundamental_policy
+    mutated_once = {"done": False}
+
+    def _mutating_apply(*, mode, deterministic_response, request, assessment_result):
+        effect = real_apply(
+            mode=mode,
+            deterministic_response=deterministic_response,
+            request=request,
+            assessment_result=assessment_result,
+        )
+        if not mutated_once["done"] and deterministic_response.stop_loss is not None:
+            deterministic_response.stop_loss = deterministic_response.stop_loss + 1.0
+            mutated_once["done"] = True
+        return effect
+
+    monkeypatch.setattr(evaluation, "apply_fundamental_policy", _mutating_apply)
+
+    report = evaluate_recorded_suite(suite)
+
+    assert report.metrics.risk_field_mutation_count == 1
+    assert report.gates.passed is False
+    assert "risk_field_mutations=1" in report.gates.failures

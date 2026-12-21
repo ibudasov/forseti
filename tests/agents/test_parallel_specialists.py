@@ -629,17 +629,15 @@ def test_reversed_completion_order_produces_identical_effects_hashes_and_trace_o
     ]
     assert specialist_sequences == sorted(specialist_sequences)
     assert resp_tech_first.entry_range is None
-    non_downgrade_violations = [
-        violation
-        for violation in evaluate_agentic_invariants(
+    assert (
+        evaluate_agentic_invariants(
             deterministic_response=baseline,
             agentic_response=resp_tech_first,
             trace=resp_tech_first.trace,
             allowed_skip_reasons=CRITIC_OFF_ALLOWED_SKIPS,
         )
-        if violation.code not in {"risk_field_mismatch", "synthesizer_changed_risk_number", "memo_risk_block_mismatch"}
-    ]
-    assert non_downgrade_violations == []
+        == []
+    )
 
 
 def test_fundamental_fail_open_does_not_block_technical_enforcement(monkeypatch):
@@ -683,17 +681,15 @@ def test_fundamental_fail_open_does_not_block_technical_enforcement(monkeypatch)
     assert response.entry_range is None
     fundamental_step = next(step for step in response.trace.steps if step.agent_name == "fundamental_analyst")
     assert fundamental_step.status == "degraded"
-    non_downgrade_violations = [
-        violation
-        for violation in evaluate_agentic_invariants(
+    assert (
+        evaluate_agentic_invariants(
             deterministic_response=baseline,
             agentic_response=response,
             trace=response.trace,
             allowed_skip_reasons=CRITIC_OFF_ALLOWED_SKIPS,
         )
-        if violation.code not in {"risk_field_mismatch", "synthesizer_changed_risk_number", "memo_risk_block_mismatch"}
-    ]
-    assert non_downgrade_violations == []
+        == []
+    )
 
 
 def test_technical_insufficient_data_preserves_fundamental_downgrade(monkeypatch):
@@ -740,7 +736,7 @@ def test_technical_insufficient_data_preserves_fundamental_downgrade(monkeypatch
     assert response.technical_agent_effect.applied_adjustment == 0
     assert response.technical_agent_effect.final_decision == "watchlist"
     assert response.decision == "watchlist"
-    assert response.entry_range == baseline.entry_range
+    assert response.entry_range is None
     technical_step = next(step for step in response.trace.steps if step.agent_name == "technical_analyst")
     assert technical_step.status == "degraded"
     assert (

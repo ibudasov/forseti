@@ -5578,3 +5578,60 @@ def test_parse_signal_extracts_synthesizer_attribution_and_formats_skip_detail()
     assert skipped.reason == "decision_watchlist"
     assert "DecisionSynthesizer" in skipped.detail
     assert "Critic flagged" not in skipped.detail
+
+
+def test_portfolio_risk_converts_usd_to_eur_for_phase1_cap_and_backtest_throttle():
+    from scripts.paper_trading.portfolio_risk import (
+        PortfolioAllocationTracker,
+        build_portfolio_risk_snapshot,
+        to_backtest_strategy_config_dict,
+    )
+
+    # €1000 cap at $1.20/€ equals $1200 USD: $1100 drawdown does not exceed cap, $1250 does.
+    cfg = PortfolioRiskConfig(
+        phase1_drawdown_cap_eur=Decimal("1000.00"),
+        drawdown_throttle_usd=Decimal("600.00"),
+    )
+    account_under = PaperAccount(
+        account_number="acct-fx-1",
+        status="ACTIVE",
+        currency="USD",
+        equity=Decimal("8900.00"),
+        cash=Decimal("8900.00"),
+        buying_power=Decimal("8900.00"),
+        portfolio_value=Decimal("8900.00"),
+        last_equity=Decimal("10000.00"),
+        account_blocked=False,
+        trading_blocked=False,
+    )
+    snap_under, _ = build_portfolio_risk_snapshot(
+        account=account_under,
+        positions=[],
+        open_orders=[],
+        config=cfg,
+        fx_usd_per_eur=Decimal("1.20"),
+    )
+    assert snap_under.drawdown_usd == Decimal("1100.00")
+    assert snap_under.exceeds_phase1_cap is False
+
+    # Adding $150 of new heat brings heat below $1200, while $1250 heat exceeds €1000 ($1200).
+    tracker = PortfolioAllocationTracker.from_snapshot(
+        snap_under,
+        config=cfg,
+        fx_usd_per_eur=Decimal("1.20"),
+    )
+    tracker.record_accepted(sector_tag="ai", candidate_heat_usd=Decimal("1150.00"))
+    snap_after_under = tracker.to_snapshot()
+    assert snap_after_under is not None
+    assert snap_after_under.exceeds_phase1_cap is False
+
+    tracker.record_accepted(sector_tag="ai", candidate_heat_usd=Decimal("100.00"))
+    snap_after_over = tracker.to_snapshot()
+    assert snap_after_over is not None
+    assert snap_after_over.exceeds_phase1_cap is True
+
+    # Backtest strategy config converts USD throttle ($600 / 1.20 = €500.00) instead of mislabeling USD.
+    strategy_dict = to_backtest_strategy_config_dict(cfg, fx_usd_per_eur=Decimal("1.20"))
+    assert strategy_dict is not None
+    assert strategy_dict["drawdown_throttle_eur"] == "500.00"
+    assert strategy_dict["phase1_max_drawdown_cap_eur"] == "1000.00"

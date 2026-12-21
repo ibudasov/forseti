@@ -428,17 +428,15 @@ def test_workflow_pgvector_tension_lookup_dedup_pit_and_revision_propagation(
     assert response.confidence <= baseline.confidence
     for field_name in RISK_FIELDS:
         assert getattr(response, field_name) is None or getattr(response, field_name) == getattr(baseline, field_name)
-    non_downgrade_violations = [
-        violation
-        for violation in evaluate_agentic_invariants(
+    assert (
+        evaluate_agentic_invariants(
             deterministic_response=baseline,
             agentic_response=response,
             trace=response.trace,
             allowed_skip_reasons=CRITIC_OFF_ALLOWED_SKIPS,
         )
-        if violation.code not in {"risk_field_mismatch", "synthesizer_changed_risk_number", "memo_risk_block_mismatch"}
-    ]
-    assert non_downgrade_violations == []
+        == []
+    )
 
 
 @pytest.mark.parametrize("embedding_client", [None, object()])

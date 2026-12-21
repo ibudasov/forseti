@@ -429,7 +429,7 @@ def test_epic_217_full_pipeline_parallel_tension_revision_and_single_critic_call
     assert response.decision == "watchlist"
     assert response.confidence <= baseline.confidence
     for field_name in RISK_FIELDS:
-        assert getattr(response, field_name) == getattr(baseline, field_name)
+        assert getattr(response, field_name) is None
     assert evaluate_agentic_invariants(
         deterministic_response=baseline,
         agentic_response=response,

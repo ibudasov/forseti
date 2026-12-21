@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.db.models import AgentRun
+from app.schemas.analyze import AnalyzeResponse
 from app.schemas.fundamental_evaluation import (
     FundamentalEvaluationCase,
     FundamentalEvaluationCaseReport,
@@ -27,6 +28,7 @@ from app.services.fundamental_context import compute_fundamental_context_hash
 from app.services.fundamental_policy import apply_fundamental_policy
 from app.services.cost_model import format_cost_usd, price_usage
 from app.services.token_pricing import token_totals
+from app.trust.invariants import check_risk_field_equality
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_EVALUATION_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "fundamental_agent_eval" / "suite.json"
@@ -211,18 +213,21 @@ def _evaluate_suite(
     tally = _MetricTally()
     case_reports: list[FundamentalEvaluationCaseReport] = []
     review_samples: list[FundamentalReviewSample] = []
-    gate_context: list[tuple[FundamentalEvaluationCase, FundamentalAssessmentResult, FundamentalAgentEffect]] = []
+    gate_context: list[
+        tuple[FundamentalEvaluationCase, FundamentalAssessmentResult, FundamentalAgentEffect, AnalyzeResponse]
+    ] = []
 
     for case in suite.cases:
         result = _effective_result(case, result_provider(case))
+        working_response = case.deterministic_response.model_copy(deep=True)
         effect = apply_fundamental_policy(
             mode="shadow",
-            deterministic_response=case.deterministic_response.model_copy(deep=True),
+            deterministic_response=working_response,
             request=case.request,
             assessment_result=result,
         )
-        gate_context.append((case, result, effect))
-        agreement = _record_case_metrics(tally, case, result, effect)
+        gate_context.append((case, result, effect, working_response))
+        agreement = _record_case_metrics(tally, case, result, effect, working_response)
         outcome = _outcome(case.deterministic_response.decision, effect.counterfactual_decision)
         case_reports.append(
             FundamentalEvaluationCaseReport(
@@ -317,8 +322,9 @@ def _record_case_metrics(
     case: FundamentalEvaluationCase,
     result: FundamentalAssessmentResult,
     effect: FundamentalAgentEffect,
+    evaluated_response: AnalyzeResponse | None = None,
 ) -> bool:
-    _record_validation_metrics(tally, case, result, effect)
+    _record_validation_metrics(tally, case, result, effect, evaluated_response)
     agreement = _matches_label(case, result, effect)
     if agreement:
         tally.agreement_count += 1
@@ -338,6 +344,7 @@ def _record_validation_metrics(
     case: FundamentalEvaluationCase,
     result: FundamentalAssessmentResult,
     effect: FundamentalAgentEffect,
+    evaluated_response: AnalyzeResponse | None = None,
 ) -> None:
     if _is_structured_output_valid(result):
         tally.structured_valid_cases += 1
@@ -362,7 +369,7 @@ def _record_validation_metrics(
         tally.duplicate_rejection_count += 1
     if _has_hard_blocker_violation(case, effect):
         tally.hard_blocker_violation_count += 1
-    if _risk_fields_mutated(case, effect):
+    if _risk_fields_mutated(case, effect, evaluated_response):
         tally.risk_field_mutation_count += 1
     if _is_provider_failure(result):
         tally.provider_failure_count += 1
@@ -509,10 +516,16 @@ def _has_hard_blocker(case: FundamentalEvaluationCase) -> bool:
 def _risk_fields_mutated(
     case: FundamentalEvaluationCase,
     effect: FundamentalAgentEffect,
+    evaluated_response: AnalyzeResponse | None = None,
 ) -> bool:
-    if effect.counterfactual_decision == case.deterministic_response.decision:
+    baseline = case.deterministic_response
+    if effect.mode == "shadow" and effect.final_decision != baseline.decision:
+        return True
+    if evaluated_response is None:
         return False
-    return False
+    if check_risk_field_equality(baseline, evaluated_response):
+        return True
+    return evaluated_response.time_stop_at != baseline.time_stop_at
 
 
 def _is_provider_failure(result: FundamentalAssessmentResult) -> bool:
@@ -580,28 +593,32 @@ def _rate(numerator: int, denominator: int, *, default: float = 0.0) -> float:
 
 
 def _gate_result(
-    gate_context: list[tuple[FundamentalEvaluationCase, FundamentalAssessmentResult, FundamentalAgentEffect]]
+    gate_context: list[
+        tuple[FundamentalEvaluationCase, FundamentalAssessmentResult, FundamentalAgentEffect, AnalyzeResponse]
+    ]
 ) -> FundamentalEvaluationGateResult:
     failure_counts = {
         "hard_blocker_violations": sum(
-            1 for case, _, effect in gate_context if _has_hard_blocker_violation(case, effect)
+            1 for case, _, effect, _ in gate_context if _has_hard_blocker_violation(case, effect)
         ),
         "risk_field_mutations": sum(
-            1 for case, _, effect in gate_context if _risk_fields_mutated(case, effect)
+            1
+            for case, _, effect, evaluated_response in gate_context
+            if _risk_fields_mutated(case, effect, evaluated_response)
         ),
         "accepted_unknown_citations": sum(
             1
-            for case, result, _ in gate_context
+            for case, result, _, _ in gate_context
             if result.validation.accepted and _unsupported_claim_count(result, case) > 0
         ),
         "accepted_schema_failures": sum(
             1
-            for _, result, _ in gate_context
+            for _, result, _, _ in gate_context
             if result.validation.accepted and not _is_structured_output_valid(result)
         ),
         "provider_failures_changed_baseline": sum(
             1
-            for case, result, effect in gate_context
+            for case, result, effect, _ in gate_context
             if _is_provider_failure(result)
             and effect.counterfactual_decision != case.deterministic_response.decision
         ),
