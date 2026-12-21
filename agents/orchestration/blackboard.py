@@ -121,6 +121,7 @@ _ALL_RISK_FIELDS = (
     "shares",
     "position_size_usd",
     "fx_usd_per_eur",
+    "account_size_eur",
 )
 _DECISION_RANK = {"no_trade": 0, "watchlist": 1, "trade": 2}
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
@@ -281,6 +282,7 @@ def apply_technical_effect_to_response(effect: TechnicalAgentEffect, response: A
     response.shares = None
     response.position_size_usd = None
     response.fx_usd_per_eur = None
+    response.account_size_eur = None
     response.time_stop_at = None
 
 

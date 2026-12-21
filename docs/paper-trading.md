@@ -82,6 +82,22 @@ non-Forseti orders.
   `Security.sector_tag` (`GET /screening` or lazy `GET /universe`), enforcing
   portfolio heat, sector, position-count, and drawdown-throttle caps after
   deterministic slot ranking.
+- **Broker-equity sizing sync & saved-file mismatch protection (`#327`):**
+  - `--ticker`, `--screening`, and `--screen-and-analyze` automatically sync
+    live Alpaca Paper `equity` (converted to EUR using `--fx-usd-per-eur`,
+    `GET /macro/latest`, or response FX fallback) and pass `account_size_eur`,
+    `max_position_size_eur` (`account_size_eur * --max-position-pct`, default
+    `0.25`), and optional `--risk-percentage` to Forseti `GET /screening` and
+    `POST /analyze`. If broker credentials are unavailable (e.g.
+    `--skip-broker-check`), a note records that Forseti default sizing was used.
+  - Both `AnalyzeResponse` (when `decision == "trade"`) and
+    `ScreeningResponse` surface `account_size_eur`. When using `--input-file`
+    with an active broker check, payloads whose `account_size_eur` differs from
+    live broker equity by more than `20%` emit a `sizing_basis_mismatch`
+    warning in dry-run and refuse execution before submitting any broker order
+    on `--execute` (override explicitly with `--allow-sizing-mismatch`). Legacy
+    payloads omitting `account_size_eur` emit a `sizing_basis_unverified` /
+    `sizing_basis_mismatch_suspected` warning without blocking execution.
 
 ## 4. Portfolio Risk Engine (`#310`)
 
@@ -105,6 +121,15 @@ default in CLI runs and `run_screen_and_trade`:
 | `PAPER_EQUITY_HWM_FILE` | `--hwm-file` | *(unset)* | Optional redacted JSON high-water-mark file (read-only in `--status`/dry-run; atomic `os.replace` on `--execute`). |
 
 Pass `--no-portfolio-caps` to disable all caps and slot ranking for an ad-hoc run.
+
+### Equity Sync & Saved-Payload Sizing Flags (`#327`)
+
+| CLI Flag | Default | Description |
+| --- | --- | --- |
+| `--max-position-pct` | `0.25` | Cap `max_position_size_eur = round(account_size_eur * max_position_pct, 2)` when syncing live equity across `--ticker`, `--screening`, and `--screen-and-analyze`. |
+| `--risk-percentage` | *(Forseti default `0.01`)* | Optional per-trade risk fraction override forwarded to `GET /screening` and `POST /analyze`. |
+| `--fx-usd-per-eur` | *(auto via `/macro/latest`)* | Optional explicit EUR->USD FX rate override (USD per 1 EUR) used for live equity sync and `--input-file` mismatch checks. |
+| `--allow-sizing-mismatch` | `false` | Allow `--input-file --execute` even when payload `account_size_eur` diverges from live broker equity by `> 20%`. |
 
 ### Slot Ranking & Machine-Readable Skip Reasons
 

@@ -71,20 +71,35 @@ For the optional symbol order-cleanup script and final report template, see
 
 ## Stage 1: Cloud Universe Screening (`GET /screening?verbose=true`)
 
-1. **Start authenticating Cloud Run proxy** on a free local port (avoid `8080`
+1. **Fetch live Alpaca Paper equity & FX first** (or run `make paper-trade` /
+   `make paper-screen-trade` directly, which syncs equity automatically):
+   ```bash
+   make paper-status json=1
+   ```
+   Extract `account.equity` (USD).
+2. **Start authenticating Cloud Run proxy** on a free local port (avoid `8080`
    if already in use; e.g. `18080`) as a background daemon:
    ```bash
    gcloud run services proxy forseti-api --region europe-west4 --project forseti-505116 --port 18080
    ```
    Do not echo the `*.a.run.app` target URL in any summary.
-2. **Run deterministic universe screening** (quote the URL in `zsh` so `?` is
+3. **Fetch `/macro/latest` for FX** and compute synced sizing parameters so
+   screening and analysis never fall back to Forseti's `€10,000` default:
+   ```bash
+   curl --silent --show-error --fail --max-time 30 \
+     -o "<scratch>/macro.json" \
+     'http://127.0.0.1:18080/macro/latest'
+   ```
+   Compute `account_size_eur = round(equity_usd / eur_usd, 2)` and
+   `max_position_size_eur = round(account_size_eur * 0.25, 2)`.
+4. **Run deterministic universe screening** (quote the URL in `zsh` so `?` is
    not globbed; save output to conversation scratch directory):
    ```bash
    curl --silent --show-error --fail --max-time 120 --create-dirs \
      -o "<scratch>/screening.json" \
-     'http://127.0.0.1:18080/screening?verbose=true'
+     "http://127.0.0.1:18080/screening?verbose=true&account_size_eur=${ACCOUNT_SIZE_EUR}&max_position_size_eur=${MAX_POSITION_SIZE_EUR}"
    ```
-3. **Parse `<scratch>/screening.json`**:
+5. **Parse `<scratch>/screening.json`**:
    - Record `generated_at`, `engine_version`, and `summary`
      (`total`, `trade`, `watchlist`, `no_trade`, `errors`).
    - Collect all tickers with `status == "ok"` and `decision == "trade"`.
@@ -97,29 +112,35 @@ For the optional symbol order-cleanup script and final report template, see
 
 ## Stage 2: Full Enforced Agentic Analysis (`POST /analyze?include_trace=true`)
 
-`/screening` is deterministic-only (`v1.rules.0`) and skips specialists and the
+`/screening` is deterministic-only (`v1.rules.1`) and skips specialists and the
 Critic. Always run full agentic analysis on every `trade` candidate before
 considering any paper order.
 
-1. For each `trade` ticker `<SYMBOL>`, call the cloud API through the proxy and
-   save the exact JSON response to `<scratch>/analyze_<symbol>.json`:
+1. For each `trade` ticker `<SYMBOL>`, call the cloud API through the proxy with
+   the synced `account_size_eur` and `max_position_size_eur` (or use
+   `make paper-trade ticker=<SYMBOL> url=http://host.docker.internal:18080` /
+   `make paper-screen-trade`), and save the exact JSON response to
+   `<scratch>/analyze_<symbol>.json`:
    ```bash
    curl --silent --show-error --fail --max-time 300 \
      -X POST -H 'content-type: application/json' \
-     -d '{"ticker":"<SYMBOL>"}' \
+     -d "{\"ticker\":\"<SYMBOL>\",\"account_size_eur\":${ACCOUNT_SIZE_EUR},\"max_position_size_eur\":${MAX_POSITION_SIZE_EUR}}" \
      -o "<scratch>/analyze_<symbol>.json" \
      'http://127.0.0.1:18080/analyze?include_trace=true'
    ```
    Saving the JSON lets `make paper-trade file=...` reuse the exact cloud
    verdict and `trace_id` (as deterministic `client_order_id`) without an extra
-   Vertex AI call or keeping the proxy open.
+   Vertex AI call or keeping the proxy open, and satisfies `--input-file`
+   sizing-basis verification against your Alpaca Paper equity.
 2. **Stop the Cloud Run proxy daemon immediately** after all `/analyze` calls
    finish, and verify no background tasks remain running.
 3. For each analyzed ticker, inspect:
    - Verbatim decision and risk fields: `decision`, `entry_range`, `stop_loss`,
-     `take_profit` (note `take_profit[0]` is TP1 = 60-day swing high and
-     `take_profit[1]` is TP2 = 2R per `app/services/risk.py`), `risk_reward`,
-     `position_size_eur`, `confidence`, `time_stop_at`, `warnings`, `trace_id`.
+     `take_profit` (note `take_profit[0]` is TP1 via `TP1_POLICY=r_multiple`,
+     `1.5R` default per `app/settings.py` & `app/services/risk.py`, and
+     `take_profit[1]` is TP2 = `2.0R`), `risk_reward`, `position_size_eur`,
+     `account_size_eur`, `shares`, `position_size_usd`, `fx_usd_per_eur`,
+     `confidence`, `time_stop_at`, `warnings`, `trace_id`.
    - Agentic effects & trace metadata: `fundamental_agent_effect`,
      `technical_agent_effect`, `synthesizer_effect`, `critic_effect` (`verdict`,
      `applied_confidence_penalty`, `proposed_decision`, `decision_changed`,

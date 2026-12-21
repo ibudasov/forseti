@@ -309,6 +309,17 @@
       },
       "AnalyzeResponse": {
         "properties": {
+          "account_size_eur": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Size Eur"
+          },
           "confidence": {
             "maximum": 1.0,
             "minimum": 0.0,
@@ -1526,6 +1537,17 @@
       "ScreeningResponse": {
         "additionalProperties": true,
         "properties": {
+          "account_size_eur": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Size Eur"
+          },
           "analyzed_count": {
             "title": "Analyzed Count",
             "type": "integer"

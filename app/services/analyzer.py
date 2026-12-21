@@ -371,6 +371,7 @@ def _evaluate_trade(
     shares = None
     position_size_usd = None
     fx_usd_per_eur = None
+    resolved_account_size_eur = None
     time_stop_at = None
 
     if decision == "trade" and risk_levels:
@@ -386,6 +387,7 @@ def _evaluate_trade(
             else None
         )
         fx_usd_per_eur = float(risk_levels.fx_usd_per_eur)
+        resolved_account_size_eur = float(_resolved_account_capital_eur(account_size_eur))
         time_stop_at = calculate_time_stop_at(recommendation_date)
 
     return AnalyzeResponse(
@@ -400,6 +402,7 @@ def _evaluate_trade(
         shares=shares,
         position_size_usd=position_size_usd,
         fx_usd_per_eur=fx_usd_per_eur,
+        account_size_eur=resolved_account_size_eur,
         confidence=float(confidence),
         reasons=reasons,
         warnings=warnings,
@@ -438,6 +441,15 @@ def _decision_for_score(score, gate_warnings, checklist_results=()):
     return "watchlist" if has_trade_cap else "trade"
 
 
+def _resolved_account_capital_eur(
+    account_size_eur: Optional[float],
+    settings=None,
+) -> Decimal:
+    resolved_settings = settings or get_settings()
+    raw = account_size_eur if account_size_eur is not None else resolved_settings.ACCOUNT_CAPITAL_EUR
+    return Decimal(str(raw))
+
+
 def _risk_decision(
     decision,
     latest_bar,
@@ -454,9 +466,7 @@ def _risk_decision(
         return decision, None, None
 
     settings = get_settings()
-    resolved_capital = Decimal(
-        str(account_size_eur if account_size_eur is not None else settings.ACCOUNT_CAPITAL_EUR)
-    )
+    resolved_capital = _resolved_account_capital_eur(account_size_eur, settings=settings)
     resolved_risk_pct = Decimal(
         str(risk_percentage if risk_percentage is not None else settings.RISK_PER_TRADE_PCT)
     )

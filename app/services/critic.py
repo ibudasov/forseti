@@ -31,6 +31,7 @@ FORBIDDEN_RESPONSE_FIELDS = (
     "take_profit",
     "risk_reward",
     "position_size_eur",
+    "account_size_eur",
     "time_stop_at",
     "proposed_confidence",
 )

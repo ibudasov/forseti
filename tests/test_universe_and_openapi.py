@@ -234,6 +234,8 @@ class TestConversationalOpenAPISnapshot:
         assert universe_schema == {"$ref": "#/components/schemas/UniverseResponse"}
         assert "AnalysisTrace" in spec["components"]["schemas"]
         assert "UniverseResponse" in spec["components"]["schemas"]
+        assert "account_size_eur" in spec["components"]["schemas"]["AnalyzeResponse"]["properties"]
+        assert "account_size_eur" in spec["components"]["schemas"]["ScreeningResponse"]["properties"]
         sector_enum = spec["components"]["schemas"]["SectorTag"]["enum"]
         assert "neocloud" in sector_enum
         assert len(sector_enum) == 8
