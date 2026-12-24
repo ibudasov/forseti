@@ -110,6 +110,7 @@ default in CLI runs and `run_screen_and_trade`:
 | `PAPER_MAX_POSITIONS_PER_SECTOR` | `--max-sector-positions` | `2` | Max active slots (open positions + open entry orders) per `SectorTag`. Set `none` or `""` to disable. |
 | `PAPER_MAX_SECTOR_HEAT_PCT` | `--max-sector-heat-pct` | *(unset)* | Optional max portfolio heat ratio `(0, 1]` per sector. |
 | `PAPER_MAX_OPEN_POSITIONS` | `--max-open-positions` | `6` | Max concurrent active portfolio slots. Set `none` or `""` to disable. |
+| `PAPER_MAX_ANALYZE_CANDIDATES` | `--max-analyze-candidates` | `12` | Max Stage 1 `trade` candidates sent to Stage 2 `POST /analyze` (`#353`), preserving downgrade headroom above `PAPER_MAX_OPEN_POSITIONS=6`. Set `none` or `""` to disable. |
 | `PAPER_SLOT_RANKING` | `--slot-ranking` | `risk_reward_x_confidence` | Candidate ranking mode (`risk_reward_x_confidence`, `confidence_desc`, `risk_reward_desc`, `ticker_asc`, `input_order`, `cross_sectional_rs`). |
 | `PAPER_ENABLE_312_RANKING` | `--enable-312-ranking` | `false` | `#309`-gated flag enabling Stage 1 cross-sectional RS `ranking_score` propagation into Stage 2 / slot ranking (disabled by default). |
 | `PAPER_ENABLE_312_HAIRCUT` | `--enable-312-haircut` | `false` | `#309`-gated flag enabling graded Critic soft-penalty position-size haircuts (`max(0.25, 1 - 5 * penalty)`, whole-share floor; disabled by default). |
@@ -140,7 +141,38 @@ Both `#312` live paper-trading controls default to `false` (`PAPER_ENABLE_312_RA
 - **Cross-sectional RS ranking (`--enable-312-ranking` or `--slot-ranking cross_sectional_rs`):** Propagates Stage 1 deterministic relative-strength `ranking_score` onto Stage 2 `TradeSignal`s and orders candidate slots by `cross_sectional_rs`.
 - **Graded Critic size haircuts (`--enable-312-haircut`):** Scales whole-share `qty` via `floor(baseline_qty * max(0.25, 1 - 5.0 * penalty))` on soft Critic penalties (`verdict` in `{"accept", "pass"}`, `0 < penalty <= 0.10`, `decision_changed=false`), skipping with `critic_haircut_below_min_size` when `< 1` share, while preserving 100% hard blocks (`revise`/`reject`/`downgrade`, `violated_hard_rule`, `stale_or_incomplete_data`, `analyst_contradiction`) and leaving `AnalyzeResponse` deterministic risk fields untouched.
 
-### Slot Ranking & Machine-Readable Skip Reasons
+### Pre-Stage-2 Filtering, Stage 1 Top-K Cap, & Slot Ranking (`#353` / `#310`)
+
+Before Stage 2 `POST /analyze` runs in `run_screen_and_trade` (`--screen-and-analyze`),
+Forseti bounds LLM fan-out deterministically without mutating broker state or HWM files:
+
+1. **Pre-Stage-2 deterministic eligibility filtering (in original Stage 1 order):**
+   When broker state is available, Stage 1 `trade` candidates that cannot be
+   admitted regardless of Stage 2 LLM output are skipped before `POST /analyze`
+   with machine-readable reasons:
+   - `drawdown_throttle_pre_analyze`: Active drawdown throttle in `halt` mode.
+   - `duplicate_symbol_pre_analyze`: Symbol already has an open position, open
+     order, or earlier entry in the Stage 1 batch (unless `--allow-duplicate`).
+   - `max_open_positions_pre_analyze`: Portfolio is already at
+     `PAPER_MAX_OPEN_POSITIONS` (e.g., `6/6` slots occupied -> `0` LLM calls).
+   - `sector_cap_pre_analyze`: Candidate's sector is already at
+     `PAPER_MAX_POSITIONS_PER_SECTOR` (when `0/2` or `1/2`, candidates stay
+     eligible so Stage 2 downgrades can roll into runner-ups).
+2. **Deterministic Stage 1 `slot_ranking` top-K cap:**
+   Eligible Stage 1 `trade` candidates are ranked deterministically using Stage 1
+   fields matching the active `PAPER_SLOT_RANKING` mode (`risk_reward_x_confidence`
+   by default, or `cross_sectional_rs` when `#312` ranking is enabled) and capped
+   at `PAPER_MAX_ANALYZE_CANDIDATES` / `--max-analyze-candidates` (default `12`,
+   preserving downgrade headroom above `max_open_positions=6`; set `none` or `""`
+   to opt out). Candidates ranked `K+1..N` are skipped with `analyze_cap_reached`.
+3. **Transparent reporting:**
+   Both JSON output (`AutoRunReport.to_dict()`) and Markdown summaries
+   (`render_auto_markdown` / `$GITHUB_STEP_SUMMARY`) expose
+   `stage2_analyzed_count`, `stage2_skipped_pre_analyze_count`,
+   `max_analyze_candidates`, and per-ticker `pre_analyze_skips` (scrubbed by
+   `redact_public_text` / `sanitize_snapshot_payload`).
+
+Then, for Stage 2 `trade` outputs entering `execute_signals`:
 
 1. Pre-slot checks (`build_order_plan`, Critic gate, broker/batch duplicate checks) run first in original input order.
 2. Remaining `trade` candidates are ranked deterministically (`ranking_score` when supplied, else `risk_reward * confidence`, tie-broken by `-risk_reward`, `-confidence`, `ticker` ascending).
@@ -199,8 +231,12 @@ Critic-gated Alpaca Paper execution -> post-run account status) locally against
 `make cloud-proxy`:
 
 ```bash
-# Dry-run preview (default)
+# Dry-run preview (default; caps Stage 2 /analyze to top 12 ranked candidates)
 make paper-screen-trade url=http://host.docker.internal:8080
+
+# Override or disable the Stage 2 candidate cap for an ad-hoc run
+make paper-screen-trade url=http://host.docker.internal:8080 max_analyze_candidates=16
+make paper-screen-trade url=http://host.docker.internal:8080 max_analyze_candidates=none
 
 # Auto-submit clean trades (skips trades where Critic applied a penalty/revision)
 make paper-screen-trade url=http://host.docker.internal:8080 execute=1

@@ -262,6 +262,7 @@ paper-screen-trade: check-compose
 		$(if $(tif),--time-in-force "$(tif)",) \
 		$(if $(allow_duplicate),--allow-duplicate,) \
 		$(if $(allow_critic_penalty),--allow-critic-penalty,) \
+		$(if $(max_analyze_candidates),--max-analyze-candidates "$(max_analyze_candidates)",) \
 		$(if $(trading_days_only),--trading-days-only,) \
 		$(if $(skip_broker_check),--skip-broker-check,) \
 		$(if $(json),--json,)

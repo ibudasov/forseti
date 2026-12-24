@@ -230,6 +230,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Max concurrent active positions/slots (>= 1) (default: $PAPER_MAX_OPEN_POSITIONS or 6; 'none' disables).",
     )
     parser.add_argument(
+        "--max-analyze-candidates",
+        default=None,
+        help=(
+            "Max Stage 1 trade candidates sent to POST /analyze (>= 1) "
+            "(default: $PAPER_MAX_ANALYZE_CANDIDATES or 12; 'none' disables)."
+        ),
+    )
+    parser.add_argument(
         "--slot-ranking",
         choices=(
             "risk_reward_x_confidence",
@@ -1043,6 +1051,11 @@ def _resolve_risk_config(args: argparse.Namespace) -> PortfolioRiskConfig:
         hwm_state_path=_override_optional_path(getattr(args, "hwm_file", None), base.hwm_state_path),
         enable_312_ranking=base.enable_312_ranking or bool(getattr(args, "enable_312_ranking", False)),
         enable_312_haircut=base.enable_312_haircut or bool(getattr(args, "enable_312_haircut", False)),
+        max_analyze_candidates=_override_optional_int(
+            getattr(args, "max_analyze_candidates", None),
+            base.max_analyze_candidates,
+            "--max-analyze-candidates",
+        ),
     )
 
 

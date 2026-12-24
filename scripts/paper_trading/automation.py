@@ -32,9 +32,12 @@ from scripts.paper_trading.models import (
     PortfolioRiskConfig,
     PortfolioRiskSnapshot,
     ScreeningSummary,
+    SkippedSignal,
+    SlotRankingMode,
     SubmittedOrder,
     TimeInForce,
     TradeSignal,
+    _validate_optional_positive_int,
     format_backtest_metrics_brief,
     format_decimal,
     redact_public_text,
@@ -59,6 +62,20 @@ from scripts.paper_trading.sizing import (
 )
 
 ET_ZONE = ZoneInfo("America/New_York")
+
+
+class _Unset:
+    pass
+
+
+_UNSET = _Unset()
+
+
+@dataclass(frozen=True)
+class _PreAnalyzeContext:
+    open_positions: set[str]
+    open_orders: set[str]
+    snapshot: PortfolioRiskSnapshot | None
 
 
 class ForsetiReader(Protocol):
@@ -185,13 +202,16 @@ def run_screen_and_trade(
     risk_percentage: float | None = None,
     fx_usd_per_eur: float | None = None,
     manage_lifecycle: bool = True,
+    max_analyze_candidates: int | None | _Unset = _UNSET,
 ) -> DetailedAutoRunReport:
     """Execute the full two-stage screening -> agentic analysis -> Alpaca Paper loop."""
     validate_stale_gtc_sessions(stale_gtc_sessions)
+    _validate_max_analyze_override(max_analyze_candidates)
     timestamp = now_utc or datetime.now(timezone.utc)
     trading_date_et = timestamp.astimezone(ET_ZONE).date()
     mode: Literal["dry_run", "execute"] = "execute" if execute else "dry_run"
     resolved_config = risk_config if risk_config is not None else PortfolioRiskConfig.from_env()
+    effective_max_analyze = _resolve_effective_max_analyze(max_analyze_candidates, resolved_config)
 
     if trading_days_only and not trading_day_checker(trading_date_et):
         return DetailedAutoRunReport(
@@ -202,6 +222,10 @@ def run_screen_and_trade(
             trading_date_et=trading_date_et.isoformat(),
             skip_reason="market_closed_xnys",
             notes=(f"XNYS market closed on {trading_date_et.isoformat()}; skipped cloud screening and trading.",),
+            max_analyze_candidates=effective_max_analyze,
+            stage2_analyzed_count=0,
+            stage2_skipped_pre_analyze_count=0,
+            pre_analyze_skips=(),
         )
 
     notes: list[str] = []
@@ -227,12 +251,7 @@ def run_screen_and_trade(
     )
     screening = extract_screening_summary(screening_payload)
     merged_sectors = _merge_screening_sectors(screening_payload, sector_by_ticker=sector_by_ticker)
-    effective_fx_float = fx_usd_per_eur if (fx_usd_per_eur is not None and fx_usd_per_eur > 0) else None
-    if effective_fx_float is None:
-        extracted_fx = _extract_fx_from_screening(screening_payload)
-        effective_fx = extracted_fx if (extracted_fx is not None and extracted_fx > 0) else None
-    else:
-        effective_fx = Decimal(str(effective_fx_float))
+    effective_fx = _resolve_effective_fx(screening_payload, fx_usd_per_eur=fx_usd_per_eur)
 
     if not screening.trade_candidates:
         notes.append("No deterministic trade candidates from /screening; skipped /analyze and order submission.")
@@ -264,22 +283,32 @@ def run_screen_and_trade(
             notes=tuple(notes),
             portfolio_risk_before=risk_snapshot,
             portfolio_risk_after=risk_snapshot,
+            max_analyze_candidates=effective_max_analyze,
+            stage2_analyzed_count=0,
+            stage2_skipped_pre_analyze_count=0,
+            pre_analyze_skips=(),
             lifecycle_report=lifecycle_report,
             attribution=attribution,
         )
 
-    stage1_scores = (
-        _extract_stage1_ranking_scores(screening_payload)
-        if resolved_config.uses_312_ranking
-        else {}
+    selected_tickers, pre_analyze_skips = _prepare_stage2_candidates(
+        screening_payload=screening_payload,
+        forseti=forseti,
+        broker=broker,
+        config=resolved_config,
+        allow_duplicate=allow_duplicate,
+        merged_sectors=merged_sectors,
+        effective_fx=effective_fx,
+        max_analyze_candidates=effective_max_analyze,
+        notes=notes,
     )
-    analyzed = _analyze_candidates(
-        forseti,
-        screening.trade_candidates,
+    analyzed = _analyze_selected_candidates(
+        forseti=forseti,
+        selected_tickers=selected_tickers,
+        screening_payload=screening_payload,
         pipeline=pipeline,
         sizing_kwargs=sizing_kwargs,
         include_ranking_score=resolved_config.uses_312_ranking,
-        stage1_ranking_scores=stage1_scores,
     )
     backtest_client = forseti if isinstance(forseti, ForsetiBacktestClient) else None
     execution_report = execute_signals(
@@ -321,6 +350,10 @@ def run_screen_and_trade(
         notes=tuple(notes),
         portfolio_risk_before=execution_report.portfolio_risk_before,
         portfolio_risk_after=execution_report.portfolio_risk_after,
+        max_analyze_candidates=effective_max_analyze,
+        stage2_analyzed_count=len(selected_tickers),
+        stage2_skipped_pre_analyze_count=len(pre_analyze_skips),
+        pre_analyze_skips=tuple(pre_analyze_skips),
         lifecycle_report=lifecycle_report,
         attribution=attribution,
     )
@@ -351,6 +384,9 @@ def _render_auto_sections(report: AutoRunReport) -> list[str]:
         lines.extend(_render_lifecycle_markdown(lifecycle_report))
     if report.screening is not None:
         lines.extend(_render_screening_markdown(report.screening))
+        lines.append(_render_stage2_budget_line(report))
+    if report.pre_analyze_skips:
+        lines.extend(_render_pre_analyze_skips_markdown(report.pre_analyze_skips))
     if report.analyzed_signals:
         lines.extend(_render_analysis_markdown(report.analyzed_signals))
     lines.extend(_render_report_portfolio_risk_section(report))
@@ -382,6 +418,385 @@ def _render_report_portfolio_risk_section(report: AutoRunReport) -> list[str]:
 def _collect_auto_notes(report: AutoRunReport) -> list[str]:
     exec_notes = report.execution_report.notes if report.execution_report is not None else ()
     return [*exec_notes, *report.notes]
+
+
+def _validate_max_analyze_override(value: int | None | _Unset) -> None:
+    if isinstance(value, _Unset):
+        return
+    _validate_optional_positive_int(value, "max_analyze_candidates")
+
+
+def _resolve_effective_max_analyze(
+    override: int | None | _Unset,
+    config: PortfolioRiskConfig,
+) -> int | None:
+    if isinstance(override, _Unset):
+        return config.max_analyze_candidates
+    return override
+
+
+def _resolve_effective_fx(
+    screening_payload: Mapping[str, Any],
+    *,
+    fx_usd_per_eur: float | None,
+) -> Decimal | None:
+    if fx_usd_per_eur is not None and fx_usd_per_eur > 0:
+        return Decimal(str(fx_usd_per_eur))
+    extracted_fx = _extract_fx_from_screening(screening_payload)
+    if extracted_fx is not None and extracted_fx > 0:
+        return extracted_fx
+    return None
+
+
+def _analyze_selected_candidates(
+    *,
+    forseti: ForsetiReader,
+    selected_tickers: Sequence[str],
+    screening_payload: Mapping[str, Any],
+    pipeline: str | None,
+    sizing_kwargs: dict[str, float],
+    include_ranking_score: bool,
+) -> list[TradeSignal]:
+    if not selected_tickers:
+        return []
+    stage1_scores = _extract_stage1_ranking_scores(screening_payload) if include_ranking_score else {}
+    return _analyze_candidates(
+        forseti,
+        selected_tickers,
+        pipeline=pipeline,
+        sizing_kwargs=sizing_kwargs,
+        include_ranking_score=include_ranking_score,
+        stage1_ranking_scores=stage1_scores,
+    )
+
+
+def _prepare_stage2_candidates(
+    *,
+    screening_payload: Mapping[str, Any],
+    forseti: ForsetiReader,
+    broker: PaperBroker | None,
+    config: PortfolioRiskConfig,
+    allow_duplicate: bool,
+    merged_sectors: dict[str, str],
+    effective_fx: Decimal | None,
+    max_analyze_candidates: int | None,
+    notes: list[str],
+) -> tuple[list[str], list[SkippedSignal]]:
+    stage1_signals = [
+        sig
+        for sig in parse_forseti_payload(
+            screening_payload,
+            include_ranking_score=config.uses_312_ranking,
+        )
+        if sig.status == "ok" and sig.decision == "trade"
+    ]
+    pre_context = _load_pre_analyze_context(
+        forseti=forseti,
+        broker=broker,
+        config=config,
+        stage1_signals=stage1_signals,
+        merged_sectors=merged_sectors,
+        effective_fx=effective_fx,
+        notes=notes,
+    )
+    eligible, pre_skips = _filter_pre_analyze_signals(
+        stage1_signals,
+        pre_context=pre_context,
+        config=config,
+        allow_duplicate=allow_duplicate,
+        merged_sectors=merged_sectors,
+    )
+    selected, cap_skips = _rank_and_cap_stage1_signals(
+        eligible,
+        slot_ranking=config.slot_ranking,
+        max_analyze_candidates=max_analyze_candidates,
+    )
+    return [sig.ticker for sig in selected], [*pre_skips, *cap_skips]
+
+
+def _load_pre_analyze_context(
+    *,
+    forseti: ForsetiReader,
+    broker: PaperBroker | None,
+    config: PortfolioRiskConfig,
+    stage1_signals: Sequence[TradeSignal],
+    merged_sectors: dict[str, str],
+    effective_fx: Decimal | None,
+    notes: list[str],
+) -> _PreAnalyzeContext:
+    if broker is None:
+        return _PreAnalyzeContext(open_positions=set(), open_orders=set(), snapshot=None)
+    try:
+        account = broker.get_account()
+        positions = broker.list_open_positions()
+        orders = broker.list_open_orders()
+    except (AlpacaApiError, httpx.HTTPError) as exc:
+        notes.append(f"Pre-analyze broker state check skipped: {redact_public_text(str(exc))}")
+        return _PreAnalyzeContext(open_positions=set(), open_orders=set(), snapshot=None)
+
+    open_positions = {pos.symbol.upper() for pos in positions if pos.qty != 0}
+    open_orders = {order.symbol.upper() for order in orders}
+    _resolve_pre_analyze_sectors(
+        forseti=forseti,
+        open_symbols=open_positions | open_orders,
+        stage1_signals=stage1_signals,
+        config=config,
+        merged_sectors=merged_sectors,
+    )
+    pre_snapshot: PortfolioRiskSnapshot | None = None
+    if config.has_active_governance:
+        stored_hwm = load_hwm_state(config.hwm_state_path) if config.hwm_state_path is not None else None
+        pre_snapshot, _ = build_portfolio_risk_snapshot(
+            account=account,
+            positions=positions,
+            open_orders=orders,
+            config=config,
+            sector_by_ticker=merged_sectors,
+            stored_hwm=stored_hwm,
+            fx_usd_per_eur=effective_fx,
+        )
+    return _PreAnalyzeContext(open_positions=open_positions, open_orders=open_orders, snapshot=pre_snapshot)
+
+
+def _resolve_pre_analyze_sectors(
+    *,
+    forseti: ForsetiReader,
+    open_symbols: set[str],
+    stage1_signals: Sequence[TradeSignal],
+    config: PortfolioRiskConfig,
+    merged_sectors: dict[str, str],
+) -> None:
+    missing_broker = any(sym not in merged_sectors for sym in open_symbols)
+    missing_stage1 = config.max_positions_per_sector is not None and any(
+        sig.ticker.upper() not in merged_sectors and not (sig.sector_tag and sig.sector_tag.strip())
+        for sig in stage1_signals
+    )
+    if not (missing_broker or missing_stage1):
+        return
+    for sym, sec in resolve_universe_sectors(forseti, notes=None).items():
+        merged_sectors.setdefault(sym, sec)
+
+
+def _filter_pre_analyze_signals(
+    stage1_signals: Sequence[TradeSignal],
+    *,
+    pre_context: _PreAnalyzeContext,
+    config: PortfolioRiskConfig,
+    allow_duplicate: bool,
+    merged_sectors: Mapping[str, str],
+) -> tuple[list[TradeSignal], list[SkippedSignal]]:
+    eligible: list[TradeSignal] = []
+    skips: list[SkippedSignal] = []
+    seen_stage1_symbols: set[str] = set()
+    for sig in stage1_signals:
+        skip = _evaluate_pre_analyze_signal(
+            sig,
+            pre_context=pre_context,
+            config=config,
+            allow_duplicate=allow_duplicate,
+            seen_stage1_symbols=seen_stage1_symbols,
+            merged_sectors=merged_sectors,
+        )
+        if skip is not None:
+            skips.append(skip)
+            continue
+        seen_stage1_symbols.add(sig.ticker.upper())
+        eligible.append(sig)
+    return eligible, skips
+
+
+def _evaluate_pre_analyze_signal(
+    sig: TradeSignal,
+    *,
+    pre_context: _PreAnalyzeContext,
+    config: PortfolioRiskConfig,
+    allow_duplicate: bool,
+    seen_stage1_symbols: set[str],
+    merged_sectors: Mapping[str, str],
+) -> SkippedSignal | None:
+    pre_snapshot = pre_context.snapshot
+    if (
+        pre_snapshot is not None
+        and pre_snapshot.drawdown_throttle_active
+        and config.drawdown_throttle_mode == "halt"
+    ):
+        return SkippedSignal(
+            ticker=sig.ticker,
+            reason="drawdown_throttle_pre_analyze",
+            detail="Drawdown throttle active in 'halt' mode; skipped Stage 2 analysis.",
+        )
+
+    dup_skip = _check_pre_analyze_duplicate(
+        sig.ticker,
+        pre_context=pre_context,
+        allow_duplicate=allow_duplicate,
+        seen_stage1_symbols=seen_stage1_symbols,
+    )
+    if dup_skip is not None:
+        return dup_skip
+
+    if (
+        pre_snapshot is not None
+        and config.max_open_positions is not None
+        and pre_snapshot.active_slots_count >= config.max_open_positions
+    ):
+        return SkippedSignal(
+            ticker=sig.ticker,
+            reason="max_open_positions_pre_analyze",
+            detail=(
+                f"Active portfolio slots ({pre_snapshot.active_slots_count}) already at "
+                f"max_open_positions={config.max_open_positions}."
+            ),
+        )
+
+    return _check_pre_analyze_sector_cap(
+        sig,
+        pre_snapshot=pre_snapshot,
+        config=config,
+        merged_sectors=merged_sectors,
+    )
+
+
+def _check_pre_analyze_duplicate(
+    ticker: str,
+    *,
+    pre_context: _PreAnalyzeContext,
+    allow_duplicate: bool,
+    seen_stage1_symbols: set[str],
+) -> SkippedSignal | None:
+    if allow_duplicate:
+        return None
+    symbol = ticker.upper()
+    if symbol in pre_context.open_positions:
+        return SkippedSignal(
+            ticker=ticker,
+            reason="duplicate_symbol_pre_analyze",
+            detail=f"{symbol} already has an open position in Alpaca Paper (pass --allow-duplicate to override).",
+        )
+    if symbol in pre_context.open_orders:
+        return SkippedSignal(
+            ticker=ticker,
+            reason="duplicate_symbol_pre_analyze",
+            detail=f"{symbol} already has an open order in Alpaca Paper (pass --allow-duplicate to override).",
+        )
+    if symbol in seen_stage1_symbols:
+        return SkippedSignal(
+            ticker=ticker,
+            reason="duplicate_symbol_pre_analyze",
+            detail=f"{symbol} is duplicated in the Stage 1 screening batch (pass --allow-duplicate to override).",
+        )
+    return None
+
+
+def _check_pre_analyze_sector_cap(
+    sig: TradeSignal,
+    *,
+    pre_snapshot: PortfolioRiskSnapshot | None,
+    config: PortfolioRiskConfig,
+    merged_sectors: Mapping[str, str],
+) -> SkippedSignal | None:
+    if pre_snapshot is None or config.max_positions_per_sector is None:
+        return None
+    symbol = sig.ticker.upper()
+    fallback_sector = sig.sector_tag.strip() if sig.sector_tag and sig.sector_tag.strip() else "unknown"
+    sector = merged_sectors.get(symbol) or fallback_sector
+    sector_slots = pre_snapshot.by_sector[sector].active_slots if sector in pre_snapshot.by_sector else 0
+    if sector_slots >= config.max_positions_per_sector:
+        return SkippedSignal(
+            ticker=sig.ticker,
+            reason="sector_cap_pre_analyze",
+            detail=(
+                f"Sector '{sector}' already has {sector_slots} active slot(s) "
+                f"(max_positions_per_sector={config.max_positions_per_sector})."
+            ),
+        )
+    return None
+
+
+def _stage1_effective_rr(sig: TradeSignal) -> Decimal:
+    if sig.risk_reward is not None and sig.risk_reward.is_finite():
+        return sig.risk_reward
+    if sig.take_profit is not None and sig.entry_range is not None and sig.stop_loss is not None:
+        tp1 = sig.take_profit[0]
+        entry_high = sig.entry_range[1]
+        stop = sig.stop_loss
+        if tp1.is_finite() and entry_high.is_finite() and stop.is_finite():
+            risk = entry_high - stop
+            if risk > 0:
+                return (tp1 - entry_high) / risk
+    return Decimal("0")
+
+
+def _stage1_effective_conf(sig: TradeSignal) -> Decimal:
+    if sig.confidence is not None and sig.confidence.is_finite():
+        return sig.confidence
+    return Decimal("0")
+
+
+def _stage1_sort_key(sig: TradeSignal, mode: SlotRankingMode) -> tuple[Any, ...]:
+    if mode == "ticker_asc":
+        return (sig.ticker,)
+    rr = _stage1_effective_rr(sig)
+    conf = _stage1_effective_conf(sig)
+    if mode == "confidence_desc":
+        return (-conf, -rr, sig.ticker)
+    if mode == "risk_reward_desc":
+        return (-rr, -conf, sig.ticker)
+    if mode == "cross_sectional_rs":
+        score = sig.ranking_score if (sig.ranking_score is not None and sig.ranking_score.is_finite()) else Decimal("0")
+        return (-score, -rr, -conf, sig.ticker)
+    score = sig.ranking_score if (sig.ranking_score is not None and sig.ranking_score.is_finite()) else (rr * conf)
+    return (-score, -rr, -conf, sig.ticker)
+
+
+def _rank_and_cap_stage1_signals(
+    eligible: Sequence[TradeSignal],
+    *,
+    slot_ranking: SlotRankingMode,
+    max_analyze_candidates: int | None,
+) -> tuple[list[TradeSignal], list[SkippedSignal]]:
+    ranked = (
+        list(eligible)
+        if slot_ranking == "input_order"
+        else sorted(eligible, key=lambda sig: _stage1_sort_key(sig, slot_ranking))
+    )
+    if max_analyze_candidates is None or len(ranked) <= max_analyze_candidates:
+        return ranked, []
+    selected = ranked[:max_analyze_candidates]
+    truncated = ranked[max_analyze_candidates:]
+    cap_skips = [
+        SkippedSignal(
+            ticker=sig.ticker,
+            reason="analyze_cap_reached",
+            detail=(
+                f"Truncated after top-{max_analyze_candidates} Stage 1 trade candidates "
+                f"ranked by {slot_ranking} (Stage 2 budget cap)."
+            ),
+        )
+        for sig in truncated
+    ]
+    return selected, cap_skips
+
+
+def _render_stage2_budget_line(report: AutoRunReport) -> str:
+    cap_label = str(report.max_analyze_candidates) if report.max_analyze_candidates is not None else "none"
+    return (
+        f"- **Stage 2 Analysis Budget:** `stage2_analyzed_count={report.stage2_analyzed_count}`, "
+        f"`stage2_skipped_pre_analyze_count={report.stage2_skipped_pre_analyze_count}` (cap: `{cap_label}`)"
+    )
+
+
+def _render_pre_analyze_skips_markdown(skips: Sequence[SkippedSignal]) -> list[str]:
+    lines = [
+        "",
+        "### Pre-Stage-2 Skipped Candidates",
+        "",
+        "| Ticker | Reason | Detail |",
+        "| --- | --- | --- |",
+    ]
+    for item in skips:
+        lines.append(f"| `{item.ticker}` | `{item.reason}` | {item.detail} |")
+    return lines
 
 
 def _merge_screening_sectors(

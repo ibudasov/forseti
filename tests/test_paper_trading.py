@@ -1879,6 +1879,7 @@ _PAPER_RISK_ENV_VARS = (
     "PAPER_PHASE1_DRAWDOWN_CAP_EUR",
     "PAPER_EQUITY_HWM_USD",
     "PAPER_EQUITY_HWM_FILE",
+    "PAPER_MAX_ANALYZE_CANDIDATES",
 )
 
 
@@ -5116,6 +5117,7 @@ def test_run_screen_and_trade_suppresses_duplicate_stale_gtc_in_execute_signals(
 
     # 2. manage_lifecycle=False: stale_gtc_sessions=None suppresses cancellation in BOTH phases
     seen_stale_args.clear()
+    analyze_calls_before = len(forseti.analyze_calls)
     broker_unmanaged = FakeFullBroker(open_orders=[stale_nvda])
     report_unmanaged = run_screen_and_trade(
         forseti=forseti,
@@ -5125,12 +5127,17 @@ def test_run_screen_and_trade_suppresses_duplicate_stale_gtc_in_execute_signals(
         manage_lifecycle=False,
     )
     assert seen_stale_args == [None]
+    assert len(forseti.analyze_calls) == analyze_calls_before
     assert broker_unmanaged.canceled_order_ids == []
     assert report_unmanaged.lifecycle_report is None
+    assert report_unmanaged.stage2_analyzed_count == 0
+    assert report_unmanaged.stage2_skipped_pre_analyze_count == 1
+    assert len(report_unmanaged.pre_analyze_skips) == 1
+    assert report_unmanaged.pre_analyze_skips[0].ticker == "NVDA"
+    assert report_unmanaged.pre_analyze_skips[0].reason == "duplicate_symbol_pre_analyze"
     assert report_unmanaged.execution_report is not None
     assert report_unmanaged.execution_report.lifecycle_actions == ()
-    assert report_unmanaged.execution_report.results[0].outcome == "skipped"
-    assert report_unmanaged.execution_report.results[0].reason == "already_open_order"
+    assert report_unmanaged.execution_report.results == ()
 
 
 def test_cli_no_manage_lifecycle_suppresses_stale_gtc_across_modes(
@@ -5159,8 +5166,13 @@ def test_cli_no_manage_lifecycle_suppresses_stale_gtc_across_modes(
     assert rc_auto == 0
     assert delete_calls == []
     assert auto_out["lifecycle"] is None
+    assert auto_out["stage2_analyzed_count"] == 0
+    assert auto_out["stage2_skipped_pre_analyze_count"] == 1
+    assert auto_out["pre_analyze_skips"][0]["ticker"] == "NVDA"
+    assert auto_out["pre_analyze_skips"][0]["reason"] == "duplicate_symbol_pre_analyze"
+    assert auto_out["analyzed"] == []
     assert auto_out["execution"]["lifecycle_actions"] == []
-    assert auto_out["execution"]["results"][0]["reason"] == "already_open_order"
+    assert auto_out["execution"]["results"] == []
 
 
 # ---------------------------------------------------------------------------
