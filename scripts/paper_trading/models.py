@@ -283,6 +283,9 @@ def derive_critic_cohort(critic_effect: CriticSummary | None) -> CriticCohort:
     return "clean"
 
 
+DEFAULT_MAX_ANALYZE_CANDIDATES = 12
+
+
 @dataclass(frozen=True)
 class PortfolioRiskConfig:
     """Deterministic portfolio-level heat, sector, position, ranking, and drawdown rules."""
@@ -302,6 +305,7 @@ class PortfolioRiskConfig:
     hwm_state_path: Path | None = None
     enable_312_ranking: bool = False
     enable_312_haircut: bool = False
+    max_analyze_candidates: int | None = DEFAULT_MAX_ANALYZE_CANDIDATES
 
     def __post_init__(self) -> None:
         _validate_portfolio_risk_config(self)
@@ -347,6 +351,7 @@ class PortfolioRiskConfig:
             hwm_state_path=None,
             enable_312_ranking=False,
             enable_312_haircut=False,
+            max_analyze_candidates=None,
         )
 
     @classmethod
@@ -389,6 +394,11 @@ class PortfolioRiskConfig:
             hwm_state_path=_env_optional_path(source, "PAPER_EQUITY_HWM_FILE"),
             enable_312_ranking=_env_bool(source, "PAPER_ENABLE_312_RANKING", default=False),
             enable_312_haircut=_env_bool(source, "PAPER_ENABLE_312_HAIRCUT", default=False),
+            max_analyze_candidates=_env_optional_int(
+                source,
+                "PAPER_MAX_ANALYZE_CANDIDATES",
+                default=DEFAULT_MAX_ANALYZE_CANDIDATES,
+            ),
         )
 
 
@@ -402,6 +412,7 @@ def _validate_portfolio_risk_config(config: PortfolioRiskConfig) -> None:
     )
     _validate_optional_positive_int(config.max_positions_per_sector, "max_positions_per_sector")
     _validate_optional_positive_int(config.max_open_positions, "max_open_positions")
+    _validate_optional_positive_int(config.max_analyze_candidates, "max_analyze_candidates")
     _validate_optional_positive_decimal(config.drawdown_throttle_usd, "drawdown_throttle_usd")
     _validate_optional_positive_decimal(config.phase1_drawdown_cap_eur, "phase1_drawdown_cap_eur")
     _validate_optional_positive_decimal(config.peak_equity_override_usd, "peak_equity_override_usd")
@@ -640,6 +651,14 @@ class SkippedSignal:
     reason: str
     detail: str
     is_error: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ticker": self.ticker,
+            "reason": self.reason,
+            "detail": self.detail,
+            "is_error": self.is_error,
+        }
 
 
 @dataclass(frozen=True)
@@ -1254,6 +1273,10 @@ class AutoRunReport:
     notes: tuple[str, ...] = ()
     portfolio_risk_before: PortfolioRiskSnapshot | None = None
     portfolio_risk_after: PortfolioRiskSnapshot | None = None
+    max_analyze_candidates: int | None = None
+    stage2_analyzed_count: int = 0
+    stage2_skipped_pre_analyze_count: int = 0
+    pre_analyze_skips: tuple[SkippedSignal, ...] = ()
 
     @property
     def has_failures(self) -> bool:
@@ -1269,6 +1292,10 @@ class AutoRunReport:
             "trading_day_skipped": self.trading_day_skipped,
             "trading_date_et": self.trading_date_et,
             "skip_reason": self.skip_reason,
+            "max_analyze_candidates": self.max_analyze_candidates,
+            "stage2_analyzed_count": self.stage2_analyzed_count,
+            "stage2_skipped_pre_analyze_count": self.stage2_skipped_pre_analyze_count,
+            "pre_analyze_skips": [item.to_dict() for item in self.pre_analyze_skips],
             "screening": self.screening.to_dict() if self.screening is not None else None,
             "analyzed": [_signal_to_dict(signal) for signal in self.analyzed_signals],
             "execution": self.execution_report.to_dict() if self.execution_report is not None else None,
