@@ -5,7 +5,7 @@ DOCKER_COMPOSE ?= $(shell if docker compose version >/dev/null 2>&1; then echo "
 POSTGRES_TEST_DB ?= forseti_test
 TEST_DATABASE_URL ?= postgresql+psycopg2://$${POSTGRES_USER:-user}:$${POSTGRES_PASSWORD:-password}@postgresql:5432/$(POSTGRES_TEST_DB)
 
-.PHONY: lock check-compose reports-dir preflight-dir help migrate housekeeping migration db-shell test-runtime test test-live-preflight replay ingest ingest-earnings ingest-rag rag-coverage analyze cloud-proxy cloud-analyze paper-trade paper-screen-trade paper-replay-snapshots paper-status fundamental-context technical-context critique-context assess-fundamentals assess-technicals review-draft synthesize-draft eval-synthesizer eval-synthesizer-live eval-fundamental-agent eval-fundamental-agent-live fundamental-shadow-report eval-critic eval-critic-live critic-shadow-report critic-shadow-batch eval-technical-agent eval-technical-agent-live technical-shadow-report technical-backtest technical-shadow-batch trust-e2e trust-consistency live-preflight gcloud-login cloud-logout up down adk-web eval-conversational-agent lint typecheck check scorecard scorecard-baseline live-scorecard cloudsql-proxy cloud-db-shell
+.PHONY: lock check-compose reports-dir preflight-dir help migrate housekeeping migration db-shell test-runtime test test-live-preflight replay ingest ingest-earnings ingest-rag rag-coverage analyze cloud-proxy cloud-analyze paper-trade paper-screen-trade paper-replay-snapshots paper-status take-profit fundamental-context technical-context critique-context assess-fundamentals assess-technicals review-draft synthesize-draft eval-synthesizer eval-synthesizer-live eval-fundamental-agent eval-fundamental-agent-live fundamental-shadow-report eval-critic eval-critic-live critic-shadow-report critic-shadow-batch eval-technical-agent eval-technical-agent-live technical-shadow-report technical-backtest technical-shadow-batch trust-e2e trust-consistency live-preflight gcloud-login cloud-logout up down adk-web eval-conversational-agent lint typecheck check scorecard scorecard-baseline live-scorecard cloudsql-proxy cloud-db-shell
 
 check-compose:
 	@if [ -z "$(DOCKER_COMPOSE)" ]; then \
@@ -32,6 +32,7 @@ help:
 	@echo "  make paper-screen-trade # Run two-stage screening -> /analyze -> Critic-gated Alpaca Paper loop ([url=...] [execute=1] [allow_critic_penalty=1])"
 	@echo "  make paper-replay-snapshots # Replay pending trade-time backtest snapshots ([file=...] [url=...] [json=1])"
 	@echo "  make paper-status     # Show Alpaca Paper account balance, open positions, and open orders"
+	@echo "  make take-profit      # Preview/close profitable open Alpaca positions ([env=paper|live] [execute=1] [json=1])"
 	@echo "  make fundamental-context # Build one immutable fundamental-agent context (use ticker=NVDA [as_of=2026-09-08])"
 	@echo "  make technical-context # Build one immutable technical-agent context (use ticker=NVDA [as_of=2026-09-08])"
 	@echo "  make critique-context # Build one immutable critique context (use ticker=NVDA [as_of=2026-09-08])"
@@ -289,6 +290,22 @@ paper-status: check-compose
 		$(if $(FORSETI_API_ID_TOKEN),-e FORSETI_API_ID_TOKEN,) \
 		-v "$$PWD/scripts:/app/scripts:ro" \
 		app python -m scripts.paper_trading --status $(if $(url),--forseti-url "$(url)",) $(if $(json),--json,)
+
+take-profit: check-compose
+	$(DOCKER_COMPOSE) run --rm --no-deps --env-from-file .env \
+		$(if $(ALPACA_PAPER_API_KEY),-e ALPACA_PAPER_API_KEY,) \
+		$(if $(ALPACA_PAPER_API_SECRET),-e ALPACA_PAPER_API_SECRET,) \
+		$(if $(ALPACA_PAPER_BASE_URL),-e ALPACA_PAPER_BASE_URL,) \
+		$(if $(ALPACA_LIVE_API_KEY),-e ALPACA_LIVE_API_KEY,) \
+		$(if $(ALPACA_LIVE_API_SECRET),-e ALPACA_LIVE_API_SECRET,) \
+		$(if $(ALPACA_LIVE_BASE_URL),-e ALPACA_LIVE_BASE_URL,) \
+		$(if $(ALPACA_API_KEY),-e ALPACA_API_KEY,) \
+		$(if $(ALPACA_API_SECRET),-e ALPACA_API_SECRET,) \
+		-v "$$PWD/scripts:/app/scripts:ro" \
+		app python -m scripts.take_profit \
+		--environment "$(or $(env),paper)" \
+		$(if $(execute),--execute,) \
+		$(if $(json),--json,)
 
 fundamental-context: check-compose
 	@if [ -z "$(ticker)" ]; then \
@@ -673,7 +690,7 @@ doc-coverage: check-compose
 	$(DOCKER_COMPOSE) run --rm --no-deps infra-tools python -c 'import sys; from pathlib import Path; from scripts import doc_coverage; doc = "docs/architecture-gcp.md"; declared = sorted(doc_coverage.declared_resources(Path("infra/terraform/main"))); missing = doc_coverage.undocumented(declared, Path(doc).read_text()); [print(f"Not mentioned in {doc}: {r}") for r in missing]; (print("No Terraform resources found in infra/terraform/main", file=sys.stderr) if not declared else None); sys.exit(1 if not declared or missing else 0)'
 
 infra-check: check-compose
-	$(DOCKER_COMPOSE) run --rm --no-deps actionlint .github/workflows/infra.yml .github/workflows/ops.yml .github/workflows/cloud-scorecard.yml .github/workflows/deploy.yml .github/workflows/release-eval.yml .github/workflows/test.yml .github/workflows/sync-wiki.yml
+	$(DOCKER_COMPOSE) run --rm --no-deps actionlint .github/workflows/infra.yml .github/workflows/ops.yml .github/workflows/cloud-scorecard.yml .github/workflows/deploy.yml .github/workflows/release-eval.yml .github/workflows/test.yml .github/workflows/sync-wiki.yml .github/workflows/take-profit.yml
 	$(DOCKER_COMPOSE) run --rm --no-deps --user $(HOST_USER) terraform fmt -check -recursive
 	@for layer in bootstrap main; do \
 		$(DOCKER_COMPOSE) run --rm --no-deps --user $(HOST_USER) \
