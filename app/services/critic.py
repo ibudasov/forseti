@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "critic-guardrail.v1"
 MAX_RAW_OUTPUT_CHARS = 4_000
+_DEFAULT_LIVE_TIMEOUT_SECONDS = 60.0
 FORBIDDEN_RESPONSE_FIELDS = (
     "entry_range",
     "stop_loss",
@@ -97,12 +98,14 @@ class GeminiCriticModel:
         vertex_location: str,
         temperature: float,
         thinking_level: str | None = None,
+        timeout_seconds: float | None = _DEFAULT_LIVE_TIMEOUT_SECONDS,
     ) -> None:
         self.model_name = model_name
         self._vertex_project = vertex_project
         self._vertex_location = vertex_location
         self._temperature = temperature
         self._thinking_level = thinking_level
+        self._timeout_seconds = timeout_seconds
 
     def generate(self, prompt: str) -> ModelOutput:
         if not self._vertex_project:
@@ -116,6 +119,7 @@ class GeminiCriticModel:
                 response_schema=_gemini_response_schema(),
                 temperature=self._temperature,
                 thinking_level=self._thinking_level,
+                timeout_seconds=self._timeout_seconds,
             )
         except Exception as exc:
             raise RetryableModelError(str(exc)) from exc

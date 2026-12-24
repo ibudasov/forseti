@@ -230,6 +230,18 @@ def test_critic_and_system_judge_models_delegate_to_google_genai(monkeypatch):
     assert critic_out.text == '{"ok": true}'
     assert calls[-1]["model_name"] == "gemini-4-hydrogen"
     assert calls[-1]["thinking_level"] == "LOW"
+    assert calls[-1]["timeout_seconds"] == 60.0
+
+    custom_critic = GeminiCriticModel(
+        model_name="gemini-4-hydrogen",
+        vertex_project="forseti-test",
+        vertex_location="europe-west4",
+        temperature=0.2,
+        thinking_level="LOW",
+        timeout_seconds=45.0,
+    )
+    custom_critic.generate("critique prompt")
+    assert calls[-1]["timeout_seconds"] == 45.0
 
     judge_model = GeminiSystemJudgeModel(
         model_name="gemini-4-neon",
@@ -282,7 +294,19 @@ def test_decision_synthesizer_model_delegates_to_google_genai(monkeypatch):
     assert synth_out.token_usage == {"prompt_token_count": 9, "candidates_token_count": 4, "total_token_count": 13}
     assert calls[-1]["model_name"] == "gemini-4-hydrogen"
     assert calls[-1]["thinking_level"] == "LOW"
+    assert calls[-1]["timeout_seconds"] == 60.0
     assert calls[-1]["response_schema"] == synth_module._response_schema()
+
+    custom_synth = GeminiDecisionSynthesizerModel(
+        model_name="gemini-4-hydrogen",
+        vertex_project="forseti-test",
+        vertex_location="europe-west4",
+        temperature=0.2,
+        thinking_level="LOW",
+        timeout_seconds=50.0,
+    )
+    custom_synth.generate("synth prompt")
+    assert calls[-1]["timeout_seconds"] == 50.0
 
     def _boom(**kwargs: object) -> tuple[str, dict[str, int]]:
         del kwargs
