@@ -394,12 +394,20 @@ def compute_candidate_ranking_score(
 ) -> Decimal:
     """Compute deterministic slot-ranking score for a candidate signal."""
     effective_rr = _effective_risk_reward(signal, plan)
-    effective_conf = signal.confidence if signal.confidence is not None else Decimal("0")
+    effective_conf = (
+        signal.confidence
+        if signal.confidence is not None and signal.confidence.is_finite()
+        else Decimal("0")
+    )
     if mode == "confidence_desc":
         return effective_conf
     if mode == "risk_reward_desc":
         return effective_rr
-    if signal.ranking_score is not None:
+    if mode == "cross_sectional_rs":
+        if signal.ranking_score is not None and signal.ranking_score.is_finite():
+            return signal.ranking_score
+        return Decimal("0")
+    if signal.ranking_score is not None and signal.ranking_score.is_finite():
         return signal.ranking_score
     return effective_rr * effective_conf
 

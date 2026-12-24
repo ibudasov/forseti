@@ -28,6 +28,8 @@ class ScreeningItem(BaseModel):
     diagnosis: Optional[DecisionDiagnosis] = None
     reasons: Optional[list[str]] = None
     time_stop_at: Optional[date] = None
+    ranking_score: Optional[float] = Field(default=None, ge=0, le=1)
+    cross_sectional_rank: Optional[int] = Field(default=None, ge=1)
 
 
 class ScreeningResponse(BaseModel):

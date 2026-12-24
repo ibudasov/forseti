@@ -12,8 +12,8 @@ LONG_NUMBER: re.Pattern[str] = re.compile(r"\b\d{9,}\b")
 JWT: re.Pattern[str] = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?")
 LONG_IDENTIFIER: re.Pattern[str] = re.compile(r"\b[A-Za-z0-9_-]{32,}\b")
 
-BEARER_TOKEN: re.Pattern[str] = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+\b")
-ALPACA_KEY: re.Pattern[str] = re.compile(r"\b(?:PK|AK)[A-Z0-9]{16,}\b")
+BEARER_TOKEN: re.Pattern[str] = re.compile(r"(?i)(?<![A-Za-z0-9])Bearer\s+[A-Za-z0-9._~+/=-]+\b")
+ALPACA_KEY: re.Pattern[str] = re.compile(r"(?<![A-Za-z0-9])(?:PK|AK)[A-Z0-9]{16,}(?![A-Za-z0-9])")
 DECIMAL_SAFE_LONG_NUMBER: re.Pattern[str] = re.compile(r"(?<!\.)\b\d{9,}\b")
 
 FORBIDDEN_PAYLOAD_KEYS: frozenset[str] = frozenset(

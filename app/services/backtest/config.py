@@ -13,6 +13,10 @@ BACKTEST_ENGINE_VERSION = f"{ENGINE_VERSION}.backtest.1"
 def compute_strategy_config_hash(config: BacktestStrategyConfig) -> str:
     """Compute a deterministic SHA-256 hash over the canonical strategy config JSON."""
     payload = config.model_dump(mode="json")
+    if config.critic_haircut_ablation_mode == "off":
+        payload.pop("critic_haircut_ablation_mode", None)
+        payload.pop("critic_soft_penalty_score_max", None)
+        payload.pop("critic_soft_penalty_amount", None)
     return compute_context_hash(payload)
 
 

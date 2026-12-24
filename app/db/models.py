@@ -523,6 +523,18 @@ class TradeBacktestSnapshot(SQLModel, table=True):
         default_factory=dict,
         sa_column=Column(JSONB, nullable=False),
     )
+    critic_verdict: Optional[str] = Field(
+        default=None,
+        sa_column=Column(sa.String(length=32), nullable=True),
+    )
+    critic_penalty: Optional[Decimal] = Field(
+        default=None,
+        sa_column=Column(sa.Numeric(6, 4), nullable=True),
+    )
+    critic_haircut_multiplier: Optional[Decimal] = Field(
+        default=None,
+        sa_column=Column(sa.Numeric(6, 4), nullable=True),
+    )
     survivorship_caveat: str = Field(sa_column=Column(sa.Text(), nullable=False))
     submitted_at: Optional[datetime] = Field(
         default=None,

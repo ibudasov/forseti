@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import hmac
 import logging
 from typing import Any, Callable, Literal, Optional
@@ -153,6 +153,68 @@ def _sanitize_dict(payload: dict[str, Any]) -> dict[str, Any]:
     return sanitized if isinstance(sanitized, dict) else {}
 
 
+def _resolve_critic_verdict(payload: TradeBacktestSnapshotRequest) -> Optional[str]:
+    if payload.critic_verdict is not None:
+        cleaned = payload.critic_verdict.strip()
+        return cleaned if cleaned else None
+    raw = payload.order_plan.get("critic_verdict")
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned) > 32:
+        return None
+    return cleaned
+
+
+def _coerce_bounded_decimal(
+    raw: Any,
+    *,
+    min_value: Decimal,
+    max_value: Decimal,
+    allow_min: bool,
+) -> Optional[Decimal]:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        parsed = raw if isinstance(raw, Decimal) else Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not parsed.is_finite():
+        return None
+    quantized = parsed.quantize(Decimal("0.0001"))
+    lower_ok = quantized >= min_value if allow_min else quantized > min_value
+    if not lower_ok or quantized > max_value:
+        return None
+    return parsed
+
+
+def _resolve_critic_fields(
+    payload: TradeBacktestSnapshotRequest,
+) -> tuple[Optional[str], Optional[Decimal], Optional[Decimal]]:
+    critic_verdict = _resolve_critic_verdict(payload)
+    critic_penalty = (
+        payload.critic_penalty
+        if payload.critic_penalty is not None
+        else _coerce_bounded_decimal(
+            payload.order_plan.get("critic_penalty"),
+            min_value=Decimal("0"),
+            max_value=Decimal("1"),
+            allow_min=True,
+        )
+    )
+    critic_haircut_multiplier = (
+        payload.critic_haircut_multiplier
+        if payload.critic_haircut_multiplier is not None
+        else _coerce_bounded_decimal(
+            payload.order_plan.get("critic_haircut_multiplier"),
+            min_value=Decimal("0"),
+            max_value=Decimal("1"),
+            allow_min=False,
+        )
+    )
+    return critic_verdict, critic_penalty, critic_haircut_multiplier
+
+
 def _coerce_account_mode(value: str) -> Literal["paper", "live"]:
     if value == "live":
         return "live"
@@ -180,6 +242,9 @@ def _snapshot_to_response(row: TradeBacktestSnapshot) -> TradeBacktestSnapshotRe
         order_plan=row.order_plan,
         symbol_summary=row.symbol_summary,
         portfolio_summary=row.portfolio_summary,
+        critic_verdict=row.critic_verdict,
+        critic_penalty=row.critic_penalty,
+        critic_haircut_multiplier=row.critic_haircut_multiplier,
         survivorship_caveat=row.survivorship_caveat,
         submitted_at=row.submitted_at,
         created_at=row.created_at,
@@ -268,6 +333,7 @@ def post_trade_backtest_snapshot(
             use_cache=True,
             engine=engine,
         )
+        critic_verdict, critic_penalty, critic_haircut_multiplier = _resolve_critic_fields(payload)
         snapshot = TradeBacktestSnapshot(
             client_order_id=payload.client_order_id,
             account_mode=payload.account_mode,
@@ -283,6 +349,9 @@ def post_trade_backtest_snapshot(
             order_plan=_sanitize_dict(payload.order_plan),
             symbol_summary=_sanitize_dict(symbol_run.metrics.model_dump(mode="json")),
             portfolio_summary=_sanitize_dict(portfolio_run.metrics.model_dump(mode="json")),
+            critic_verdict=critic_verdict,
+            critic_penalty=critic_penalty,
+            critic_haircut_multiplier=critic_haircut_multiplier,
             survivorship_caveat=symbol_run.survivorship_caveat,
             submitted_at=payload.submitted_at,
         )

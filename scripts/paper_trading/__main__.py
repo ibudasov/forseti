@@ -70,6 +70,7 @@ _SLOT_RANKING_LOOKUP: dict[str, SlotRankingMode] = {
     "risk_reward_desc": "risk_reward_desc",
     "ticker_asc": "ticker_asc",
     "input_order": "input_order",
+    "cross_sectional_rs": "cross_sectional_rs",
 }
 _DRAWDOWN_MODE_LOOKUP: dict[str, DrawdownThrottleMode] = {
     "scale_risk": "scale_risk",
@@ -230,9 +231,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--slot-ranking",
-        choices=("risk_reward_x_confidence", "confidence_desc", "risk_reward_desc", "ticker_asc", "input_order"),
+        choices=(
+            "risk_reward_x_confidence",
+            "confidence_desc",
+            "risk_reward_desc",
+            "ticker_asc",
+            "input_order",
+            "cross_sectional_rs",
+        ),
         default=None,
         help="Deterministic candidate slot ranking strategy (default: $PAPER_SLOT_RANKING or risk_reward_x_confidence).",
+    )
+    parser.add_argument(
+        "--enable-312-ranking",
+        action="store_true",
+        help=(
+            "Enable #312 cross-sectional relative-strength ranking propagation "
+            "(gated off by default until #309 validated)."
+        ),
+    )
+    parser.add_argument(
+        "--enable-312-haircut",
+        action="store_true",
+        help=(
+            "Enable #312 graded Critic confidence-penalty position-size haircuts "
+            "(gated off by default until #309 validated)."
+        ),
     )
     parser.add_argument(
         "--drawdown-throttle-pct",
@@ -439,13 +463,20 @@ def _execute_with_optional_forseti(
 
     fetch_notes: list[str] = []
     with ForsetiApiClient(forseti_url, bearer_token=bearer_token) as client:
-        signals = _fetch_forseti_signals(client, args, broker=broker, notes=fetch_notes)
+        signals = _fetch_forseti_signals(
+            client,
+            args,
+            broker=broker,
+            notes=fetch_notes,
+            include_ranking_score=risk_config.uses_312_ranking,
+        )
         report = execute_signals(
             signals,
             broker=broker,
             execute=bool(args.execute),
             time_in_force=time_in_force,
             allow_duplicate=bool(args.allow_duplicate),
+            require_clean_critic=not bool(args.allow_critic_penalty),
             forseti=client,
             pending_snapshot_dir=pending_snapshot_dir,
             risk_config=risk_config,
@@ -467,7 +498,10 @@ def _execute_input_file_signals(
     risk_config: PortfolioRiskConfig,
     stale_gtc_sessions: int | None,
 ) -> ExecutionReport:
-    signals = parse_forseti_payload(_read_json_input(args.input_file))
+    signals = parse_forseti_payload(
+        _read_json_input(args.input_file),
+        include_ranking_score=risk_config.uses_312_ranking,
+    )
     sizing_notes: list[str] = []
     if not args.execute:
         _validate_dry_run_input_file_sizing(
@@ -484,6 +518,7 @@ def _execute_input_file_signals(
             execute=False,
             time_in_force=time_in_force,
             allow_duplicate=bool(args.allow_duplicate),
+            require_clean_critic=not bool(args.allow_critic_penalty),
             pending_snapshot_dir=pending_snapshot_dir,
             risk_config=risk_config,
             split_tp2=bool(args.split_tp2),
@@ -509,6 +544,7 @@ def _execute_input_file_signals(
             execute=True,
             time_in_force=time_in_force,
             allow_duplicate=bool(args.allow_duplicate),
+            require_clean_critic=not bool(args.allow_critic_penalty),
             forseti=client,
             pending_snapshot_dir=pending_snapshot_dir,
             risk_config=risk_config,
@@ -585,6 +621,7 @@ def _fetch_forseti_signals(
     *,
     broker: AlpacaPaperClient | None = None,
     notes: list[str] | None = None,
+    include_ranking_score: bool = False,
 ) -> list[TradeSignal]:
     sync_notes = notes if notes is not None else []
     account_equity, resolved_fx, sizing_kwargs = _resolve_cli_sizing(
@@ -601,6 +638,7 @@ def _fetch_forseti_signals(
             resolved_fx=resolved_fx,
             sizing_kwargs=sizing_kwargs,
             notes=sync_notes,
+            include_ranking_score=include_ranking_score,
         )
     return _fetch_ticker_signals(
         client=client,
@@ -609,6 +647,7 @@ def _fetch_forseti_signals(
         resolved_fx=resolved_fx,
         sizing_kwargs=sizing_kwargs,
         notes=sync_notes,
+        include_ranking_score=include_ranking_score,
     )
 
 
@@ -682,6 +721,7 @@ def _fetch_screening_signals(
     resolved_fx: Decimal | None,
     sizing_kwargs: dict[str, float],
     notes: list[str],
+    include_ranking_score: bool = False,
 ) -> list[TradeSignal]:
     payload = _call_screen_universe(client, sizing_kwargs)
     if account_equity is not None and resolved_fx is None:
@@ -696,7 +736,7 @@ def _fetch_screening_signals(
             payload = _call_screen_universe(client, synced_kwargs)
         else:
             notes.append("equity_sync_skipped: missing_fx_rate")
-    return parse_forseti_payload(payload)
+    return parse_forseti_payload(payload, include_ranking_score=include_ranking_score)
 
 
 def _fetch_ticker_signals(
@@ -707,6 +747,7 @@ def _fetch_ticker_signals(
     resolved_fx: Decimal | None,
     sizing_kwargs: dict[str, float],
     notes: list[str],
+    include_ranking_score: bool = False,
 ) -> list[TradeSignal]:
     tickers = _expand_tickers(args.ticker or [])
     payloads = [
@@ -735,7 +776,7 @@ def _fetch_ticker_signals(
 
     signals: list[TradeSignal] = []
     for payload in payloads:
-        signals.extend(parse_forseti_payload(payload))
+        signals.extend(parse_forseti_payload(payload, include_ranking_score=include_ranking_score))
     return signals
 
 
@@ -1000,6 +1041,8 @@ def _resolve_risk_config(args: argparse.Namespace) -> PortfolioRiskConfig:
             getattr(args, "peak_equity", None), base.peak_equity_override_usd, "--peak-equity"
         ),
         hwm_state_path=_override_optional_path(getattr(args, "hwm_file", None), base.hwm_state_path),
+        enable_312_ranking=base.enable_312_ranking or bool(getattr(args, "enable_312_ranking", False)),
+        enable_312_haircut=base.enable_312_haircut or bool(getattr(args, "enable_312_haircut", False)),
     )
 
 

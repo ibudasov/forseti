@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from functools import lru_cache
@@ -268,11 +268,18 @@ def run_screen_and_trade(
             attribution=attribution,
         )
 
+    stage1_scores = (
+        _extract_stage1_ranking_scores(screening_payload)
+        if resolved_config.uses_312_ranking
+        else {}
+    )
     analyzed = _analyze_candidates(
         forseti,
         screening.trade_candidates,
         pipeline=pipeline,
         sizing_kwargs=sizing_kwargs,
+        include_ranking_score=resolved_config.uses_312_ranking,
+        stage1_ranking_scores=stage1_scores,
     )
     backtest_client = forseti if isinstance(forseti, ForsetiBacktestClient) else None
     execution_report = execute_signals(
@@ -600,15 +607,26 @@ def _call_screen_universe(forseti: ForsetiReader, sizing_kwargs: dict[str, float
     return forseti.screen_universe(verbose=True, **sizing_kwargs)
 
 
+def _extract_stage1_ranking_scores(screening_payload: Mapping[str, Any]) -> dict[str, Decimal]:
+    scores: dict[str, Decimal] = {}
+    for sig in parse_forseti_payload(screening_payload, include_ranking_score=True):
+        if sig.ranking_score is not None:
+            scores[sig.ticker] = sig.ranking_score
+    return scores
+
+
 def _analyze_candidates(
     forseti: ForsetiReader,
     tickers: Sequence[str],
     *,
     pipeline: str | None,
     sizing_kwargs: dict[str, float] | None = None,
+    include_ranking_score: bool = False,
+    stage1_ranking_scores: Mapping[str, Decimal] | None = None,
 ) -> list[TradeSignal]:
     analyzed: list[TradeSignal] = []
     extra_kwargs = sizing_kwargs or {}
+    scores = stage1_ranking_scores or {}
     for ticker in tickers:
         try:
             if extra_kwargs:
@@ -620,8 +638,12 @@ def _analyze_candidates(
                 )
             else:
                 payload = forseti.analyze_ticker(ticker, pipeline=pipeline, include_trace=True)
-            parsed = parse_forseti_payload(payload)
-            analyzed.extend(parsed)
+            parsed = parse_forseti_payload(payload, include_ranking_score=include_ranking_score)
+            for sig in parsed:
+                if include_ranking_score and sig.ticker in scores and sig.ranking_score is None:
+                    analyzed.append(replace(sig, ranking_score=scores[sig.ticker]))
+                else:
+                    analyzed.append(sig)
         except (ForsetiApiError, SignalParseError) as exc:
             analyzed.append(
                 TradeSignal(
@@ -747,6 +769,7 @@ def _render_attribution_markdown(attribution: AttributionSummary) -> list[str]:
         lines.append("- **Warning:** Closed order or fill history was truncated (`history_truncated=true`).")
     lines.extend(_render_attribution_trades_markdown(attribution))
     lines.extend(_render_attribution_cohorts_markdown(attribution))
+    lines.extend(_render_attribution_haircuts_markdown(attribution))
     lines.extend(_render_attribution_flags_markdown(attribution))
     return lines
 
@@ -771,8 +794,11 @@ def _render_attribution_trades_markdown(attribution: AttributionSummary) -> list
             else "n/a"
         )
         sess = str(trade.holding_sessions) if trade.holding_sessions is not None else "n/a"
+        cohort_cell = f"`{trade.critic_cohort}`"
+        if trade.critic_haircut_multiplier is not None and trade.critic_haircut_multiplier < Decimal("1"):
+            cohort_cell = f"`{trade.critic_cohort}` (`{trade.critic_haircut_multiplier:.4f}x`)"
         lines.append(
-            f"| `{trade.ticker}` | `{trade.critic_cohort}` | {format_decimal(trade.qty_filled)} | "
+            f"| `{trade.ticker}` | {cohort_cell} | {format_decimal(trade.qty_filled)} | "
             f"${trade.entry_fill_price:.2f} | {slip} | ${trade.exit_fill_price:.2f} | "
             f"${trade.realized_pnl_usd:.2f} | {r_val} | `{trade.exit_reason}` | {sess} |"
         )
@@ -790,6 +816,23 @@ def _render_attribution_cohorts_markdown(attribution: AttributionSummary) -> lis
     for cohort, stats in attribution.by_critic_cohort.items():
         lines.append(
             f"| `{cohort}` | {stats['count']} | {stats['win_count']} / {stats['loss_count']} | "
+            f"{stats['win_rate'] or 'n/a'} | ${stats['realized_pnl_usd']} | "
+            f"{stats['avg_realized_r_multiple'] or 'n/a'} |"
+        )
+    return lines
+
+
+def _render_attribution_haircuts_markdown(attribution: AttributionSummary) -> list[str]:
+    if not attribution.by_critic_haircut:
+        return []
+    lines = [
+        "",
+        "| Critic Haircut Cohort | Trades | Wins / Losses | Win Rate | Realized P&L (USD) | Avg R |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for bucket, stats in attribution.by_critic_haircut.items():
+        lines.append(
+            f"| `{bucket}` | {stats['count']} | {stats['win_count']} / {stats['loss_count']} | "
             f"{stats['win_rate'] or 'n/a'} | ${stats['realized_pnl_usd']} | "
             f"{stats['avg_realized_r_multiple'] or 'n/a'} |"
         )
@@ -883,6 +926,8 @@ def _render_execution_markdown(results: Sequence[ExecutionItemResult]) -> list[s
     ]
     for item in results:
         detail = item.detail
+        if item.plan is not None and item.plan.critic_haircut_multiplier < Decimal("1"):
+            detail = f"{detail} (critic-haircut={item.plan.critic_haircut_multiplier:.4f}x)"
         if item.drawdown_throttle_applied:
             detail = f"{detail} (drawdown-scaled)"
         if item.plan is not None and item.outcome == "skipped":

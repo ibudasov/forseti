@@ -1,6 +1,7 @@
 """Pure domain logic for parsing Forseti responses and planning Alpaca bracket orders."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import hashlib
 import re
 from dataclasses import replace
@@ -12,6 +13,7 @@ from scripts.paper_trading.models import (
     BracketOrderPlan,
     CriticSummary,
     Decision,
+    SOFT_ACCEPT_VERDICTS,
     ScreeningSummary,
     SkippedSignal,
     TimeInForce,
@@ -23,6 +25,10 @@ from scripts.paper_trading.models import (
 PRICE_PRECISION = Decimal("0.01")
 MIN_BRACKET_SPREAD = Decimal("0.01")
 RUNNER_UP_MIN_SCORE = 8
+CRITIC_HAIRCUT_SLOPE = Decimal("5.0")
+CRITIC_HAIRCUT_MIN = Decimal("0.2500")
+CRITIC_HAIRCUT_CLEAN = Decimal("1.0000")
+_HAIRCUT_PRECISION = Decimal("0.0001")
 DECISION_LOOKUP: dict[str, Decision] = {
     "trade": "trade",
     "watchlist": "watchlist",
@@ -41,12 +47,19 @@ class SignalParseError(ValueError):
     """Raised when a Forseti API response payload cannot be parsed safely."""
 
 
-def parse_forseti_payload(payload: Any) -> list[TradeSignal]:
+def parse_forseti_payload(payload: Any, *, include_ranking_score: bool = True) -> list[TradeSignal]:
     """Parse an AnalyzeResponse, ScreeningResponse, or list of signal dicts into TradeSignals."""
     if isinstance(payload, list):
         if not payload:
             raise SignalParseError("Forseti payload list is empty.")
-        return [_parse_signal_item(item, generated_at=None) for item in payload]
+        return [
+            _parse_signal_item(
+                item,
+                generated_at=None,
+                include_ranking_score=include_ranking_score,
+            )
+            for item in payload
+        ]
 
     if not isinstance(payload, dict):
         raise SignalParseError("Forseti payload must be a JSON object or list of objects.")
@@ -64,11 +77,18 @@ def parse_forseti_payload(payload: Any) -> list[TradeSignal]:
                 generated_at=generated_at,
                 default_fx_usd_per_eur=default_fx,
                 default_account_size_eur=default_account_size,
+                include_ranking_score=include_ranking_score,
             )
             for item in items
         ]
 
-    return [_parse_signal_item(payload, generated_at=None)]
+    return [
+        _parse_signal_item(
+            payload,
+            generated_at=None,
+            include_ranking_score=include_ranking_score,
+        )
+    ]
 
 
 def extract_screening_summary(payload: Any) -> ScreeningSummary:
@@ -115,11 +135,27 @@ def extract_screening_summary(payload: Any) -> ScreeningSummary:
     )
 
 
+def compute_critic_haircut_multiplier(
+    critic_effect: CriticSummary | None,
+    *,
+    enabled: bool = True,
+) -> Decimal:
+    """Compute deterministic position-size multiplier for soft Critic confidence penalties."""
+    if not enabled or critic_effect is None or critic_effect.blocks_auto_execute:
+        return CRITIC_HAIRCUT_CLEAN
+    if not critic_effect.is_soft_penalty:
+        return CRITIC_HAIRCUT_CLEAN
+    raw = Decimal("1.0") - (CRITIC_HAIRCUT_SLOPE * critic_effect.applied_confidence_penalty)
+    clamped = max(CRITIC_HAIRCUT_MIN, min(CRITIC_HAIRCUT_CLEAN, raw))
+    return clamped.quantize(_HAIRCUT_PRECISION, rounding=ROUND_HALF_UP)
+
+
 def build_order_plan(
     signal: TradeSignal,
     *,
     time_in_force: TimeInForce = "gtc",
     id_suffix: str | None = None,
+    apply_critic_haircut: bool = False,
 ) -> BracketOrderPlan | SkippedSignal:
     """Convert a TradeSignal into a validated Alpaca bracket limit buy plan or an explicit skip."""
     if signal.status == "error":
@@ -171,14 +207,14 @@ def build_order_plan(
             is_error=True,
         )
 
-    qty = compute_whole_shares(
+    baseline_qty = compute_whole_shares(
         signal.position_size_eur,
         limit_price,
         shares=signal.shares,
         position_size_usd=signal.position_size_usd,
         fx_usd_per_eur=signal.fx_usd_per_eur,
     )
-    if qty < 1:
+    if baseline_qty < 1:
         return SkippedSignal(
             ticker=signal.ticker,
             reason="computed_shares_zero",
@@ -192,17 +228,30 @@ def build_order_plan(
             is_error=True,
         )
 
+    haircut_multiplier = compute_critic_haircut_multiplier(
+        signal.critic_effect,
+        enabled=apply_critic_haircut,
+    )
+    effective_qty, effective_position_size_eur, haircut_skip = _apply_critic_haircut_to_qty(
+        ticker=signal.ticker,
+        baseline_qty=baseline_qty,
+        position_size_eur=signal.position_size_eur,
+        haircut_multiplier=haircut_multiplier,
+    )
+    if haircut_skip is not None:
+        return haircut_skip
+
     client_order_id = build_client_order_id(
         signal=signal,
         limit_price=limit_price,
         stop_loss_price=stop_loss_price,
         take_profit_price=take_profit_price,
-        qty=qty,
+        qty=effective_qty,
         suffix=id_suffix,
     )
     return BracketOrderPlan(
         symbol=signal.ticker,
-        qty=qty,
+        qty=effective_qty,
         limit_price=limit_price,
         stop_loss_price=stop_loss_price,
         take_profit_price=take_profit_price,
@@ -210,12 +259,48 @@ def build_order_plan(
         client_order_id=client_order_id,
         entry_range=(entry_low, limit_price),
         take_profit_2=take_profit_2,
-        position_size_eur=signal.position_size_eur,
+        position_size_eur=effective_position_size_eur,
         time_stop_at=signal.time_stop_at,
         trace_id=signal.trace_id,
         warnings=signal.warnings,
         critic_cohort=derive_critic_cohort(signal.critic_effect),
+        critic_verdict=signal.critic_effect.verdict if signal.critic_effect is not None else None,
+        critic_penalty=(
+            signal.critic_effect.applied_confidence_penalty if signal.critic_effect is not None else None
+        ),
+        critic_haircut_multiplier=haircut_multiplier,
     )
+
+
+def _apply_critic_haircut_to_qty(
+    *,
+    ticker: str,
+    baseline_qty: int,
+    position_size_eur: Decimal | None,
+    haircut_multiplier: Decimal,
+) -> tuple[int, Decimal | None, SkippedSignal | None]:
+    if haircut_multiplier >= Decimal("1"):
+        return baseline_qty, position_size_eur, None
+    effective_qty = int(
+        (Decimal(baseline_qty) * haircut_multiplier).to_integral_value(rounding=ROUND_FLOOR)
+    )
+    if effective_qty < 1:
+        skip = SkippedSignal(
+            ticker=ticker,
+            reason="critic_haircut_below_min_size",
+            detail=(
+                f"Graded Critic haircut multiplier ({haircut_multiplier:.4f}x) reduced "
+                f"baseline qty={baseline_qty} below 1 whole share."
+            ),
+            is_error=False,
+        )
+        return 0, position_size_eur, skip
+    scaled_eur: Decimal | None = None
+    if position_size_eur is not None:
+        scaled_eur = (
+            position_size_eur * Decimal(effective_qty) / Decimal(baseline_qty)
+        ).quantize(PRICE_PRECISION, rounding=ROUND_HALF_UP)
+    return effective_qty, scaled_eur, None
 
 
 def scale_order_plan(
@@ -303,9 +388,15 @@ def build_order_plans(
     id_suffix: str | None = None,
     split_tp2: bool = False,
     tp1_partial_exit_pct: Decimal = Decimal("0.5"),
+    apply_critic_haircut: bool = False,
 ) -> list[BracketOrderPlan] | SkippedSignal:
     """Build 1 or 2 bracket order plans (optional TP1/TP2 split when qty >= 2 and TP2 > TP1)."""
-    base_plan = build_order_plan(signal, time_in_force=time_in_force, id_suffix=id_suffix)
+    base_plan = build_order_plan(
+        signal,
+        time_in_force=time_in_force,
+        id_suffix=id_suffix,
+        apply_critic_haircut=apply_critic_haircut,
+    )
     if isinstance(base_plan, SkippedSignal):
         return base_plan
     return split_order_plan(
@@ -379,6 +470,7 @@ def _parse_signal_item(
     generated_at: str | None,
     default_fx_usd_per_eur: Decimal | None = None,
     default_account_size_eur: Decimal | None = None,
+    include_ranking_score: bool = True,
 ) -> TradeSignal:
     if not isinstance(raw, dict):
         raise SignalParseError("Each Forseti signal item must be a JSON object.")
@@ -423,7 +515,7 @@ def _parse_signal_item(
         synthesizer_decision_changed=_parse_optional_bool(synthesizer_payload.get("decision_changed")),
         synthesizer_proposed_decision=_optional_str(synthesizer_payload.get("proposed_decision")),
         estimated_cost_usd=_parse_lenient_decimal(trace_payload.get("estimated_cost_usd")),
-        ranking_score=_parse_lenient_decimal(raw_ranking_score),
+        ranking_score=_parse_lenient_decimal(raw_ranking_score) if include_ranking_score else None,
         shares=_parse_optional_int(raw.get("shares")),
         position_size_usd=_parse_optional_decimal(raw.get("position_size_usd"), "position_size_usd"),
         fx_usd_per_eur=item_fx if item_fx is not None else default_fx_usd_per_eur,
@@ -551,9 +643,24 @@ def _extract_overall_signal(effect: Any) -> str | None:
 def _parse_critic_summary(raw: Any) -> CriticSummary | None:
     if not isinstance(raw, dict):
         return None
-    penalty = _parse_lenient_decimal(raw.get("applied_confidence_penalty")) or Decimal("0")
+    raw_penalty = raw.get("applied_confidence_penalty")
+    if raw_penalty is None:
+        penalty = Decimal("0")
+    else:
+        parsed_penalty = _parse_lenient_decimal(raw_penalty)
+        penalty = parsed_penalty if parsed_penalty is not None else Decimal("NaN")
     raw_codes = raw.get("reason_codes")
     reason_codes = tuple(str(code) for code in raw_codes) if isinstance(raw_codes, list) else ()
+    raw_counts = raw.get("objection_counts")
+    objection_counts: dict[str, int] = (
+        {
+            str(k): v
+            for k, v in raw_counts.items()
+            if isinstance(v, int) and not isinstance(v, bool)
+        }
+        if isinstance(raw_counts, Mapping)
+        else {}
+    )
     return CriticSummary(
         status=_optional_str(raw.get("status")),
         verdict=_optional_str(raw.get("verdict")),
@@ -561,6 +668,7 @@ def _parse_critic_summary(raw: Any) -> CriticSummary | None:
         decision_changed=bool(raw.get("decision_changed", False)),
         proposed_decision=_optional_str(raw.get("proposed_decision")),
         reason_codes=reason_codes,
+        objection_counts=objection_counts,
     )
 
 
@@ -578,7 +686,7 @@ def _non_trade_skip_detail(signal: TradeSignal, decision_label: str) -> str:
             f"(downgraded by DecisionSynthesizer{critic_note}); "
             "only 'trade' opens a position."
         )
-    if critic is not None and (critic.verdict or "").strip().lower() == "accept":
+    if critic is not None and (critic.verdict or "").strip().lower() in SOFT_ACCEPT_VERDICTS:
         return (
             f"Forseti decision is '{decision_label}' "
             f"(Critic accepted: {critic.describe()}); "

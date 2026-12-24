@@ -36,6 +36,12 @@ from app.services.backtest.data_loader import (
     resolve_vix_as_of,
 )
 from app.services.checklist import evaluate_checklist_with_diagnostics, has_short_term_uptrend
+from app.services.ranking import (
+    RankingCandidate,
+    compute_rs_momentum,
+    compute_trend_strength,
+    rank_candidates,
+)
 from app.services.risk import (
     PRICE_PRECISION,
     RiskConfig,
@@ -55,6 +61,10 @@ RATE_PRECISION = Decimal("0.000001")
 MONEY_PRECISION = Decimal("0.0001")
 HUNDRED = Decimal("100")
 BPS_DIVISOR = Decimal("10000")
+CRITIC_HAIRCUT_SLOPE = Decimal("5.0")
+CRITIC_HAIRCUT_MIN = Decimal("0.25")
+HAIRCUT_PRECISION = Decimal("0.0001")
+ANNUALIZATION_SESSIONS = Decimal("252")
 
 
 @dataclass(frozen=True)
@@ -80,6 +90,11 @@ class _PendingOrder:
     confidence: Decimal
     risk_reward: Decimal
     warnings: tuple[str, ...]
+    checklist_score: int = 0
+    rs_momentum: Optional[Decimal] = None
+    trend_200: Optional[Decimal] = None
+    critic_penalty: Optional[Decimal] = None
+    critic_haircut_multiplier: Optional[Decimal] = None
 
 
 @dataclass
@@ -108,6 +123,8 @@ class _OpenPosition:
     tp1_exit_price: Optional[Decimal] = None
     tp1_shares: int = 0
     pending_next_bar_stop: Optional[Decimal] = None
+    critic_penalty: Optional[Decimal] = None
+    critic_haircut_multiplier: Optional[Decimal] = None
 
 
 @dataclass
@@ -123,6 +140,7 @@ class _PortfolioState:
     open_positions: dict[str, _OpenPosition] = field(default_factory=dict)
     closed_trades: list[SimulatedTrade] = field(default_factory=list)
     last_close_by_ticker: dict[str, Decimal] = field(default_factory=dict)
+    daily_returns: list[Decimal] = field(default_factory=list)
 
 
 def run_walk_forward_simulation(
@@ -194,7 +212,7 @@ def _process_pending_fills(
     config: BacktestStrategyConfig,
 ) -> None:
     eligible = _eligible_pending_orders(state, dataset, session_date)
-    ordered = sorted(eligible, key=lambda item: _slot_sort_key(item, config.slot_ranking))
+    ordered = _order_eligible_pending_orders(eligible, config.slot_ranking)
     throttled = _is_drawdown_throttled(state, config)
     if throttled and config.drawdown_throttle_mode == "halt":
         return
@@ -243,6 +261,29 @@ def _eligible_pending_orders(
         if Decimal(str(bar.low)) <= order.limit_price:
             eligible.append(order)
     return eligible
+
+
+def _order_eligible_pending_orders(
+    eligible: list[_PendingOrder],
+    ranking: str,
+) -> list[_PendingOrder]:
+    if ranking == "cross_sectional_rs":
+        by_ticker = {order.ticker: order for order in eligible}
+        ranked = rank_candidates(
+            [
+                RankingCandidate(
+                    ticker=order.ticker,
+                    risk_reward=order.risk_reward,
+                    confidence=order.confidence,
+                    checklist_score=order.checklist_score,
+                    rs_momentum=order.rs_momentum,
+                    trend_strength=order.trend_200,
+                )
+                for order in eligible
+            ]
+        )
+        return [by_ticker[item.ticker] for item in ranked]
+    return sorted(eligible, key=lambda item: _slot_sort_key(item, ranking))
 
 
 def _slot_sort_key(
@@ -345,6 +386,8 @@ def _attempt_fill_order(
         warnings=order.warnings,
         entry_cost_eur=entry_cost_eur,
         total_costs_eur=entry_cost_eur,
+        critic_penalty=order.critic_penalty,
+        critic_haircut_multiplier=order.critic_haircut_multiplier,
     )
     state.open_positions[order.ticker] = position
     _check_fill_date_protective_stop(state, position, bar, session_date, config)
@@ -613,6 +656,8 @@ def _update_daily_mtm(
     state.max_drawdown_eur = max(state.max_drawdown_eur, drawdown_eur)
     state.max_drawdown_pct = max(state.max_drawdown_pct, drawdown_pct)
     state.last_drawdown_eur = drawdown_eur
+    if state.last_equity_eur > Decimal("0"):
+        state.daily_returns.append((equity_eur / state.last_equity_eur) - Decimal("1"))
     state.last_equity_eur = equity_eur
 
 
@@ -722,6 +767,8 @@ def _evaluate_ticker_signal(
         session_date=session_date,
         equity_for_sizing=equity_for_sizing,
         confidence=confidence,
+        checklist_score=score,
+        sma_200=technical_feature.sma_200 if technical_feature else None,
         warnings=warnings,
         config=config,
     )
@@ -760,6 +807,8 @@ def _build_pending_order(
     session_date: date,
     equity_for_sizing: Decimal,
     confidence: Decimal,
+    checklist_score: int,
+    sma_200: Optional[Decimal],
     warnings: list[str],
     config: BacktestStrategyConfig,
 ) -> Optional[_PendingOrder]:
@@ -770,6 +819,14 @@ def _build_pending_order(
     if levels is None:
         return None
     limit_price, stop_loss, tp1, tp2, risk_reward, shares = levels
+    haircut = _apply_ablation_haircut(
+        shares=shares,
+        checklist_score=checklist_score,
+        config=config,
+    )
+    if haircut is None:
+        return None
+    adjusted_shares, critic_penalty, critic_haircut_multiplier = haircut
     time_stop_at = _resolve_time_stop_date(session_date, config.time_stop_sessions)
 
     return _PendingOrder(
@@ -781,12 +838,41 @@ def _build_pending_order(
         stop_loss=stop_loss,
         take_profit_1=tp1,
         take_profit_2=tp2,
-        shares=shares,
+        shares=adjusted_shares,
         time_stop_at=time_stop_at,
         confidence=confidence,
         risk_reward=risk_reward,
         warnings=tuple(warnings),
+        checklist_score=checklist_score,
+        rs_momentum=compute_rs_momentum(bars),
+        trend_200=compute_trend_strength(bars[-1].close if bars else None, sma_200),
+        critic_penalty=critic_penalty,
+        critic_haircut_multiplier=critic_haircut_multiplier,
     )
+
+
+def _apply_ablation_haircut(
+    *,
+    shares: int,
+    checklist_score: int,
+    config: BacktestStrategyConfig,
+) -> Optional[tuple[int, Optional[Decimal], Optional[Decimal]]]:
+    if config.critic_haircut_ablation_mode == "off":
+        return shares, None, None
+    if checklist_score > config.critic_soft_penalty_score_max:
+        return shares, Decimal("0.0000"), Decimal("1.0000")
+    penalty = config.critic_soft_penalty_amount
+    raw_multiplier = Decimal("1.0") - (CRITIC_HAIRCUT_SLOPE * penalty)
+    multiplier = max(
+        CRITIC_HAIRCUT_MIN,
+        min(Decimal("1.0"), raw_multiplier),
+    ).quantize(HAIRCUT_PRECISION, rounding=ROUND_HALF_UP)
+    adjusted_shares = int(
+        (Decimal(shares) * multiplier).to_integral_value(rounding=ROUND_FLOOR)
+    )
+    if adjusted_shares < 1:
+        return None
+    return adjusted_shares, penalty, multiplier
 
 
 def _compute_trade_levels(
@@ -884,6 +970,8 @@ def _build_simulation_result(
         winning_trades=winning_trades,
         losing_trades=losing_trades,
         win_rate=win_rate,
+        expectancy_r=_compute_expectancy_r(state.closed_trades, config.fx_eur_per_usd),
+        sharpe_ratio=_compute_sharpe_ratio(state.daily_returns),
         gross_return_pct=_quantize_rate(gross_return_pct),
         net_return_after_costs_pct=_quantize_rate(net_return_pct),
         total_costs_eur=_quantize_money(total_costs),
@@ -975,8 +1063,43 @@ def _to_simulated_trade(
         net_return_pct=_quantize_rate(net_return_pct),
         confidence=pos.confidence,
         risk_reward=pos.risk_reward,
+        critic_penalty=pos.critic_penalty,
+        critic_haircut_multiplier=pos.critic_haircut_multiplier,
         warnings=list(pos.warnings),
     )
+
+
+def _compute_expectancy_r(
+    closed_trades: list[SimulatedTrade],
+    fx_eur_per_usd: Decimal,
+) -> Optional[Decimal]:
+    r_multiples: list[Decimal] = []
+    for trade in closed_trades:
+        per_share_risk = trade.entry_fill_price - trade.initial_stop_loss
+        if per_share_risk <= Decimal("0"):
+            per_share_risk = trade.limit_price - trade.initial_stop_loss
+        initial_risk_eur = per_share_risk * Decimal(trade.shares) * fx_eur_per_usd
+        if initial_risk_eur > Decimal("0"):
+            r_multiples.append(trade.net_pnl_eur / initial_risk_eur)
+    if not r_multiples:
+        return None
+    mean_r = sum(r_multiples, Decimal("0")) / Decimal(len(r_multiples))
+    return _quantize_money(mean_r)
+
+
+def _compute_sharpe_ratio(daily_returns: list[Decimal]) -> Optional[Decimal]:
+    count = len(daily_returns)
+    if count < 2:
+        return None
+    mean_r = sum(daily_returns, Decimal("0")) / Decimal(count)
+    var_r = sum(
+        ((ret - mean_r) ** 2 for ret in daily_returns),
+        Decimal("0"),
+    ) / Decimal(count - 1)
+    if var_r <= Decimal("0"):
+        return None
+    sharpe = (mean_r / var_r.sqrt()) * ANNUALIZATION_SESSIONS.sqrt()
+    return _quantize_money(sharpe)
 
 
 def _quantize_price(value: Decimal) -> Decimal:

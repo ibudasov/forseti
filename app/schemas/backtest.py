@@ -62,7 +62,15 @@ class BacktestStrategyConfig(BaseModel):
         "risk_reward_desc",
         "ticker_asc",
         "risk_reward_x_confidence",
+        "cross_sectional_rs",
     ] = "confidence_desc"
+    critic_haircut_ablation_mode: Literal["off", "soft_penalty_by_score"] = "off"
+    critic_soft_penalty_score_max: int = Field(default=8, ge=0, le=11)
+    critic_soft_penalty_amount: Decimal = Field(
+        default=Decimal("0.05"),
+        gt=Decimal("0"),
+        le=Decimal("0.10"),
+    )
     drawdown_throttle_eur: Optional[Decimal] = Field(default=None, gt=Decimal("0"))
     drawdown_throttle_pct: Optional[Decimal] = Field(
         default=None,
@@ -118,6 +126,8 @@ class SimulatedTrade(BaseModel):
     net_return_pct: Decimal
     confidence: Optional[Decimal] = None
     risk_reward: Optional[Decimal] = None
+    critic_penalty: Optional[Decimal] = None
+    critic_haircut_multiplier: Optional[Decimal] = None
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -130,6 +140,8 @@ class BacktestMetricsSummary(BaseModel):
     winning_trades: int = 0
     losing_trades: int = 0
     win_rate: Optional[Decimal] = None
+    expectancy_r: Optional[Decimal] = None
+    sharpe_ratio: Optional[Decimal] = None
     gross_return_pct: Decimal
     net_return_after_costs_pct: Decimal
     total_costs_eur: Decimal
@@ -221,6 +233,17 @@ class TradeBacktestSnapshotRequest(BaseModel):
     order_plan: dict[str, Any] = Field(default_factory=dict)
     strategy_config: Optional[BacktestStrategyConfig] = None
     submitted_at: Optional[datetime] = None
+    critic_verdict: Optional[str] = Field(default=None, max_length=32)
+    critic_penalty: Optional[Decimal] = Field(
+        default=None,
+        ge=Decimal("0"),
+        le=Decimal("1"),
+    )
+    critic_haircut_multiplier: Optional[Decimal] = Field(
+        default=None,
+        gt=Decimal("0"),
+        le=Decimal("1"),
+    )
 
     @field_validator("ticker")
     @classmethod
@@ -256,6 +279,17 @@ class TradeBacktestSnapshotResponse(BaseModel):
     order_plan: dict[str, Any]
     symbol_summary: dict[str, Any]
     portfolio_summary: dict[str, Any]
+    critic_verdict: Optional[str] = Field(default=None, max_length=32)
+    critic_penalty: Optional[Decimal] = Field(
+        default=None,
+        ge=Decimal("0"),
+        le=Decimal("1"),
+    )
+    critic_haircut_multiplier: Optional[Decimal] = Field(
+        default=None,
+        gt=Decimal("0"),
+        le=Decimal("1"),
+    )
     survivorship_caveat: str
     submitted_at: Optional[datetime] = None
     created_at: datetime

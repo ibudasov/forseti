@@ -21,6 +21,7 @@ SlotRankingMode = Literal[
     "risk_reward_desc",
     "ticker_asc",
     "input_order",
+    "cross_sectional_rs",
 ]
 DrawdownThrottleMode = Literal["scale_risk", "halt"]
 
@@ -31,17 +32,45 @@ VALID_SLOT_RANKINGS: frozenset[str] = frozenset(
         "risk_reward_desc",
         "ticker_asc",
         "input_order",
+        "cross_sectional_rs",
     }
 )
 VALID_DRAWDOWN_MODES: frozenset[str] = frozenset({"scale_risk", "halt"})
 SOFT_CRITIC_PENALTY_MAX = Decimal("0.10")
+SOFT_ACCEPT_VERDICTS: frozenset[str] = frozenset({"accept", "pass"})
+HARD_BLOCK_VERDICTS: frozenset[str] = frozenset({"revise", "reject", "downgrade"})
+HARD_BLOCK_REASON_CODES: frozenset[str] = frozenset(
+    {
+        "violated_hard_rule",
+        "stale_or_incomplete_data",
+        "analyst_contradiction",
+        "guardrail_analyst_contradiction",
+        "guardrail_capped_watchlist",
+        "guardrail_forced_no_trade",
+        "guardrail_rejected: risk_number_mismatch",
+        "guardrail_rejected: decision_upgrade_attempt",
+        "guardrail_rejected: memo_claim_mismatch",
+        "critic_requested_revision",
+        "critic_reject_forced_no_trade",
+        "critic_reject_applied",
+    }
+)
+HARD_BLOCK_OBJECTION_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "violated_hard_rule",
+        "stale_or_incomplete_data",
+        "risk_number_mismatch",
+    }
+)
 _DISABLED_ENV_TOKENS: frozenset[str] = frozenset({"", "none", "null", "off", "disabled"})
+_TRUE_ENV_TOKENS: frozenset[str] = frozenset({"1", "true", "yes", "on"})
+_FALSE_ENV_TOKENS: frozenset[str] = frozenset({"0", "false", "no", "off", "none", "null", "disabled"})
 
 _URL_RE = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'<>\\]+")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_BEARER_TOKEN_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+\b")
+_BEARER_TOKEN_RE = re.compile(r"(?i)(?<![A-Za-z0-9])Bearer\s+[A-Za-z0-9._~+/=-]+\b")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?")
-_ALPACA_KEY_RE = re.compile(r"\b(?:PK|AK)[A-Z0-9]{16,}\b")
+_ALPACA_KEY_RE = re.compile(r"(?<![A-Za-z0-9])(?:PK|AK)[A-Z0-9]{16,}(?![A-Za-z0-9])")
 _PROJECT_NUMBER_RE = re.compile(r"(projects/)\d+")
 _LONG_NUMBER_RE = re.compile(r"(?<!\.)\b\d{9,}\b")
 
@@ -124,11 +153,37 @@ def sanitize_snapshot_payload(value: Any) -> Any:
 
 def format_decimal(value: Decimal, *, max_decimals: int = 4) -> str:
     """Format a Decimal with bounded precision and no trailing fractional zeros."""
+    if not value.is_finite():
+        return str(value)
     quantized = value.quantize(Decimal(10) ** -max_decimals, rounding=ROUND_HALF_UP)
     text = f"{quantized:f}"
     if "." in text:
         text = text.rstrip("0").rstrip(".")
     return "0" if text in {"", "-0"} else text
+
+
+def _format_optional_fixed_decimal(value: Decimal | None, *, decimals: int = 4) -> str | None:
+    if value is None or not value.is_finite():
+        return None
+    return f"{value:.{decimals}f}"
+
+
+def _has_hard_block_code(reason_codes: tuple[str, ...]) -> bool:
+    for code in reason_codes:
+        normalized = str(code).strip().lower()
+        if normalized in HARD_BLOCK_REASON_CODES or normalized.startswith("guardrail_rejected:"):
+            return True
+    return False
+
+
+def _has_hard_block_objection(objection_counts: Mapping[str, int]) -> bool:
+    for category, count in objection_counts.items():
+        normalized = str(category).strip().lower()
+        if normalized not in HARD_BLOCK_OBJECTION_CATEGORIES:
+            continue
+        if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -141,31 +196,60 @@ class CriticSummary:
     decision_changed: bool = False
     proposed_decision: str | None = None
     reason_codes: tuple[str, ...] = ()
+    objection_counts: Mapping[str, int] = field(default_factory=dict)
 
     @property
-    def blocks_auto_execute(self) -> bool:
-        """Return True when Critic rejected, revised, downgraded, or applied a high-severity penalty."""
+    def hard_safety_block(self) -> bool:
+        """Return True for non-overridable safety violations that cannot be bypassed."""
         if not self.applied_confidence_penalty.is_finite() or self.applied_confidence_penalty < Decimal("0"):
             return True
         if self.decision_changed:
             return True
         normalized_verdict = (self.verdict or "").strip().lower()
-        if normalized_verdict in {"revise", "reject", "downgrade"}:
+        if normalized_verdict not in {"", "revise"} and normalized_verdict not in SOFT_ACCEPT_VERDICTS:
+            return True
+        normalized_proposed = (self.proposed_decision or "").strip().lower()
+        if normalized_proposed not in {"", "trade", "watchlist"}:
+            return True
+        return _has_hard_block_code(self.reason_codes) or _has_hard_block_objection(self.objection_counts)
+
+    @property
+    def blocks_auto_execute(self) -> bool:
+        """Return True when Critic rejected, revised, downgraded, or applied a high-severity penalty."""
+        if self.hard_safety_block:
+            return True
+        normalized_verdict = (self.verdict or "").strip().lower()
+        if normalized_verdict != "" and normalized_verdict not in SOFT_ACCEPT_VERDICTS:
             return True
         if self.proposed_decision is not None and self.proposed_decision.strip().lower() != "trade":
             return True
         if self.applied_confidence_penalty > SOFT_CRITIC_PENALTY_MAX:
             return True
-        if self.applied_confidence_penalty > Decimal("0") and normalized_verdict != "accept":
+        if self.applied_confidence_penalty > Decimal("0") and normalized_verdict not in SOFT_ACCEPT_VERDICTS:
             return True
         return False
+
+    @property
+    def is_soft_penalty(self) -> bool:
+        """Return True when Critic applied a soft penalty without blocking auto-execution."""
+        if self.blocks_auto_execute:
+            return False
+        normalized_verdict = (self.verdict or "").strip().lower()
+        return (
+            self.applied_confidence_penalty > Decimal("0")
+            and normalized_verdict in SOFT_ACCEPT_VERDICTS
+        )
 
     def describe(self) -> str:
         parts: list[str] = []
         if self.verdict:
             parts.append(f"verdict={self.verdict}")
-        if self.applied_confidence_penalty > 0:
+        if not self.applied_confidence_penalty.is_finite():
+            parts.append(f"penalty={self.applied_confidence_penalty}")
+        elif self.applied_confidence_penalty > 0:
             parts.append(f"penalty=-{format_decimal(self.applied_confidence_penalty)}")
+        elif self.applied_confidence_penalty < 0:
+            parts.append(f"penalty={format_decimal(self.applied_confidence_penalty)}")
         if self.proposed_decision and self.proposed_decision != "trade":
             parts.append(f"proposed={self.proposed_decision}")
         if self.status and self.status != "completed":
@@ -176,11 +260,17 @@ class CriticSummary:
         return {
             "status": self.status,
             "verdict": self.verdict,
-            "applied_confidence_penalty": f"{self.applied_confidence_penalty:.4f}",
+            "applied_confidence_penalty": (
+                f"{self.applied_confidence_penalty:.4f}"
+                if self.applied_confidence_penalty.is_finite()
+                else str(self.applied_confidence_penalty)
+            ),
             "decision_changed": self.decision_changed,
             "proposed_decision": self.proposed_decision,
             "reason_codes": list(self.reason_codes),
+            "objection_counts": dict(self.objection_counts),
             "blocks_auto_execute": self.blocks_auto_execute,
+            "is_soft_penalty": self.is_soft_penalty,
         }
 
 
@@ -210,9 +300,16 @@ class PortfolioRiskConfig:
     phase1_drawdown_cap_eur: Decimal = Decimal("1000.00")
     peak_equity_override_usd: Decimal | None = None
     hwm_state_path: Path | None = None
+    enable_312_ranking: bool = False
+    enable_312_haircut: bool = False
 
     def __post_init__(self) -> None:
         _validate_portfolio_risk_config(self)
+
+    @property
+    def uses_312_ranking(self) -> bool:
+        """Return True when #312 cross-sectional RS ranking is enabled."""
+        return self.enable_312_ranking or self.slot_ranking == "cross_sectional_rs"
 
     @property
     def has_active_governance(self) -> bool:
@@ -248,6 +345,8 @@ class PortfolioRiskConfig:
             phase1_drawdown_cap_eur=Decimal("1000.00"),
             peak_equity_override_usd=None,
             hwm_state_path=None,
+            enable_312_ranking=False,
+            enable_312_haircut=False,
         )
 
     @classmethod
@@ -288,6 +387,8 @@ class PortfolioRiskConfig:
                 source, "PAPER_EQUITY_HWM_USD", default=None
             ),
             hwm_state_path=_env_optional_path(source, "PAPER_EQUITY_HWM_FILE"),
+            enable_312_ranking=_env_bool(source, "PAPER_ENABLE_312_RANKING", default=False),
+            enable_312_haircut=_env_bool(source, "PAPER_ENABLE_312_HAIRCUT", default=False),
         )
 
 
@@ -383,6 +484,20 @@ def _env_optional_path(env: Mapping[str, str], name: str) -> Path | None:
     return Path(cleaned)
 
 
+def _env_bool(env: Mapping[str, str], name: str, *, default: bool) -> bool:
+    raw = env.get(name)
+    if raw is None:
+        return default
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return default
+    if cleaned in _TRUE_ENV_TOKENS:
+        return True
+    if cleaned in _FALSE_ENV_TOKENS:
+        return False
+    raise ValueError(f"Invalid boolean for {name}: {raw!r}")
+
+
 def _env_slot_ranking(env: Mapping[str, str]) -> SlotRankingMode:
     raw = env.get("PAPER_SLOT_RANKING")
     if raw is None or not raw.strip():
@@ -398,6 +513,8 @@ def _env_slot_ranking(env: Mapping[str, str]) -> SlotRankingMode:
         return "ticker_asc"
     if cleaned == "input_order":
         return "input_order"
+    if cleaned == "cross_sectional_rs":
+        return "cross_sectional_rs"
     raise ValueError(f"Unsupported PAPER_SLOT_RANKING: {cleaned!r}")
 
 
@@ -466,6 +583,9 @@ class BracketOrderPlan:
     trace_id: str | None = None
     warnings: tuple[str, ...] = ()
     critic_cohort: CriticCohort = "unknown"
+    critic_verdict: str | None = None
+    critic_penalty: Decimal | None = None
+    critic_haircut_multiplier: Decimal = Decimal("1.0000")
 
     @property
     def estimated_notional_usd(self) -> Decimal:
@@ -501,6 +621,13 @@ class BracketOrderPlan:
             "trace_id": self.trace_id,
             "warnings": list(self.warnings),
             "critic_cohort": self.critic_cohort,
+            "critic_verdict": self.critic_verdict,
+            "critic_penalty": _format_optional_fixed_decimal(self.critic_penalty, decimals=4),
+            "critic_haircut_multiplier": (
+                f"{self.critic_haircut_multiplier:.4f}"
+                if self.critic_haircut_multiplier.is_finite()
+                else "1.0000"
+            ),
             "alpaca_payload": self.to_alpaca_payload(),
         }
 
@@ -903,6 +1030,9 @@ class TradeBacktestSnapshotSummary:
     symbol_summary: dict[str, Any] = field(default_factory=dict)
     portfolio_summary: dict[str, Any] = field(default_factory=dict)
     snapshot_id: int | None = None
+    critic_verdict: str | None = None
+    critic_penalty: Decimal | None = None
+    critic_haircut_multiplier: Decimal | None = None
 
     @classmethod
     def from_api_response(
@@ -933,6 +1063,9 @@ class TradeBacktestSnapshotSummary:
             survivorship_caveat=_optional_text(payload.get("survivorship_caveat")),
             symbol_summary=dict(raw_symbol) if isinstance(raw_symbol, Mapping) else {},
             portfolio_summary=dict(raw_portfolio) if isinstance(raw_portfolio, Mapping) else {},
+            critic_verdict=_optional_text(payload.get("critic_verdict")),
+            critic_penalty=_parse_optional_decimal_text(payload.get("critic_penalty")),
+            critic_haircut_multiplier=_parse_optional_decimal_text(payload.get("critic_haircut_multiplier")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -949,6 +1082,9 @@ class TradeBacktestSnapshotSummary:
             "survivorship_caveat": self.survivorship_caveat,
             "symbol_summary": dict(self.symbol_summary),
             "portfolio_summary": dict(self.portfolio_summary),
+            "critic_verdict": self.critic_verdict,
+            "critic_penalty": _format_optional_fixed_decimal(self.critic_penalty, decimals=4),
+            "critic_haircut_multiplier": _format_optional_fixed_decimal(self.critic_haircut_multiplier, decimals=4),
         }
 
 

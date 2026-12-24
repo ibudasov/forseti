@@ -210,6 +210,8 @@ def _response_from_cached_run(row: StrategyBacktestRun) -> BacktestRunResponse:
         winning_trades=int(summary.get("winning_trades", 0)),
         losing_trades=int(summary.get("losing_trades", 0)),
         win_rate=row.win_rate,
+        expectancy_r=_optional_decimal(summary.get("expectancy_r")),
+        sharpe_ratio=_optional_decimal(summary.get("sharpe_ratio")),
         gross_return_pct=row.gross_return_pct,
         net_return_after_costs_pct=row.net_return_after_costs_pct,
         total_costs_eur=row.total_costs_eur,
@@ -246,6 +248,12 @@ def _response_from_cached_run(row: StrategyBacktestRun) -> BacktestRunResponse:
         trades=trades,
         created_at=row.created_at,
     )
+
+
+def _optional_decimal(value: Any) -> Optional[Decimal]:
+    if value is None or value == "":
+        return None
+    return Decimal(str(value))
 
 
 def _sanitize_mapping(payload: dict[str, Any]) -> dict[str, Any]:

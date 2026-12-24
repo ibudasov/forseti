@@ -110,7 +110,9 @@ default in CLI runs and `run_screen_and_trade`:
 | `PAPER_MAX_POSITIONS_PER_SECTOR` | `--max-sector-positions` | `2` | Max active slots (open positions + open entry orders) per `SectorTag`. Set `none` or `""` to disable. |
 | `PAPER_MAX_SECTOR_HEAT_PCT` | `--max-sector-heat-pct` | *(unset)* | Optional max portfolio heat ratio `(0, 1]` per sector. |
 | `PAPER_MAX_OPEN_POSITIONS` | `--max-open-positions` | `6` | Max concurrent active portfolio slots. Set `none` or `""` to disable. |
-| `PAPER_SLOT_RANKING` | `--slot-ranking` | `risk_reward_x_confidence` | Candidate ranking mode (`risk_reward_x_confidence`, `confidence_desc`, `risk_reward_desc`, `ticker_asc`, `input_order`). |
+| `PAPER_SLOT_RANKING` | `--slot-ranking` | `risk_reward_x_confidence` | Candidate ranking mode (`risk_reward_x_confidence`, `confidence_desc`, `risk_reward_desc`, `ticker_asc`, `input_order`, `cross_sectional_rs`). |
+| `PAPER_ENABLE_312_RANKING` | `--enable-312-ranking` | `false` | `#309`-gated flag enabling Stage 1 cross-sectional RS `ranking_score` propagation into Stage 2 / slot ranking (disabled by default). |
+| `PAPER_ENABLE_312_HAIRCUT` | `--enable-312-haircut` | `false` | `#309`-gated flag enabling graded Critic soft-penalty position-size haircuts (`max(0.25, 1 - 5 * penalty)`, whole-share floor; disabled by default). |
 | `PAPER_DRAWDOWN_THROTTLE_PCT` | `--drawdown-throttle-pct` | `0.05` | Drawdown ratio `(0, 1)` from peak equity activating throttle. |
 | `PAPER_DRAWDOWN_THROTTLE_USD` | `--drawdown-throttle-usd` | *(unset)* | Optional absolute drawdown USD (`> 0`) threshold. |
 | `PAPER_DRAWDOWN_THROTTLE_MODE` | `--drawdown-throttle-mode` | `scale_risk` | `scale_risk` scales planned `qty` by `PAPER_DRAWDOWN_RISK_MULTIPLIER`; `halt` skips new entries. |
@@ -130,6 +132,13 @@ Pass `--no-portfolio-caps` to disable all caps and slot ranking for an ad-hoc ru
 | `--risk-percentage` | *(Forseti default `0.01`)* | Optional per-trade risk fraction override forwarded to `GET /screening` and `POST /analyze`. |
 | `--fx-usd-per-eur` | *(auto via `/macro/latest`)* | Optional explicit EUR->USD FX rate override (USD per 1 EUR) used for live equity sync and `--input-file` mismatch checks. |
 | `--allow-sizing-mismatch` | `false` | Allow `--input-file --execute` even when payload `account_size_eur` diverges from live broker equity by `> 20%`. |
+
+### Cross-Sectional Ranking & Graded Critic Haircuts (`#312` / `#309` Gate)
+
+Both `#312` live paper-trading controls default to `false` (`PAPER_ENABLE_312_RANKING=false`, `PAPER_ENABLE_312_HAIRCUT=false`) until `#309` walk-forward ablation validates them for production:
+
+- **Cross-sectional RS ranking (`--enable-312-ranking` or `--slot-ranking cross_sectional_rs`):** Propagates Stage 1 deterministic relative-strength `ranking_score` onto Stage 2 `TradeSignal`s and orders candidate slots by `cross_sectional_rs`.
+- **Graded Critic size haircuts (`--enable-312-haircut`):** Scales whole-share `qty` via `floor(baseline_qty * max(0.25, 1 - 5.0 * penalty))` on soft Critic penalties (`verdict` in `{"accept", "pass"}`, `0 < penalty <= 0.10`, `decision_changed=false`), skipping with `critic_haircut_below_min_size` when `< 1` share, while preserving 100% hard blocks (`revise`/`reject`/`downgrade`, `violated_hard_rule`, `stale_or_incomplete_data`, `analyst_contradiction`) and leaving `AnalyzeResponse` deterministic risk fields untouched.
 
 ### Slot Ranking & Machine-Readable Skip Reasons
 

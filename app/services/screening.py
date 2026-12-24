@@ -5,11 +5,12 @@ import time
 from datetime import date, datetime, timezone
 from typing import Optional
 
-from app.db.repository import get_latest_eur_usd, list_active_securities
+from app.db.repository import get_latest_eur_usd, get_ranking_inputs_for_tickers, list_active_securities
 from app.schemas.analyze import AnalyzeResponse
 from app.schemas.screening import ScreeningItem, ScreeningResponse
 from app.services import analyzer as analyzer_module
 from app.services.analyzer import ENGINE_VERSION
+from app.services.ranking import RankingCandidate, compute_cross_sectional_scores
 from app.services.redaction import redact
 from app.settings import get_settings
 
@@ -65,8 +66,66 @@ def _to_error_item(security, exc: Exception) -> ScreeningItem:
 
 def _sort_key(item: ScreeningItem):
     if item.status == "error":
-        return (1, 0, 0.0, item.ticker)
-    return (0, _DECISION_RANK[item.decision], -(item.confidence or 0.0), item.ticker)
+        return (1, 0, 0.0, 0.0, 0.0, item.ticker)
+    if item.decision == "trade":
+        return (
+            0,
+            _DECISION_RANK["trade"],
+            -(item.ranking_score or 0.0),
+            -(item.risk_reward or 0.0),
+            -(item.confidence or 0.0),
+            item.ticker,
+        )
+    return (
+        0,
+        _DECISION_RANK[item.decision],
+        0.0,
+        0.0,
+        -(item.confidence or 0.0),
+        item.ticker,
+    )
+
+
+def _apply_trade_ranking(
+    items: list[ScreeningItem],
+    *,
+    as_of_date: date,
+    engine=None,
+) -> None:
+    trade_items = [item for item in items if item.status == "ok" and item.decision == "trade"]
+    if not trade_items:
+        return
+
+    if engine is not None:
+        bars_by_ticker, features_by_ticker = get_ranking_inputs_for_tickers(
+            [item.ticker for item in trade_items],
+            as_of_date=as_of_date,
+            engine=engine,
+        )
+    else:
+        bars_by_ticker, features_by_ticker = {}, {}
+
+    candidates = [
+        RankingCandidate(
+            ticker=item.ticker,
+            risk_reward=item.risk_reward,
+            confidence=item.confidence,
+            checklist_score=item.checklist_score,
+            bars=bars_by_ticker.get(item.ticker),
+            sma_200=(
+                features_by_ticker[item.ticker].sma_200
+                if item.ticker in features_by_ticker
+                else None
+            ),
+        )
+        for item in trade_items
+    ]
+    ranked_by_ticker = compute_cross_sectional_scores(candidates)
+    for item in trade_items:
+        ranked = ranked_by_ticker.get(item.ticker)
+        if ranked is not None:
+            item.ranking_score = float(ranked.ranking_score)
+            item.cross_sectional_rank = ranked.cross_sectional_rank
 
 
 def _sort_items(items: list[ScreeningItem]) -> list[ScreeningItem]:
@@ -110,6 +169,7 @@ def run_screening(
             logger.exception("screening_ticker_failed", extra={"ticker": security.ticker})
             items.append(_to_error_item(security, exc))
 
+    _apply_trade_ranking(items, as_of_date=today, engine=engine)
     ordered_items = _sort_items(items)
     trade_count = sum(1 for item in ordered_items if item.status == "ok" and item.decision == "trade")
     watchlist_count = sum(1 for item in ordered_items if item.status == "ok" and item.decision == "watchlist")
