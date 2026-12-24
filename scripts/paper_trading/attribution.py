@@ -19,6 +19,7 @@ from scripts.paper_trading.lifecycle import (
 from scripts.paper_trading.models import (
     AccountFillActivity,
     CriticCohort,
+    HARD_BLOCK_VERDICTS,
     PaperOrder,
     PaperPosition,
     format_decimal,
@@ -53,6 +54,9 @@ class ClosedTradeAttribution:
     exit_filled_at: datetime | None
     holding_sessions: int | None
     time_stop_at: date | None
+    critic_verdict: str | None = None
+    critic_penalty: Decimal | None = None
+    critic_haircut_multiplier: Decimal | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -60,6 +64,9 @@ class ClosedTradeAttribution:
             "client_order_id": self.client_order_id,
             "trace_id": self.trace_id,
             "critic_cohort": self.critic_cohort,
+            "critic_verdict": self.critic_verdict,
+            "critic_penalty": _fmt_price(self.critic_penalty, decimals=4),
+            "critic_haircut_multiplier": _fmt_price(self.critic_haircut_multiplier, decimals=4),
             "entry_limit_price": _fmt_price(self.entry_limit_price),
             "entry_fill_price": _fmt_price(self.entry_fill_price),
             "entry_slippage_usd": _fmt_price(self.entry_slippage_usd, decimals=4),
@@ -127,6 +134,7 @@ class AttributionSummary:
     avg_entry_slippage_bps: Decimal | None = None
     by_exit_reason: dict[str, dict[str, Any]] = field(default_factory=dict)
     by_critic_cohort: dict[str, dict[str, Any]] = field(default_factory=dict)
+    by_critic_haircut: dict[str, dict[str, Any]] = field(default_factory=dict)
     overdue_open_positions: tuple[OverdueOpenPosition, ...] = ()
     stale_open_orders: tuple[StaleOpenOrder, ...] = ()
     unmatched_closed_orders_count: int = 0
@@ -143,6 +151,7 @@ class AttributionSummary:
             "avg_entry_slippage_bps": _fmt_price(self.avg_entry_slippage_bps, decimals=2),
             "by_exit_reason": dict(self.by_exit_reason),
             "by_critic_cohort": dict(self.by_critic_cohort),
+            "by_critic_haircut": dict(self.by_critic_haircut),
             "overdue_open_positions": [item.to_dict() for item in self.overdue_open_positions],
             "stale_open_orders": [item.to_dict() for item in self.stale_open_orders],
             "unmatched_closed_orders_count": self.unmatched_closed_orders_count,
@@ -493,6 +502,9 @@ def _attribute_entry_order(
         exit_filled_at=exit_filled_at,
         holding_sessions=holding_sessions,
         time_stop_at=time_stop_at,
+        critic_verdict=_resolve_critic_verdict(snapshot),
+        critic_penalty=_resolve_critic_penalty(snapshot),
+        critic_haircut_multiplier=_resolve_critic_haircut_multiplier(snapshot),
     )
 
 
@@ -756,6 +768,54 @@ def _resolve_critic_cohort(snapshot: Mapping[str, Any] | None) -> CriticCohort:
         return "clean"
     if raw == "penalized":
         return "penalized"
+    return "unknown"
+
+
+def _resolve_critic_verdict(snapshot: Mapping[str, Any] | None) -> str | None:
+    if snapshot is None:
+        return None
+    top = _optional_text(snapshot.get("critic_verdict"))
+    if top is not None:
+        return top
+    order_plan = _extract_order_plan(snapshot)
+    return _optional_text(order_plan.get("critic_verdict"))
+
+
+def _resolve_critic_penalty(snapshot: Mapping[str, Any] | None) -> Decimal | None:
+    if snapshot is None:
+        return None
+    top = _parse_optional_decimal(snapshot.get("critic_penalty"))
+    if top is not None:
+        return top
+    order_plan = _extract_order_plan(snapshot)
+    return _parse_optional_decimal(order_plan.get("critic_penalty"))
+
+
+def _resolve_critic_haircut_multiplier(snapshot: Mapping[str, Any] | None) -> Decimal | None:
+    if snapshot is None:
+        return None
+    top = _parse_optional_decimal(snapshot.get("critic_haircut_multiplier"))
+    if top is not None:
+        return top
+    order_plan = _extract_order_plan(snapshot)
+    return _parse_optional_decimal(order_plan.get("critic_haircut_multiplier"))
+
+
+def _critic_haircut_bucket(trade: ClosedTradeAttribution) -> str:
+    if trade.critic_haircut_multiplier is not None and trade.critic_haircut_multiplier < Decimal("1"):
+        return "haircutted"
+    is_penalized = (
+        trade.critic_cohort == "penalized"
+        or (trade.critic_penalty is not None and trade.critic_penalty > Decimal("0"))
+        or (
+            trade.critic_verdict is not None
+            and trade.critic_verdict.strip().lower() in HARD_BLOCK_VERDICTS
+        )
+    )
+    if is_penalized:
+        return "penalized_unhaircutted"
+    if trade.critic_cohort == "clean" or trade.critic_verdict is not None or trade.critic_penalty is not None:
+        return "clean"
     return "unknown"
 
 
@@ -1175,6 +1235,7 @@ def _summarize_trades(
         avg_entry_slippage_bps=avg_slip,
         by_exit_reason=_group_trade_stats(trades, key_fn=lambda t: t.exit_reason),
         by_critic_cohort=_group_trade_stats(trades, key_fn=lambda t: t.critic_cohort),
+        by_critic_haircut=_group_trade_stats(trades, key_fn=_critic_haircut_bucket),
         overdue_open_positions=overdue_positions,
         stale_open_orders=stale_orders,
         unmatched_closed_orders_count=unmatched_closed_orders_count,

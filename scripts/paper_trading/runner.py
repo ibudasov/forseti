@@ -494,12 +494,26 @@ def _render_attribution_status_lines(attribution: AttributionSummary) -> list[st
             else "n/a"
         )
         sess_str = str(trade.holding_sessions) if trade.holding_sessions is not None else "n/a"
+        haircut_note = (
+            f" haircut={trade.critic_haircut_multiplier:.4f}x"
+            if trade.critic_haircut_multiplier is not None
+            and trade.critic_haircut_multiplier < Decimal("1")
+            else ""
+        )
         lines.append(
             f"  {trade.ticker} [{trade.critic_cohort}]: qty={format_decimal(trade.qty_filled)} "
             f"entry=${trade.entry_fill_price:.2f} exit=${trade.exit_fill_price:.2f} "
-            f"pnl=${trade.realized_pnl_usd:.2f} R={r_str} reason={trade.exit_reason} "
+            f"pnl=${trade.realized_pnl_usd:.2f} R={r_str}{haircut_note} reason={trade.exit_reason} "
             f"sessions={sess_str} cid={trade.client_order_id}"
         )
+    if attribution.by_critic_haircut:
+        lines.append("  Critic Haircut Cohorts:")
+        for bucket, stats in attribution.by_critic_haircut.items():
+            lines.append(
+                f"    {bucket}: count={stats['count']} wins={stats['win_count']} "
+                f"losses={stats['loss_count']} pnl=${stats['realized_pnl_usd']} "
+                f"avg_r={stats['avg_realized_r_multiple'] or 'n/a'}"
+            )
     if attribution.overdue_open_positions:
         lines.append(f"Overdue Open Positions ({len(attribution.overdue_open_positions)}):")
         for pos in attribution.overdue_open_positions:
@@ -835,7 +849,12 @@ def _prepare_candidate(
     risk_config: PortfolioRiskConfig,
     sector_resolver: _SectorResolver,
 ) -> SlotCandidate | ExecutionItemResult:
-    planned = build_order_plan(signal, time_in_force=time_in_force, id_suffix=id_suffix)
+    planned = build_order_plan(
+        signal,
+        time_in_force=time_in_force,
+        id_suffix=id_suffix,
+        apply_critic_haircut=risk_config.enable_312_haircut,
+    )
     if isinstance(planned, SkippedSignal):
         outcome: ExecutionOutcome = "rejected" if planned.is_error else "skipped"
         return ExecutionItemResult(
@@ -1055,9 +1074,20 @@ def _check_critic_gate(
     *,
     require_clean_critic: bool,
 ) -> ExecutionItemResult | None:
-    if not require_clean_critic or signal.critic_effect is None:
+    if signal.critic_effect is None:
         return None
-    if not signal.critic_effect.blocks_auto_execute:
+    if signal.critic_effect.hard_safety_block:
+        return ExecutionItemResult(
+            ticker=plan.symbol,
+            outcome="skipped",
+            reason="critic_hard_block",
+            detail=(
+                f"Blocked auto-execution due to hard Critic safety block ({signal.critic_effect.describe()}); "
+                "this cannot be overridden."
+            ),
+            plan=plan,
+        )
+    if not require_clean_critic or not signal.critic_effect.blocks_auto_execute:
         return None
     return ExecutionItemResult(
         ticker=plan.symbol,
@@ -1181,6 +1211,17 @@ def build_trade_snapshot_request(
         "agent_run_id": None,
         "as_of_date": as_of_date.isoformat() if as_of_date is not None else None,
         "start_date": None,
+        "critic_verdict": plan.critic_verdict,
+        "critic_penalty": (
+            f"{plan.critic_penalty:.4f}"
+            if plan.critic_penalty is not None and plan.critic_penalty.is_finite()
+            else None
+        ),
+        "critic_haircut_multiplier": (
+            f"{plan.critic_haircut_multiplier:.4f}"
+            if plan.critic_haircut_multiplier.is_finite()
+            else "1.0000"
+        ),
         "order_plan": plan.to_summary_dict(),
         "submitted_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -1274,9 +1315,14 @@ def _render_item_lines(item: ExecutionItemResult) -> list[str]:
     if item.plan is None:
         return lines
     plan = item.plan
+    haircut_note = (
+        f" | critic_haircut={plan.critic_haircut_multiplier:.4f}x"
+        if plan.critic_haircut_multiplier < Decimal("1")
+        else ""
+    )
     lines.append(
         f"  Bracket: entry_range=[${plan.entry_range[0]:.2f}, ${plan.entry_range[1]:.2f}] "
-        f"| notional=${plan.estimated_notional_usd:.2f} | client_order_id={plan.client_order_id}"
+        f"| notional=${plan.estimated_notional_usd:.2f}{haircut_note} | client_order_id={plan.client_order_id}"
     )
     if plan.take_profit_2 is not None and plan.take_profit_price != plan.take_profit_2:
         lines.append(f"  Reference TP2 (not submitted): ${plan.take_profit_2:.2f}")

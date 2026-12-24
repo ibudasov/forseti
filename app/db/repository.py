@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Sequence
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -276,6 +276,94 @@ def get_latest_technical_feature(
     stmt = stmt.order_by(TechnicalFeature.as_of_date.desc()).limit(1)
     with get_session(engine) as session:
         return session.exec(stmt).first()
+
+
+def get_ranking_inputs_for_tickers(
+    tickers: Sequence[str],
+    *,
+    as_of_date: date,
+    bar_limit: int = 250,
+    engine=None,
+) -> tuple[dict[str, list[PriceBar]], dict[str, TechnicalFeature]]:
+    """Batch-load PIT price bars (ascending) and latest technical features <= as_of_date."""
+    normalized_tickers = sorted({_normalize_ticker(t) for t in tickers if t and t.strip()})
+    if not normalized_tickers:
+        return {}, {}
+
+    engine = engine or get_engine()
+    bars_by_ticker: dict[str, list[PriceBar]] = {ticker: [] for ticker in normalized_tickers}
+    features_by_ticker: dict[str, TechnicalFeature] = {}
+
+    sec_table = Security.__table__
+    bar_table = PriceBar.__table__
+    feature_table = TechnicalFeature.__table__
+
+    with get_session(engine) as session:
+        if bar_limit > 0:
+            ranked_bars = (
+                sa.select(
+                    bar_table.c.security_id.label("security_id"),
+                    bar_table.c.bar_date.label("bar_date"),
+                    sa.func.row_number()
+                    .over(
+                        partition_by=bar_table.c.security_id,
+                        order_by=bar_table.c.bar_date.desc(),
+                    )
+                    .label("rn"),
+                )
+                .join(sec_table, sec_table.c.id == bar_table.c.security_id)
+                .where(sec_table.c.ticker.in_(normalized_tickers))
+                .where(bar_table.c.bar_date <= as_of_date)
+                .subquery()
+            )
+            bar_stmt = (
+                select(Security.ticker, PriceBar)
+                .join(Security, Security.id == PriceBar.security_id)
+                .join(
+                    ranked_bars,
+                    sa.and_(
+                        PriceBar.security_id == ranked_bars.c.security_id,
+                        PriceBar.bar_date == ranked_bars.c.bar_date,
+                    ),
+                )
+                .where(ranked_bars.c.rn <= bar_limit)
+                .order_by(Security.ticker.asc(), PriceBar.bar_date.asc())
+            )
+            for ticker, bar in session.exec(bar_stmt).all():
+                bars_by_ticker.setdefault(ticker, []).append(bar)
+
+        ranked_features = (
+            sa.select(
+                feature_table.c.security_id.label("security_id"),
+                feature_table.c.as_of_date.label("as_of_date"),
+                sa.func.row_number()
+                .over(
+                    partition_by=feature_table.c.security_id,
+                    order_by=feature_table.c.as_of_date.desc(),
+                )
+                .label("rn"),
+            )
+            .join(sec_table, sec_table.c.id == feature_table.c.security_id)
+            .where(sec_table.c.ticker.in_(normalized_tickers))
+            .where(feature_table.c.as_of_date <= as_of_date)
+            .subquery()
+        )
+        feature_stmt = (
+            select(Security.ticker, TechnicalFeature)
+            .join(Security, Security.id == TechnicalFeature.security_id)
+            .join(
+                ranked_features,
+                sa.and_(
+                    TechnicalFeature.security_id == ranked_features.c.security_id,
+                    TechnicalFeature.as_of_date == ranked_features.c.as_of_date,
+                ),
+            )
+            .where(ranked_features.c.rn == 1)
+        )
+        for ticker, feature in session.exec(feature_stmt).all():
+            features_by_ticker[ticker] = feature
+
+    return bars_by_ticker, features_by_ticker
 
 
 _FUNDAMENTAL_FIELD_TO_METRIC: tuple[tuple[str, str], ...] = (

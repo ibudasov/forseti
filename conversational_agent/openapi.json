@@ -1320,6 +1320,18 @@
             ],
             "title": "Confidence"
           },
+          "cross_sectional_rank": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cross Sectional Rank"
+          },
           "debug_reason": {
             "anyOf": [
               {
@@ -1421,6 +1433,19 @@
               }
             ],
             "title": "Position Size Usd"
+          },
+          "ranking_score": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ranking Score"
           },
           "reasons": {
             "anyOf": [
