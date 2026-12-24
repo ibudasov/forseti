@@ -211,7 +211,12 @@ def load_backtest_dataset(
     with get_session(target_engine) as session:
         securities = _load_securities(session, ticker=ticker, tickers=tickers)
         sec_ids = [sec.id for sec in securities if sec.id is not None]
-        bars_map = _load_bars_by_security(session, sec_ids, as_of_date=as_of_date)
+        bars_map = _load_bars_by_security(
+            session,
+            sec_ids,
+            start_date=start_date,
+            as_of_date=as_of_date,
+        )
         features_map = _load_features_by_security(
             session,
             sec_ids,
@@ -328,17 +333,62 @@ def _load_bars_by_security(
     session: Session,
     sec_ids: list[int],
     *,
+    start_date: Optional[date] = None,
     as_of_date: date,
 ) -> dict[int, tuple[PriceBar, ...]]:
+    if start_date is not None and start_date > as_of_date:
+        raise ValueError("start_date must be on or before as_of_date.")
     if not sec_ids:
         return {}
     table = PriceBar.__table__
-    rows = session.exec(
+    if start_date is None:
+        rows = session.exec(
+            select(PriceBar)
+            .where(table.c.security_id.in_(sec_ids))
+            .where(table.c.bar_date <= as_of_date)
+            .order_by(table.c.security_id.asc(), table.c.bar_date.asc())
+        ).all()
+        return _group_bars_by_security(rows)
+
+    ranked_pre_start = (
+        sa.select(
+            table.c.security_id.label("security_id"),
+            table.c.bar_date.label("bar_date"),
+            sa.func.row_number()
+            .over(
+                partition_by=table.c.security_id,
+                order_by=table.c.bar_date.desc(),
+            )
+            .label("rn"),
+        )
+        .where(table.c.security_id.in_(sec_ids))
+        .where(table.c.bar_date < start_date)
+        .where(table.c.bar_date <= as_of_date)
+        .subquery()
+    )
+    lookback_rows = session.exec(
+        select(PriceBar)
+        .join(
+            ranked_pre_start,
+            sa.and_(
+                table.c.security_id == ranked_pre_start.c.security_id,
+                table.c.bar_date == ranked_pre_start.c.bar_date,
+            ),
+        )
+        .where(ranked_pre_start.c.rn <= LOOKBACK_BAR_LIMIT)
+        .order_by(table.c.security_id.asc(), table.c.bar_date.asc())
+    ).all()
+    in_window_rows = session.exec(
         select(PriceBar)
         .where(table.c.security_id.in_(sec_ids))
+        .where(table.c.bar_date >= start_date)
         .where(table.c.bar_date <= as_of_date)
         .order_by(table.c.security_id.asc(), table.c.bar_date.asc())
     ).all()
+    return _group_bars_by_security([*lookback_rows, *in_window_rows])
+
+
+def _group_bars_by_security(rows: Sequence[PriceBar]) -> dict[int, tuple[PriceBar, ...]]:
     grouped: dict[int, list[PriceBar]] = {}
     for row in rows:
         grouped.setdefault(row.security_id, []).append(row)

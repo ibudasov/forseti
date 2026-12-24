@@ -1,13 +1,14 @@
 """Week 10 exit criteria: stable private API, cloud trust, demo, reproducibility and documentation."""
 from __future__ import annotations
 
+import re
 import time
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from scripts import demo_check
 from scripts.cloud_scorecard import gcp2, gcp4, gcp6
 from scripts.cloud_scorecard.environment import Environment
-from scripts.cloud_scorecard.model import Check, Cost, Outcome, worst_outcome
+from scripts.cloud_scorecard.model import Check, Cost, Outcome, Status, worst_outcome
 
 GROUP = "Exit criteria"
 TRUST_JOB = "forseti-trust-check"
@@ -19,6 +20,54 @@ GOOGLE_MANAGED_ACCOUNT = r"@(gcp-sa-[a-z0-9-]+\.iam|cloudservices|developer|syst
 MUTATING_METHOD = r"(?i)(create|insert|update|patch|delete|setIamPolicy|undelete|replace)"
 IGNORED_CONNECT_METHOD = "cloudsql.instances.connect"
 MUTATING_ROLE_MARKERS = ("admin", "developer", "editor", "writer")
+AUDIT_LOG_LIMIT = 500
+IAM_SERVICE = "iam.googleapis.com"
+CRM_SERVICE = "cloudresourcemanager.googleapis.com"
+CREATE_SERVICE_ACCOUNT_METHOD = "google.iam.admin.v1.CreateServiceAccount"
+PROJECT_RESOURCE_RE = re.compile(r"^projects/[^/]+$")
+CREATE_SERVICE_ACCOUNT_RESPONSE_NAME_RE = re.compile(
+    r"^projects/[^/]+/serviceAccounts/[^/]+@[^/]+\.iam\.gserviceaccount\.com$"
+)
+SERVICE_ACCOUNT_RESOURCE_RE = re.compile(
+    r"^projects/[^/]+/serviceAccounts/(?:[^/]+@[^/]+\.iam\.gserviceaccount\.com|[0-9]+)$"
+)
+WIF_POOL_RESOURCE_RE = re.compile(r"^projects/[^/]+/locations/global/workloadIdentityPools/github$")
+WIF_PROVIDER_RESOURCE_RE = re.compile(
+    r"^projects/[^/]+/locations/global/workloadIdentityPools/github/providers/github$"
+)
+BOOTSTRAP_RESOURCE_PATTERNS: dict[tuple[str, str], re.Pattern[str]] = {
+    **{
+        (IAM_SERVICE, method): SERVICE_ACCOUNT_RESOURCE_RE
+        for method in (
+            "google.iam.admin.v1.UpdateServiceAccount",
+            "google.iam.admin.v1.PatchServiceAccount",
+            "google.iam.admin.v1.DeleteServiceAccount",
+            "google.iam.admin.v1.UndeleteServiceAccount",
+            "google.iam.admin.v1.SetIAMPolicy",
+        )
+    },
+    **{
+        (IAM_SERVICE, f"google.iam.{version}.WorkloadIdentityPools.{verb}WorkloadIdentityPool"): WIF_POOL_RESOURCE_RE
+        for version in ("v1", "v1beta")
+        for verb in ("Create", "Update", "Delete", "Undelete")
+    },
+    **{
+        (
+            IAM_SERVICE,
+            f"google.iam.{version}.WorkloadIdentityPools.{verb}WorkloadIdentityPoolProvider",
+        ): WIF_PROVIDER_RESOURCE_RE
+        for version in ("v1", "v1beta")
+        for verb in ("Create", "Update", "Delete", "Undelete")
+    },
+    **{
+        (CRM_SERVICE, method): PROJECT_RESOURCE_RE
+        for method in (
+            "SetIamPolicy",
+            "google.cloud.resourcemanager.v1.Projects.SetIamPolicy",
+            "google.cloud.resourcemanager.v3.Projects.SetIamPolicy",
+        )
+    },
+}
 DOC_COVERAGE_JOB = "Documentation coverage"
 NIGHTLY_RUNS_PATH = (
     "repos/{repository}/actions/workflows/infra.yml/runs?event=schedule&branch=main&status=completed&per_page=1"
@@ -122,17 +171,111 @@ def _unexpected_writers_filter(manifest: Mapping[str, Any]) -> str:
     return " AND ".join(clauses)
 
 
+def _valid_create_service_account(payload: Mapping[str, Any], resource_name: str) -> bool:
+    if not PROJECT_RESOURCE_RE.fullmatch(resource_name):
+        return False
+    response = payload.get("response")
+    if isinstance(response, Mapping):
+        response_name = response.get("name")
+        if isinstance(response_name, str):
+            return bool(CREATE_SERVICE_ACCOUNT_RESPONSE_NAME_RE.fullmatch(response_name))
+    return True
+
+
+def _matches_bootstrap_allowlist(payload: Mapping[str, Any]) -> bool:
+    service_name = payload.get("serviceName")
+    method_name = payload.get("methodName")
+    resource_name = payload.get("resourceName")
+    if not (isinstance(service_name, str) and isinstance(method_name, str) and isinstance(resource_name, str)):
+        return False
+    if (service_name, method_name) == (IAM_SERVICE, CREATE_SERVICE_ACCOUNT_METHOD):
+        return _valid_create_service_account(payload, resource_name)
+    pattern = BOOTSTRAP_RESOURCE_PATTERNS.get((service_name, method_name))
+    if pattern is None:
+        return False
+    return bool(pattern.fullmatch(resource_name))
+
+
+def _extract_principal_email(payload: Mapping[str, Any]) -> str | None:
+    auth_info = payload.get("authenticationInfo")
+    if not isinstance(auth_info, Mapping):
+        return None
+    principal = auth_info.get("principalEmail")
+    if not isinstance(principal, str) or not principal:
+        return None
+    if principal.lower().endswith(".gserviceaccount.com") or ":" in principal or any(ch.isspace() for ch in principal):
+        return None
+    return principal
+
+
+def _candidate_bootstrap_principal(entry: Any) -> str | None:
+    if not isinstance(entry, Mapping):
+        return None
+    payload = entry.get("protoPayload")
+    if not isinstance(payload, Mapping):
+        return None
+    if not _matches_bootstrap_allowlist(payload):
+        return None
+    return _extract_principal_email(payload)
+
+
+def _owner_binding_users(binding: Any) -> set[str]:
+    if not isinstance(binding, Mapping) or binding.get("role") != "roles/owner" or binding.get("condition") is not None:
+        return set()
+    members = binding.get("members")
+    if not isinstance(members, list):
+        return set()
+    return {
+        member.lower()
+        for member in members
+        if isinstance(member, str) and member.lower().startswith("user:")
+    }
+
+
+def _unconditional_owner_users(policy: Any) -> set[str]:
+    if not isinstance(policy, Mapping):
+        return set()
+    bindings = policy.get("bindings")
+    if not isinstance(bindings, list):
+        return set()
+    owners: set[str] = set()
+    for binding in bindings:
+        owners.update(_owner_binding_users(binding))
+    return owners
+
+
+def _all_bootstrap_owner_entries(entries: Sequence[Any], env: Environment) -> bool:
+    principals: list[str] = []
+    for entry in entries:
+        principal = _candidate_bootstrap_principal(entry)
+        if principal is None:
+            return False
+        principals.append(principal)
+    owner_users = _unconditional_owner_users(env.gcloud(["projects", "get-iam-policy", env.project]))
+    return all(f"user:{principal}".lower() in owner_users for principal in principals)
+
+
 def check_reproducible_deployment(env: Environment) -> Outcome:
     drift = gcp2.check_nightly_drift(env)
     entries = env.gcloud([
         "logging", "read", _unexpected_writers_filter(env.manifest),
-        "--freshness=7d", "--limit=1", "--project", env.project,
+        "--freshness=7d", f"--limit={AUDIT_LOG_LIMIT}", "--project", env.project,
     ]) or []
-    if entries:
+    if not entries:
+        return worst_outcome([drift], "drift check is green and only pipeline identities changed resources in 7 days")
+    if drift.status is not Status.PASS:
         return worst_outcome(
             [drift, Outcome.failed("admin-activity audit logs show a change from outside the pipeline identities")], ""
         )
-    return worst_outcome([drift], "drift check is green and only pipeline identities changed resources in 7 days")
+    if len(entries) >= AUDIT_LOG_LIMIT:
+        return Outcome.failed("admin-activity audit logs reached query limit; cannot verify bootstrap-only scope")
+    if _all_bootstrap_owner_entries(entries, env):
+        return Outcome.passed(
+            "drift check is green; only pipeline identities and owner bootstrap IAM/WIF changed resources in 7 days"
+        )
+    return worst_outcome(
+        [drift, Outcome.failed("admin-activity audit logs show a change from outside the pipeline identities")], ""
+    )
 
 
 def check_doc_coverage(env: Environment) -> Outcome:

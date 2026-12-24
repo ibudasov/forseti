@@ -35,11 +35,12 @@ from scripts.cloud_scorecard.environment import (
     query_gcloud,
     query_vertex_ai,
 )
-from scripts.cloud_scorecard.model import Check, Cost, Outcome, Status
+from scripts.cloud_scorecard import __main__ as scorecard_main
+from scripts.cloud_scorecard.__main__ import current_revision
+from scripts.cloud_scorecard.model import Check, CheckReport, Cost, Outcome, Status
 from scripts.cloud_scorecard.redaction import LONG_IDENTIFIER, redact
 from scripts.cloud_scorecard.registry import ALL_CHECKS, GROUPS, run_check, run_checks
 from scripts.cloud_scorecard.render import render_markdown
-from scripts.cloud_scorecard.__main__ import current_revision
 
 FIXTURES = Path(__file__).parent / "fixtures" / "cloud_scorecard"
 PROJECT = "forseti-test"
@@ -927,8 +928,36 @@ class TestObservability:
 
         assert gcp6.check_no_recent_api_5xx(env).status is Status.PASS
 
-    def test_api_5xx_filter_excludes_pre_pr_223_cutoff(self):
-        assert 'timestamp>="2026-11-19T17:30:00Z"' in gcp6.API_5XX_FILTER
+    def test_api_5xx_filter_uses_rolling_window_without_timestamp_floor(self):
+        assert "timestamp" not in gcp6.API_5XX_FILTER
+        assert "2026-11-19" not in gcp6.API_5XX_FILTER
+        assert 'resource.labels.service_name="forseti-api"' in gcp6.API_5XX_FILTER
+        assert "httpRequest.status>=500" in gcp6.API_5XX_FILTER
+
+    @pytest.mark.parametrize("status_code", [502, 503])
+    def test_recent_api_5xx_fails_gcp6_and_stable_private_agents(self, monkeypatch, status_code):
+        def http_get(url: str, identity_token: str | None = None) -> tuple[int, str]:
+            if identity_token is None:
+                return 403, ""
+            if url.endswith("/live"):
+                return 200, '{"app":"ok"}'
+            return 200, '{"app":"ok","db":"ok"}'
+
+        monkeypatch.setattr(gcp4, "_http_get", http_get)
+        monkeypatch.setattr(gcp4, "_identity_token", lambda _audience: "test-token")
+        env = environment({
+            API_SERVICE: api_service(),
+            ("logging", "read", gcp6.API_5XX_FILTER, "--freshness=7d", "--limit=1"): [
+                {"httpRequest": {"status": status_code}}
+            ],
+        })
+
+        gcp6_outcome = gcp6.check_no_recent_api_5xx(env)
+        exit_outcome = exit_criteria.check_stable_private_agents(env)
+
+        assert gcp6_outcome.status is Status.FAIL
+        assert exit_outcome.status is Status.FAIL
+        assert "5xx" in exit_outcome.detail
 
     def test_includes_agent_engine_metric_and_alerts(self):
         assert "forseti/agent_engine_error_count" in gcp6.EXPECTED_METRICS
@@ -990,6 +1019,69 @@ class TestRunner:
 
     def test_current_revision_before_deployment(self):
         assert current_revision(environment({("run", "services", "describe"): None})) == "none yet"
+
+
+class TestCliMain:
+    def _patch_main(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        statuses: Sequence[Status],
+    ) -> list[bool]:
+        paid_calls: list[bool] = []
+        env = environment({("run", "services", "describe"): fixture("cloud_run_service")})
+        monkeypatch.setattr(scorecard_main, "build_environment", lambda: env)
+        monkeypatch.setenv("GITHUB_SHA", "abcdef123456")
+
+        def fake_run_checks(_checks: Any, _env: Environment, *, include_paid: bool = False) -> list[CheckReport]:
+            paid_calls.append(include_paid)
+            reports: list[CheckReport] = []
+            for idx, status in enumerate(statuses):
+                check = Check(f"gcp2.fake-{idx}", "GCP-2", f"Fake {idx}", Cost.FREE, lambda _e: Outcome.passed("ok"))
+                reports.append(CheckReport(check, Outcome(status, "leak owner@example.com projects/123456789012")))
+            return reports
+
+        monkeypatch.setattr(scorecard_main, "run_checks", fake_run_checks)
+        return paid_calls
+
+    def test_main_returns_zero_on_failures_by_default_and_prints_redacted_markdown(self, monkeypatch, capsys):
+        paid_calls = self._patch_main(monkeypatch, [Status.PASS, Status.FAIL])
+
+        exit_code = scorecard_main.main([])
+        stdout = capsys.readouterr().out
+
+        assert exit_code == 0
+        assert paid_calls == [False]
+        assert "### GCP-2" in stdout
+        assert "owner@example.com" not in stdout
+        assert "123456789012" not in stdout
+
+    def test_main_fail_on_error_returns_one_when_any_check_fails(self, monkeypatch, capsys):
+        self._patch_main(monkeypatch, [Status.PASS, Status.PENDING, Status.FAIL])
+
+        exit_code = scorecard_main.main(["--fail-on-error"])
+        stdout = capsys.readouterr().out
+
+        assert exit_code == 1
+        assert "### GCP-2" in stdout
+        assert "owner@example.com" not in stdout
+
+    def test_main_fail_on_error_returns_zero_for_pass_pending_and_skip(self, monkeypatch, capsys):
+        self._patch_main(monkeypatch, [Status.PASS, Status.PENDING, Status.SKIP])
+
+        exit_code = scorecard_main.main(["--fail-on-error"])
+        stdout = capsys.readouterr().out
+
+        assert exit_code == 0
+        assert "### GCP-2" in stdout
+
+    def test_main_passes_full_flag_to_run_checks(self, monkeypatch, capsys):
+        paid_calls = self._patch_main(monkeypatch, [Status.PASS])
+
+        exit_code = scorecard_main.main(["--full", "--fail-on-error"])
+        capsys.readouterr()
+
+        assert exit_code == 0
+        assert paid_calls == [True]
 
 
 class TestMarkdown:
@@ -1234,6 +1326,315 @@ class TestUnexpectedWriters:
             manifest=manifest,
         )
         assert exit_criteria.check_reproducible_deployment(env_pass).status is Status.PASS
+
+
+def _audit_entry(
+    service_name: str,
+    method_name: str,
+    resource_name: str,
+    principal_email: str,
+    *,
+    response: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "serviceName": service_name,
+        "methodName": method_name,
+        "resourceName": resource_name,
+        "authenticationInfo": {"principalEmail": principal_email},
+    }
+    if response is not None:
+        payload["response"] = response
+    return {
+        "logName": f"projects/{PROJECT}/logs/cloudaudit.googleapis.com%2Factivity",
+        "protoPayload": payload,
+    }
+
+
+def _reproducible_env(
+    entries: list[dict[str, Any]],
+    *,
+    drift_fixture: str = "drift_success",
+    project_policy: Any = ...,
+) -> Environment:
+    manifest = json.loads((ROOT / "infra/terraform/bootstrap/identities.json").read_text())
+    audit_filter = exit_criteria._unexpected_writers_filter(manifest)
+    runs_path = (
+        "repos/example/repo/actions/workflows/infra.yml/runs"
+        "?event=schedule&branch=main&status=completed&per_page=1"
+    )
+    gcloud_routes: Dict[Tuple[str, ...], Any] = {
+        ("logging", "read", audit_filter, "--freshness=7d", f"--limit={exit_criteria.AUDIT_LOG_LIMIT}"): entries,
+    }
+    if project_policy is not ...:
+        gcloud_routes[PROJECT_POLICY] = project_policy
+    return environment(gcloud_routes, {(runs_path,): fixture(drift_fixture)}, manifest=manifest)
+
+
+def _owner_bootstrap_entries() -> list[dict[str, Any]]:
+    sa_email = f"forseti-release-eval@{PROJECT}.iam.gserviceaccount.com"
+    provider_resource = f"projects/{PROJECT}/locations/global/workloadIdentityPools/github/providers/github"
+    return [
+        _audit_entry(
+            "iam.googleapis.com",
+            "google.iam.admin.v1.CreateServiceAccount",
+            f"projects/{PROJECT}",
+            "owner@example.com",
+            response={"name": f"projects/{PROJECT}/serviceAccounts/{sa_email}"},
+        ),
+        _audit_entry(
+            "iam.googleapis.com",
+            "google.iam.v1.WorkloadIdentityPools.UpdateWorkloadIdentityPoolProvider",
+            provider_resource,
+            "owner@example.com",
+        ),
+        _audit_entry(
+            "iam.googleapis.com",
+            "google.iam.v1beta.WorkloadIdentityPools.UpdateWorkloadIdentityPoolProvider",
+            provider_resource,
+            "owner@example.com",
+        ),
+        _audit_entry(
+            "iam.googleapis.com",
+            "google.iam.admin.v1.SetIAMPolicy",
+            "projects/-/serviceAccounts/123456789012345678901",
+            "owner@example.com",
+        ),
+        _audit_entry(
+            "cloudresourcemanager.googleapis.com",
+            "SetIamPolicy",
+            "projects/123456789012",
+            "owner@example.com",
+        ),
+    ]
+
+
+class TestReproducibleBootstrap:
+    def test_allows_owner_bootstrap_iam_wif_and_null_policy_fields_when_drift_is_green(self):
+        policy_with_nulls = {
+            "bindings": [
+                {"role": "roles/viewer", "members": None, "condition": None},
+                {"role": "roles/owner", "members": ["user:Owner@Example.com", None], "condition": None},
+            ]
+        }
+        env = _reproducible_env(_owner_bootstrap_entries(), project_policy=policy_with_nulls)
+
+        outcome = exit_criteria.check_reproducible_deployment(env)
+
+        assert outcome.status is Status.PASS
+        assert "owner bootstrap IAM/WIF" in outcome.detail
+        _assert_redacted(outcome.detail)
+
+    def test_allows_email_sa_resource_v1beta_pool_and_resourcemanager_v1_v3(self):
+        sa_resource = f"projects/{PROJECT}/serviceAccounts/forseti-ops@{PROJECT}.iam.gserviceaccount.com"
+        pool_resource = f"projects/{PROJECT}/locations/global/workloadIdentityPools/github"
+        entries = [
+            _audit_entry("iam.googleapis.com", "google.iam.admin.v1.SetIAMPolicy", sa_resource, "owner@example.com"),
+            _audit_entry(
+                "iam.googleapis.com",
+                "google.iam.v1beta.WorkloadIdentityPools.UpdateWorkloadIdentityPool",
+                pool_resource,
+                "owner@example.com",
+            ),
+            _audit_entry(
+                "cloudresourcemanager.googleapis.com",
+                "google.cloud.resourcemanager.v1.Projects.SetIamPolicy",
+                f"projects/{PROJECT}",
+                "owner@example.com",
+            ),
+            _audit_entry(
+                "cloudresourcemanager.googleapis.com",
+                "google.cloud.resourcemanager.v3.Projects.SetIamPolicy",
+                f"projects/{PROJECT}",
+                "owner@example.com",
+            ),
+        ]
+        policy_data = {"bindings": [{"role": "roles/owner", "members": ["user:owner@example.com"]}]}
+        outcome = exit_criteria.check_reproducible_deployment(_reproducible_env(entries, project_policy=policy_data))
+
+        assert outcome.status is Status.PASS
+        _assert_redacted(outcome.detail)
+
+    @pytest.mark.parametrize(
+        ("service_name", "method_name", "resource_name"),
+        [
+            (
+                "run.googleapis.com",
+                "google.cloud.run.v2.Services.UpdateService",
+                f"projects/{PROJECT}/locations/europe-west4/services/forseti-api",
+            ),
+            (
+                "sqladmin.googleapis.com",
+                "cloudsql.instances.patch",
+                f"projects/{PROJECT}/instances/forseti-pg",
+            ),
+            (
+                "secretmanager.googleapis.com",
+                "google.cloud.secretmanager.v1.SecretManagerService.CreateSecret",
+                f"projects/{PROJECT}/secrets/forseti-test-secret",
+            ),
+            (
+                "secretmanager.googleapis.com",
+                "google.cloud.secretmanager.v1.SecretManagerService.SetIamPolicy",
+                f"projects/{PROJECT}/secrets/forseti-database-url",
+            ),
+            (
+                "storage.googleapis.com",
+                "storage.buckets.update",
+                f"projects/_/buckets/{PROJECT}-artifacts",
+            ),
+            (
+                "storage.googleapis.com",
+                "storage.setIamPermissions",
+                f"projects/_/buckets/{PROJECT}-artifacts",
+            ),
+            (
+                "iam.googleapis.com",
+                "google.iam.admin.v1.CreateServiceAccountKey",
+                f"projects/{PROJECT}/serviceAccounts/forseti-api@{PROJECT}.iam.gserviceaccount.com",
+            ),
+            (
+                "iam.googleapis.com",
+                "google.iam.admin.v1.WorkloadIdentityPools.UpdateWorkloadIdentityPoolProvider",
+                f"projects/{PROJECT}/locations/global/workloadIdentityPools/github/providers/github",
+            ),
+            (
+                "iam.googleapis.com",
+                "google.iam.admin.v1.SetIAMPolicy",
+                f"projects/{PROJECT}/serviceAccounts/forseti-api@{PROJECT}.iam.gserviceaccount.com/keys/123",
+            ),
+            (
+                "iam.googleapis.com",
+                "google.iam.admin.v1.SetIAMPolicy",
+                "projects/-/serviceAccounts/123456789012345678901/keys/123",
+            ),
+            (
+                "iam.googleapis.com",
+                "google.iam.admin.v1.CreateServiceAccount",
+                f"projects/{PROJECT}/serviceAccounts/bad",
+            ),
+        ],
+    )
+    def test_rejects_workload_and_disallowed_iam_mutations_without_policy_query(
+        self, service_name, method_name, resource_name
+    ):
+        entry = _audit_entry(service_name, method_name, resource_name, "owner@example.com")
+        env = _reproducible_env([entry])
+
+        outcome = exit_criteria.check_reproducible_deployment(env)
+
+        assert outcome.status is Status.FAIL
+        assert all(call[:2] != ("projects", "get-iam-policy") for call in env.gcloud.calls)
+        _assert_redacted(outcome.detail)
+
+    def test_rejects_create_service_account_with_invalid_response_name(self):
+        entry = _audit_entry(
+            "iam.googleapis.com",
+            "google.iam.admin.v1.CreateServiceAccount",
+            f"projects/{PROJECT}",
+            "owner@example.com",
+            response={"name": f"projects/{PROJECT}/serviceAccounts/bad/keys/123"},
+        )
+        env = _reproducible_env([entry])
+
+        assert exit_criteria.check_reproducible_deployment(env).status is Status.FAIL
+
+    @pytest.mark.parametrize(
+        "principal",
+        [
+            "",
+            "user:owner@example.com",
+            "owner @example.com",
+            "owner@example.com\n",
+            f"forseti-verifier@{PROJECT}.iam.gserviceaccount.com",
+            f"forseti-api@{PROJECT}.iam.gserviceaccount.com",
+        ],
+    )
+    def test_rejects_malformed_or_service_account_principals_without_policy_query(self, principal):
+        entry = _audit_entry(
+            "cloudresourcemanager.googleapis.com",
+            "SetIamPolicy",
+            f"projects/{PROJECT}",
+            principal,
+        )
+        env = _reproducible_env([entry])
+
+        assert exit_criteria.check_reproducible_deployment(env).status is Status.FAIL
+        assert all(call[:2] != ("projects", "get-iam-policy") for call in env.gcloud.calls)
+
+    def test_rejects_non_owner_user_conditional_owner_and_malformed_policy(self):
+        entries = _owner_bootstrap_entries()
+        non_owner_policy = {"bindings": [{"role": "roles/editor", "members": ["user:owner@example.com"]}]}
+        assert exit_criteria.check_reproducible_deployment(
+            _reproducible_env(entries, project_policy=non_owner_policy)
+        ).status is Status.FAIL
+
+        stranger_entry = _audit_entry(
+            "cloudresourcemanager.googleapis.com",
+            "SetIamPolicy",
+            f"projects/{PROJECT}",
+            "stranger@example.com",
+        )
+        owner_policy = {"bindings": [{"role": "roles/owner", "members": ["user:owner@example.com"]}]}
+        assert exit_criteria.check_reproducible_deployment(
+            _reproducible_env([stranger_entry], project_policy=owner_policy)
+        ).status is Status.FAIL
+
+        conditional_owner_policy = {
+            "bindings": [
+                {
+                    "role": "roles/owner",
+                    "members": ["user:owner@example.com"],
+                    "condition": {"expression": "request.time < timestamp('2027-01-01T00:00:00Z')"},
+                }
+            ]
+        }
+        assert exit_criteria.check_reproducible_deployment(
+            _reproducible_env(entries, project_policy=conditional_owner_policy)
+        ).status is Status.FAIL
+
+        for bad_policy in (None, {"bindings": None}, "invalid"):
+            assert exit_criteria.check_reproducible_deployment(
+                _reproducible_env(entries, project_policy=bad_policy)
+            ).status is Status.FAIL
+
+    def test_rejects_mixed_bootstrap_and_workload_mutation(self):
+        entries = [
+            *_owner_bootstrap_entries(),
+            _audit_entry(
+                "run.googleapis.com",
+                "google.cloud.run.v2.Services.UpdateService",
+                f"projects/{PROJECT}/locations/europe-west4/services/forseti-api",
+                "owner@example.com",
+            ),
+        ]
+        env = _reproducible_env(entries)
+        outcome = exit_criteria.check_reproducible_deployment(env)
+
+        assert outcome.status is Status.FAIL
+        assert all(call[:2] != ("projects", "get-iam-policy") for call in env.gcloud.calls)
+
+    def test_rejects_truncated_audit_log_results(self):
+        entry = _audit_entry(
+            "cloudresourcemanager.googleapis.com",
+            "SetIamPolicy",
+            f"projects/{PROJECT}",
+            "owner@example.com",
+        )
+        truncated_entries = [entry] * exit_criteria.AUDIT_LOG_LIMIT
+        outcome = exit_criteria.check_reproducible_deployment(_reproducible_env(truncated_entries))
+
+        assert outcome.status is Status.FAIL
+        assert "query limit" in outcome.detail
+        _assert_redacted(outcome.detail)
+
+    @pytest.mark.parametrize("drift_fixture", ["drift_failure", "drift_none"])
+    def test_rejects_bootstrap_entries_when_drift_is_not_green(self, drift_fixture):
+        outcome = exit_criteria.check_reproducible_deployment(
+            _reproducible_env(_owner_bootstrap_entries(), drift_fixture=drift_fixture)
+        )
+
+        assert outcome.status is Status.FAIL
+        _assert_redacted(outcome.detail)
 
 
 class TestOpsWorkflow:

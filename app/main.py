@@ -1,11 +1,12 @@
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Query
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import select
 
 from agents.orchestration.workflow import GoogleWorkflowError
@@ -130,6 +131,53 @@ def validated_symbol(symbol: str = Path(...)) -> str:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+def _execute_analyze(
+    request: AnalyzeRequest,
+    *,
+    include_trace: bool,
+    pipeline: Optional[Literal["linear", "agentic"]],
+    engine: Any,
+    override_allowed: bool,
+) -> AnalyzeResponse:
+    from agents.config import load_agent_config
+
+    agent_config = load_agent_config()
+    pipeline_mode = pipeline or agent_config.pipeline_mode
+    selected_pipeline = select_pipeline(
+        pipeline,
+        agent_config,
+        override_allowed=override_allowed,
+        engine=engine,
+    )
+    with analysis_span():
+        response = selected_pipeline.analyze(request)
+        warning = override_warning(pipeline)
+        if warning is not None:
+            response.warnings.append(warning)
+            log_pipeline_override(request.ticker, pipeline)
+        settings = get_settings()
+        agent_modes = {
+            "fundamental": settings.FUNDAMENTAL_AGENT_MODE,
+            "technical": settings.TECHNICAL_AGENT_MODE,
+            "critic": settings.CRITIC_MODE,
+        }
+        set_analysis_span_attributes(
+            response=response,
+            pipeline=pipeline_mode,
+            fundamental_mode=agent_modes["fundamental"],
+            technical_mode=agent_modes["technical"],
+            critic_mode=agent_modes["critic"],
+        )
+        log_analysis_completed(
+            response,
+            pipeline=pipeline_mode,
+            agent_modes=agent_modes,
+        )
+        if not include_trace:
+            response.trace = None
+        return response
+
+
 @app.post(
     "/analyze",
     response_model=AnalyzeResponse,
@@ -147,43 +195,13 @@ def analyze(
     override_allowed: bool = Depends(get_pipeline_override_allowed),
 ):
     try:
-        from agents.config import load_agent_config
-
-        agent_config = load_agent_config()
-        pipeline_mode = pipeline or agent_config.pipeline_mode
-        selected_pipeline = select_pipeline(
-            pipeline,
-            agent_config,
-            override_allowed=override_allowed,
+        return _execute_analyze(
+            request,
+            include_trace=include_trace,
+            pipeline=pipeline,
             engine=engine,
+            override_allowed=override_allowed,
         )
-        with analysis_span():
-            response = selected_pipeline.analyze(request)
-            warning = override_warning(pipeline)
-            if warning is not None:
-                response.warnings.append(warning)
-                log_pipeline_override(request.ticker, pipeline)
-            settings = get_settings()
-            agent_modes = {
-                "fundamental": settings.FUNDAMENTAL_AGENT_MODE,
-                "technical": settings.TECHNICAL_AGENT_MODE,
-                "critic": settings.CRITIC_MODE,
-            }
-            set_analysis_span_attributes(
-                response=response,
-                pipeline=pipeline_mode,
-                fundamental_mode=agent_modes["fundamental"],
-                technical_mode=agent_modes["technical"],
-                critic_mode=agent_modes["critic"],
-            )
-            log_analysis_completed(
-                response,
-                pipeline=pipeline_mode,
-                agent_modes=agent_modes,
-            )
-            if not include_trace:
-                response.trace = None
-            return response
     except PipelineOverrideNotAllowedError as exc:
         raise HTTPException(status_code=403, detail="pipeline_override_disabled") from exc
     except GoogleWorkflowError as exc:
@@ -191,6 +209,9 @@ def analyze(
     except TimeStopCalculationError as exc:
         logger.exception("analyze_time_stop_failed", extra={"ticker": request.ticker})
         raise HTTPException(status_code=503, detail="time_stop_calculation_failed") from exc
+    except SQLAlchemyError as exc:
+        logger.exception("analyze_database_failed", extra={"ticker": request.ticker})
+        raise HTTPException(status_code=503, detail="database_unavailable") from exc
     except HTTPException:
         raise
     except ValueError as exc:
@@ -301,7 +322,12 @@ def ticker_evidence(symbol: str = Depends(validated_symbol), engine=Depends(get_
 
     try:
         output: SynthesisOutput = build_evidence(ticker=symbol, engine=engine)
-    except RuntimeError as exc:
+    except HTTPException:
+        raise
+    except SQLAlchemyError as exc:
+        logger.exception("ticker_evidence_database_failed", extra={"ticker": symbol})
+        raise HTTPException(status_code=503, detail="database_unavailable") from exc
+    except Exception as exc:
         logger.exception("ticker_evidence_failed", extra={"ticker": symbol})
         raise HTTPException(status_code=502, detail="evidence_synthesis_unavailable") from exc
     return EvidenceBlock(

@@ -1,10 +1,11 @@
-"""Entrypoint: `python -m scripts.cloud_scorecard [--full] > scorecard.md`."""
+"""Entrypoint: `python -m scripts.cloud_scorecard [--full] [--fail-on-error] > scorecard.md`."""
 from __future__ import annotations
 
 import argparse
 import json
 import os
 from pathlib import Path
+from typing import Sequence
 
 from scripts.cloud_scorecard.environment import (
     CloudQueryError,
@@ -13,6 +14,7 @@ from scripts.cloud_scorecard.environment import (
     query_github,
     query_vertex_ai,
 )
+from scripts.cloud_scorecard.model import Status
 from scripts.cloud_scorecard.redaction import redact
 from scripts.cloud_scorecard.registry import ALL_CHECKS, GROUPS, run_checks
 from scripts.cloud_scorecard.render import render_markdown
@@ -46,14 +48,17 @@ def current_revision(env: Environment) -> str:
     return service.get("status", {}).get("latestReadyRevisionName", "none yet")
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--full", action="store_true", help="also run paid checks")
-    arguments = parser.parse_args()
+    parser.add_argument("--fail-on-error", action="store_true", help="exit non-zero when any check fails")
+    arguments = parser.parse_args(argv)
     env = build_environment()
     reports = run_checks(ALL_CHECKS, env, include_paid=arguments.full)
     commit = os.environ.get("GITHUB_SHA", "unknown")[:COMMIT_LENGTH]
     print(redact(render_markdown(reports, GROUPS, commit, current_revision(env))), end="")
+    if arguments.fail_on_error and any(report.outcome.status is Status.FAIL for report in reports):
+        return 1
     return 0
 
 

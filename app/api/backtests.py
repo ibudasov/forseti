@@ -4,10 +4,12 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import hmac
+import logging
 from typing import Any, Callable, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.backtest_repository import (
     count_trade_backtest_snapshots,
@@ -32,7 +34,10 @@ from app.services.backtest.runner import (
     run_backtest_from_request,
 )
 from app.services.redaction import sanitize_payload
+from app.services.time_stop import TimeStopCalculationError
 from app.settings import Settings, get_settings
+
+logger = logging.getLogger(__name__)
 
 
 def get_backtest_settings() -> Settings:
@@ -205,8 +210,16 @@ def post_run_backtest(
 ) -> BacktestRunResponse:
     try:
         return run_backtest_from_request(payload, engine=engine)
+    except HTTPException:
+        raise
     except UnknownTickerError as exc:
         raise HTTPException(status_code=404, detail=f"ticker_not_found: {exc.ticker}") from exc
+    except TimeStopCalculationError as exc:
+        logger.exception("backtest_run_time_stop_failed", extra={"ticker": payload.ticker})
+        raise HTTPException(status_code=503, detail="time_stop_calculation_failed") from exc
+    except SQLAlchemyError as exc:
+        logger.exception("backtest_run_database_failed", extra={"ticker": payload.ticker})
+        raise HTTPException(status_code=503, detail="database_unavailable") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -225,10 +238,10 @@ def post_trade_backtest_snapshot(
     engine: Engine = Depends(get_backtest_engine),
     settings: Settings = Depends(get_backtest_settings),
 ) -> TradeBacktestSnapshotResponse:
-    if get_security(payload.ticker, engine=engine) is None:
-        raise HTTPException(status_code=404, detail=f"ticker_not_found: {payload.ticker}")
-
     try:
+        if get_security(payload.ticker, engine=engine) is None:
+            raise HTTPException(status_code=404, detail=f"ticker_not_found: {payload.ticker}")
+
         resolved_start, resolved_as_of = _resolve_snapshot_window(
             payload.start_date,
             payload.as_of_date,
@@ -255,31 +268,38 @@ def post_trade_backtest_snapshot(
             use_cache=True,
             engine=engine,
         )
+        snapshot = TradeBacktestSnapshot(
+            client_order_id=payload.client_order_id,
+            account_mode=payload.account_mode,
+            ticker=payload.ticker,
+            broker_order_id=payload.broker_order_id,
+            trace_id=payload.trace_id,
+            agent_run_id=payload.agent_run_id,
+            symbol_backtest_run_id=symbol_run.run_id,
+            portfolio_backtest_run_id=portfolio_run.run_id,
+            as_of_date=symbol_run.as_of_date,
+            engine_version=symbol_run.engine_version,
+            strategy_config_hash=symbol_run.strategy_config_hash,
+            order_plan=_sanitize_dict(payload.order_plan),
+            symbol_summary=_sanitize_dict(symbol_run.metrics.model_dump(mode="json")),
+            portfolio_summary=_sanitize_dict(portfolio_run.metrics.model_dump(mode="json")),
+            survivorship_caveat=symbol_run.survivorship_caveat,
+            submitted_at=payload.submitted_at,
+        )
+        persisted = upsert_trade_backtest_snapshot(snapshot, engine=engine)
+        return _snapshot_to_response(persisted)
+    except HTTPException:
+        raise
     except UnknownTickerError as exc:
         raise HTTPException(status_code=404, detail=f"ticker_not_found: {exc.ticker}") from exc
+    except TimeStopCalculationError as exc:
+        logger.exception("trade_snapshot_time_stop_failed", extra={"ticker": payload.ticker})
+        raise HTTPException(status_code=503, detail="time_stop_calculation_failed") from exc
+    except SQLAlchemyError as exc:
+        logger.exception("trade_snapshot_database_failed", extra={"ticker": payload.ticker})
+        raise HTTPException(status_code=503, detail="database_unavailable") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    snapshot = TradeBacktestSnapshot(
-        client_order_id=payload.client_order_id,
-        account_mode=payload.account_mode,
-        ticker=payload.ticker,
-        broker_order_id=payload.broker_order_id,
-        trace_id=payload.trace_id,
-        agent_run_id=payload.agent_run_id,
-        symbol_backtest_run_id=symbol_run.run_id,
-        portfolio_backtest_run_id=portfolio_run.run_id,
-        as_of_date=symbol_run.as_of_date,
-        engine_version=symbol_run.engine_version,
-        strategy_config_hash=symbol_run.strategy_config_hash,
-        order_plan=_sanitize_dict(payload.order_plan),
-        symbol_summary=_sanitize_dict(symbol_run.metrics.model_dump(mode="json")),
-        portfolio_summary=_sanitize_dict(portfolio_run.metrics.model_dump(mode="json")),
-        survivorship_caveat=symbol_run.survivorship_caveat,
-        submitted_at=payload.submitted_at,
-    )
-    persisted = upsert_trade_backtest_snapshot(snapshot, engine=engine)
-    return _snapshot_to_response(persisted)
 
 
 @router.get(
@@ -295,20 +315,26 @@ def get_trade_backtest_snapshots(
     limit: int = Query(default=50, ge=1, le=200),
     engine: Engine = Depends(get_backtest_engine),
 ) -> TradeBacktestSnapshotListResponse:
-    rows = list_trade_backtest_snapshots(
-        ticker=ticker,
-        account_mode=account_mode,
-        client_order_id=client_order_id,
-        limit=limit,
-        engine=engine,
-    )
-    total = count_trade_backtest_snapshots(
-        ticker=ticker,
-        account_mode=account_mode,
-        client_order_id=client_order_id,
-        engine=engine,
-    )
-    return TradeBacktestSnapshotListResponse(
-        items=[_snapshot_to_response(row) for row in rows],
-        total=total,
-    )
+    try:
+        rows = list_trade_backtest_snapshots(
+            ticker=ticker,
+            account_mode=account_mode,
+            client_order_id=client_order_id,
+            limit=limit,
+            engine=engine,
+        )
+        total = count_trade_backtest_snapshots(
+            ticker=ticker,
+            account_mode=account_mode,
+            client_order_id=client_order_id,
+            engine=engine,
+        )
+        return TradeBacktestSnapshotListResponse(
+            items=[_snapshot_to_response(row) for row in rows],
+            total=total,
+        )
+    except HTTPException:
+        raise
+    except SQLAlchemyError as exc:
+        logger.exception("list_trade_snapshots_database_failed", extra={"ticker": ticker})
+        raise HTTPException(status_code=503, detail="database_unavailable") from exc

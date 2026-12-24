@@ -574,6 +574,86 @@ class TestBacktestAuthEnforcement:
         finally:
             app.dependency_overrides.clear()
 
+
+class TestBacktestErrorMapping:
+    def test_run_backtest_maps_time_stop_and_database_errors_to_503(self, backtest_client, monkeypatch):
+        from sqlalchemy.exc import OperationalError
+
+        from app.services.time_stop import TimeStopCalculationError
+
+        monkeypatch.setattr(
+            "app.api.backtests.run_backtest_from_request",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(TimeStopCalculationError("calendar exhausted")),
+        )
+        res_ts = backtest_client.post("/backtests/run", json={"mode": "portfolio"})
+        assert res_ts.status_code == 503
+        assert res_ts.json()["detail"] == "time_stop_calculation_failed"
+
+        db_exc = OperationalError(
+            "SELECT 1",
+            {},
+            Exception("postgresql://forseti:supersecret@10.1.2.3/forseti"),
+        )
+        monkeypatch.setattr(
+            "app.api.backtests.run_backtest_from_request",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(db_exc),
+        )
+        res_db = backtest_client.post("/backtests/run", json={"mode": "portfolio"})
+        assert res_db.status_code == 503
+        assert res_db.json()["detail"] == "database_unavailable"
+        assert "supersecret" not in res_db.text
+        assert "10.1.2.3" not in res_db.text
+
+    def test_trade_snapshots_map_time_stop_and_database_errors_to_503(self, backtest_client, db_engine, monkeypatch):
+        from sqlalchemy.exc import OperationalError
+
+        from app.services.time_stop import TimeStopCalculationError
+
+        start_date, as_of_date = _seed_market_history(db_engine)
+        payload = {
+            "client_order_id": "forseti-nvda-err-1",
+            "account_mode": "paper",
+            "ticker": "NVDA",
+            "start_date": start_date.isoformat(),
+            "as_of_date": as_of_date.isoformat(),
+        }
+        db_exc = OperationalError(
+            "SELECT 1",
+            {},
+            Exception("postgresql://forseti:supersecret@10.1.2.3/forseti"),
+        )
+
+        # TimeStopCalculationError during run_backtest -> 503
+        monkeypatch.setattr(
+            "app.api.backtests.run_backtest",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(TimeStopCalculationError("calendar gap")),
+        )
+        res_ts = backtest_client.post("/backtests/trade-snapshots", json=payload)
+        assert res_ts.status_code == 503
+        assert res_ts.json()["detail"] == "time_stop_calculation_failed"
+
+        # SQLAlchemyError during get_security -> 503
+        monkeypatch.setattr(
+            "app.api.backtests.get_security",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(db_exc),
+        )
+        res_sec_db = backtest_client.post("/backtests/trade-snapshots", json=payload)
+        assert res_sec_db.status_code == 503
+        assert res_sec_db.json()["detail"] == "database_unavailable"
+        assert "supersecret" not in res_sec_db.text
+        assert "10.1.2.3" not in res_sec_db.text
+
+        # SQLAlchemyError during GET /backtests/trade-snapshots -> 503
+        monkeypatch.setattr(
+            "app.api.backtests.list_trade_backtest_snapshots",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(db_exc),
+        )
+        res_list_db = backtest_client.get("/backtests/trade-snapshots")
+        assert res_list_db.status_code == 503
+        assert res_list_db.json()["detail"] == "database_unavailable"
+        assert "supersecret" not in res_list_db.text
+        assert "10.1.2.3" not in res_list_db.text
+
     def test_trade_snapshot_defaults_align_with_live_settings_and_fx(self, db_engine):
         from app.api.backtests import build_default_snapshot_strategy_config
         from app.services.backtest.config import compute_strategy_config_hash
