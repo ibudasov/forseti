@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 import json
+import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -1607,3 +1609,61 @@ def test_system_judge_panel_parallel_evaluates_all_judges_and_parses_max_workers
 
     args = cloud_system_judges_script.parse_args(["--max-workers", "6"])
     assert args.max_workers == 6
+
+
+def test_system_judge_panel_respects_bounded_parallel_execution():
+    class _BoundedConcurrencyPort:
+        model_name = "gemini-4-neon"
+
+        def __init__(self) -> None:
+            self._lock = threading.Lock()
+            self._in_flight = 0
+            self.peak_in_flight = 0
+            self.total_calls = 0
+            self.concurrency_observed = threading.Event()
+
+        def generate(self, prompt: str, *, response_schema: dict[str, Any] | None = None) -> ModelOutput:
+            del response_schema
+            with self._lock:
+                self._in_flight += 1
+                self.total_calls += 1
+                if self._in_flight > self.peak_in_flight:
+                    self.peak_in_flight = self._in_flight
+                if self._in_flight >= 2:
+                    self.concurrency_observed.set()
+            try:
+                self.concurrency_observed.wait(timeout=2.0)
+                time.sleep(0.03)
+                if "System Judge A" in prompt:
+                    payload = _pass_a()
+                elif "System Judge B" in prompt:
+                    payload = _pass_b()
+                elif "System Judge C" in prompt:
+                    payload = _pass_c()
+                else:
+                    payload = _pair_d("option_b")
+                return ModelOutput(
+                    text=json.dumps(payload),
+                    token_usage={"prompt_token_count": 10, "candidates_token_count": 5, "total_token_count": 15},
+                )
+            finally:
+                with self._lock:
+                    self._in_flight -= 1
+
+    proj_1 = build_projection_from_trace(
+        _sample_trace(with_tension=True, with_revision=True).model_copy(update={"run_id": "run-bounded-1"})
+    )
+    proj_2 = build_projection_from_trace(
+        _sample_trace(with_tension=True, with_revision=True).model_copy(update={"run_id": "run-bounded-2"})
+    )
+
+    port = _BoundedConcurrencyPort()
+    panel = SystemJudgePanel(model_port=port, max_retries=0, max_workers=3)
+    report = panel.evaluate_runs([proj_1, proj_2])
+
+    assert report.metrics.run_count == 2
+    assert report.metrics.failed_judge_count == 0
+    assert [run.run_id for run in report.runs] == ["run-bounded-1", "run-bounded-2"]
+    assert port.total_calls == 10
+    assert port.concurrency_observed.is_set()
+    assert 1 < port.peak_in_flight <= 3

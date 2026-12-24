@@ -7,6 +7,7 @@ from agents.config import AGENTIC_PIPELINE_MODE, LINEAR_PIPELINE_MODE, AgentWork
 from app.rag.embedding import build_configured_embedding_client
 from app.schemas.analyze import AnalyzeRequest, AnalyzeResponse
 from app.services.analyzer import analyze_request
+from app.services.redaction import redact
 
 logger = logging.getLogger(__name__)
 
@@ -34,9 +35,16 @@ class AgenticPipeline:
         self.engine = engine
 
     def analyze(self, request: AnalyzeRequest) -> AnalyzeResponse:
-        from agents.orchestration.workflow import AgenticAnalysisWorkflow
+        from agents.orchestration.workflow import AgenticAnalysisWorkflow, GoogleWorkflowError
 
-        embedding_client = build_configured_embedding_client()
+        try:
+            embedding_client = build_configured_embedding_client()
+        except GoogleWorkflowError:
+            raise
+        except Exception as exc:
+            logger.exception("embedding_client_init_failed", extra={"ticker": request.ticker})
+            raise GoogleWorkflowError(redact(str(exc))) from exc
+
         return AgenticAnalysisWorkflow(
             self.config,
             engine=self.engine,

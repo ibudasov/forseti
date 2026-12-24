@@ -2021,3 +2021,124 @@ def test_load_backtest_dataset_skips_fx_only_macro_rows_raw_payload_and_unprojec
     assert len(ticker_data.fundamentals) == 1
     assert ticker_data.fundamentals[0].raw_payload == {}
     assert [obs.metric_name for obs in ticker_data.fundamental_observations] == ["revenue_growth_yoy"]
+
+
+def test_load_backtest_dataset_bounds_pre_start_bars_to_lookback_limit_with_full_parity(db_engine):
+    from app.services.backtest.data_loader import (
+        LOOKBACK_BAR_LIMIT,
+        _load_bars_by_security,
+        load_backtest_dataset,
+    )
+
+    pre_start_count = 265
+    in_window_count = 15
+    dates = _weekday_dates(date(2024, 6, 3), pre_start_count + in_window_count)
+    start_date = dates[pre_start_count]
+    as_of_date = dates[-1]
+
+    with Session(db_engine) as session:
+        sec_bound = Security(ticker="BOUND", name="Bounded Corp", exchange="NASDAQ", sector_tag="ai")
+        sec_short = Security(ticker="SHORT", name="Short Hist Corp", exchange="NASDAQ", sector_tag="defence")
+        session.add(sec_bound)
+        session.add(sec_short)
+        session.commit()
+        session.refresh(sec_bound)
+        session.refresh(sec_short)
+        assert sec_bound.id is not None
+        assert sec_short.id is not None
+        bound_id = sec_bound.id
+        short_id = sec_short.id
+
+    # Alternating pattern produces deterministic computed RSI/SMA signals without stored TechnicalFeatures.
+    bound_bars: list[PriceBar] = []
+    running_close = Decimal("100.00")
+    for idx, bar_date in enumerate(dates):
+        if idx > 0:
+            running_close += Decimal("0.60") if idx % 2 == 0 else Decimal("-0.40")
+        close_px = running_close
+        high_px = close_px + Decimal("0.50")
+        if idx == pre_start_count - 10:
+            high_px = Decimal("160.00")
+        vol = 1_000_000 if idx < pre_start_count - 19 else 2_000_000
+        bound_bars.append(
+            PriceBar(
+                security_id=bound_id,
+                bar_date=bar_date,
+                open=close_px - Decimal("0.20"),
+                high=high_px,
+                low=close_px - Decimal("0.50"),
+                close=close_px,
+                volume=vol,
+            )
+        )
+
+    short_bars = _make_uptrend_bars(short_id, dates[-115:])
+    upsert_price_bars([*bound_bars, *short_bars], engine=db_engine)
+    upsert_macro_daily_rows([MacroDaily(obs_date=dates[0], vix=Decimal("17.0"))], engine=db_engine)
+    upsert_earnings_events(
+        [EarningsEvent(security_id=bound_id, report_date=as_of_date + timedelta(days=45), confirmed=True)],
+        engine=db_engine,
+    )
+    with Session(db_engine) as session:
+        session.add(_make_healthy_fundamental(bound_id, dates[0]))
+        session.add(_make_healthy_fundamental(short_id, dates[0]))
+        session.commit()
+
+        with pytest.raises(ValueError):
+            _load_bars_by_security(
+                session,
+                [bound_id],
+                start_date=as_of_date + timedelta(days=1),
+                as_of_date=as_of_date,
+            )
+
+        unbounded = _load_bars_by_security(session, [bound_id, short_id], as_of_date=as_of_date)
+        bounded = _load_bars_by_security(
+            session,
+            [bound_id, short_id],
+            start_date=start_date,
+            as_of_date=as_of_date,
+        )
+
+    assert len(unbounded[bound_id]) == pre_start_count + in_window_count
+    assert len(bounded[bound_id]) == LOOKBACK_BAR_LIMIT + in_window_count
+    assert bounded[bound_id][0].bar_date == dates[pre_start_count - LOOKBACK_BAR_LIMIT]
+    assert bounded[bound_id][-1].bar_date == as_of_date
+    assert len(bounded[short_id]) == 115
+
+    bounded_dataset = load_backtest_dataset(
+        start_date=start_date,
+        as_of_date=as_of_date,
+        ticker="BOUND",
+        engine=db_engine,
+    )
+    loaded_bars = bounded_dataset.tickers["BOUND"].bars
+    assert len(loaded_bars) == LOOKBACK_BAR_LIMIT + in_window_count
+    assert [bar.bar_date for bar in loaded_bars] == [
+        bar.bar_date for bar in bound_bars[pre_start_count - LOOKBACK_BAR_LIMIT:]
+    ]
+
+    full_dataset = _make_dataset(
+        start_date=start_date,
+        as_of_date=as_of_date,
+        tickers_data=[
+            _make_ticker_data(
+                ticker="BOUND",
+                bars=bound_bars,
+                earnings=[
+                    EarningsEvent(
+                        security_id=bound_id,
+                        report_date=as_of_date + timedelta(days=45),
+                        confirmed=True,
+                    )
+                ],
+                fundamentals=[_make_healthy_fundamental(bound_id, dates[0])],
+            )
+        ],
+        vix=Decimal("17.0"),
+    )
+    cfg = BacktestStrategyConfig(tp1_policy="r_multiple", tp1_r_multiple=Decimal("1.5"))
+    bounded_sim = run_walk_forward_simulation(bounded_dataset, cfg)
+    full_sim = run_walk_forward_simulation(full_dataset, cfg)
+    assert bounded_sim.metrics == full_sim.metrics
+    assert bounded_sim.trades == full_sim.trades
