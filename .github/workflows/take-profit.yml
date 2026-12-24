@@ -1,0 +1,138 @@
+name: Take Profit
+
+on:
+  workflow_dispatch:
+    inputs:
+      trading_environment:
+        description: Target Alpaca trading environment
+        type: choice
+        options:
+          - paper
+          - live
+        default: paper
+        required: true
+      dry_run:
+        description: Preview profitable open positions without closing them
+        type: boolean
+        default: false
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: take-profit-${{ inputs.trading_environment }}
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    name: Authorize repository owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify triggering actor is repository owner
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME:-}" != "workflow_dispatch" ]; then
+            echo "::error::Only workflow_dispatch runs are permitted."
+            exit 1
+          fi
+          for val in "${GITHUB_ACTOR:-}" "${GITHUB_TRIGGERING_ACTOR:-}" "${GITHUB_REPOSITORY_OWNER:-}"; do
+            if [ -z "$val" ]; then
+              echo "::error::Only the repository owner may trigger this workflow."
+              exit 1
+            fi
+            case "$val" in
+              *$'\n'*|*$'\r'*)
+                echo "::error::Only the repository owner may trigger this workflow."
+                exit 1
+                ;;
+            esac
+          done
+          actor_lc="$(printf '%s' "$GITHUB_ACTOR" | tr '[:upper:]' '[:lower:]')"
+          trigger_lc="$(printf '%s' "$GITHUB_TRIGGERING_ACTOR" | tr '[:upper:]' '[:lower:]')"
+          owner_lc="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          if [ "$actor_lc" != "$owner_lc" ] || [ "$trigger_lc" != "$owner_lc" ]; then
+            echo "::error::Only the repository owner may trigger this workflow."
+            exit 1
+          fi
+
+  take_profit:
+    name: Close profitable positions (${{ inputs.trading_environment }})
+    needs: authorize
+    if: >-
+      needs.authorize.result == 'success' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Scope ALPACA_LIVE_* (or live-scoped ALPACA_API_*) secrets to a `main`-protected
+    # `live` GitHub Environment when collaborators have branch-write access.
+    environment: ${{ inputs.trading_environment }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python3 -m pip install --quiet httpx
+      - name: Close profitable open positions
+        env:
+          TRADING_ENVIRONMENT: ${{ inputs.trading_environment }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_API_SECRET: ${{ secrets.ALPACA_PAPER_API_SECRET }}
+          ALPACA_PAPER_BASE_URL: https://paper-api.alpaca.markets
+          ALPACA_LIVE_API_KEY: ${{ secrets.ALPACA_LIVE_API_KEY }}
+          ALPACA_LIVE_API_SECRET: ${{ secrets.ALPACA_LIVE_API_SECRET }}
+          ALPACA_LIVE_BASE_URL: https://api.alpaca.markets
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: |
+          set -euo pipefail
+          case "${TRADING_ENVIRONMENT:-}" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::Invalid trading_environment."
+              exit 1
+              ;;
+            paper|live) ;;
+            *)
+              echo "::error::Unsupported trading_environment: must be 'paper' or 'live'."
+              exit 1
+              ;;
+          esac
+          dry_run="${DRY_RUN:-false}"
+          case "$dry_run" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::Invalid dry_run value."
+              exit 1
+              ;;
+            true|false) ;;
+            *)
+              echo "::error::Invalid dry_run value: must be 'true' or 'false'."
+              exit 1
+              ;;
+          esac
+          args=(--environment "$TRADING_ENVIRONMENT" --markdown --output take-profit-report.md)
+          if [ "$dry_run" != "true" ]; then
+            args+=(--execute)
+          fi
+          python3 -m scripts.take_profit "${args[@]}"
+      - name: Publish take-profit summary
+        if: always()
+        run: |
+          if [ -f take-profit-report.md ]; then
+            cat take-profit-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Remove runner-local captures
+        if: always()
+        run: rm -f take-profit-report.md

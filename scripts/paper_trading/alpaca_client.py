@@ -1,17 +1,18 @@
-"""Paper-only HTTP client for Alpaca Trading API v2 (connects to TradingView's Trading Panel)."""
+"""HTTP clients for Alpaca Trading API v2 (paper-only and environment-routed)."""
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any
-from urllib.parse import urlparse
+from typing import Any, Self
+from urllib.parse import quote, urlparse
 
 import httpx
 
 from scripts.paper_trading.models import (
     AccountFillActivity,
+    AccountMode,
     BracketOrderPlan,
     PaperAccount,
     PaperOrder,
@@ -20,6 +21,7 @@ from scripts.paper_trading.models import (
 )
 
 ALPACA_PAPER_BASE_URL = "https://paper-api.alpaca.markets"
+ALPACA_LIVE_BASE_URL = "https://api.alpaca.markets"
 ALPACA_PAPER_HOST = "paper-api.alpaca.markets"
 ALPACA_LIVE_HOST = "api.alpaca.markets"
 DEFAULT_ALPACA_TIMEOUT_SECONDS = 30.0
@@ -87,19 +89,56 @@ def validate_paper_base_url(base_url: str) -> str:
     return ALPACA_PAPER_BASE_URL
 
 
-class AlpacaPaperClient:
-    """Client for Alpaca Paper Trading REST API v2."""
+def validate_live_base_url(base_url: str) -> str:
+    """Enforce that the broker URL targets Alpaca Live Trading only, never paper or untrusted hosts."""
+    normalized = base_url.strip().rstrip("/")
+    parsed = urlparse(normalized)
+    hostname = (parsed.hostname or "").lower()
+
+    if hostname == ALPACA_PAPER_HOST:
+        raise UnsafeBrokerUrlError(
+            f"Refusing paper Alpaca endpoint ({base_url!r}); "
+            f"live trading requires ({ALPACA_LIVE_BASE_URL})."
+        )
+    if (
+        parsed.scheme != "https"
+        or hostname != ALPACA_LIVE_HOST
+        or parsed.path not in ("", "/", "/v2")
+        or parsed.port is not None
+        or parsed.username is not None
+        or parsed.password is not None
+        or bool(parsed.query)
+        or bool(parsed.fragment)
+    ):
+        raise UnsafeBrokerUrlError(
+            f"Live broker URL must be {ALPACA_LIVE_BASE_URL!r} (or with '/v2'; got {base_url!r})."
+        )
+    return ALPACA_LIVE_BASE_URL
+
+
+def validate_broker_base_url(base_url: str, *, trading_environment: AccountMode) -> str:
+    """Validate a broker base URL for the requested trading environment ('paper' or 'live')."""
+    if trading_environment == "paper":
+        return validate_paper_base_url(base_url)
+    if trading_environment == "live":
+        return validate_live_base_url(base_url)
+    raise ValueError(f"Unsupported trading_environment: {trading_environment!r}")
+
+
+class _BaseAlpacaClient:
+    """Shared HTTP client implementation for Alpaca Trading REST API v2."""
 
     def __init__(
         self,
         credentials: AlpacaCredentials,
         *,
-        base_url: str = ALPACA_PAPER_BASE_URL,
+        validated_url: str,
+        api_label: str = "Alpaca Paper API",
         timeout_seconds: float = DEFAULT_ALPACA_TIMEOUT_SECONDS,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        validated_url = validate_paper_base_url(base_url)
         self._base_url = validated_url
+        self._api_label = api_label
         self._client = httpx.Client(
             base_url=validated_url,
             headers=credentials.auth_headers(),
@@ -107,7 +146,7 @@ class AlpacaPaperClient:
             transport=transport,
         )
 
-    def __enter__(self) -> AlpacaPaperClient:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_: object) -> None:
@@ -140,15 +179,7 @@ class AlpacaPaperClient:
         if not isinstance(payload, list):
             raise AlpacaApiError("GET /v2/positions returned a non-list JSON payload.")
         return [
-            PaperPosition(
-                symbol=str(item["symbol"]).upper(),
-                qty=Decimal(str(item.get("qty", "0"))),
-                side=str(item.get("side", "long")),
-                avg_entry_price=Decimal(str(item.get("avg_entry_price", "0"))),
-                current_price=Decimal(str(item.get("current_price", "0"))),
-                market_value=Decimal(str(item.get("market_value", "0"))),
-                unrealized_pl=Decimal(str(item.get("unrealized_pl", "0"))),
-            )
+            _parse_paper_position(item)
             for item in payload
             if isinstance(item, dict) and item.get("symbol")
         ]
@@ -282,15 +313,30 @@ class AlpacaPaperClient:
             raise AlpacaApiError(f"PATCH /v2/orders/{cleaned} returned an invalid order payload.")
         return _parse_paper_order(payload)
 
-    def close_position(self, symbol: str, *, qty: Decimal | None = None) -> SubmittedOrder:
+    def close_position(
+        self,
+        symbol: str,
+        *,
+        qty: Decimal | None = None,
+        cancel_orders: bool = False,
+    ) -> SubmittedOrder:
         """Close an open position via DELETE /v2/positions/{symbol}."""
         normalized = symbol.strip().upper()
         if not normalized:
             raise ValueError("symbol must not be empty.")
         if qty is not None and qty <= 0:
             raise ValueError("qty must be positive when provided.")
-        params = {"qty": str(qty)} if qty is not None else None
-        payload = self._request_optional_json("DELETE", f"/v2/positions/{normalized}", params=params)
+        params: dict[str, str] = {}
+        if qty is not None:
+            params["qty"] = str(qty)
+        if cancel_orders:
+            params["cancel_orders"] = "true"
+        encoded_symbol = quote(normalized, safe="")
+        payload = self._request_optional_json(
+            "DELETE",
+            f"/v2/positions/{encoded_symbol}",
+            params=params or None,
+        )
         if payload is None:
             return SubmittedOrder(
                 order_id="",
@@ -300,7 +346,7 @@ class AlpacaPaperClient:
                 qty=str(qty) if qty is not None else "0",
             )
         if not isinstance(payload, dict):
-            raise AlpacaApiError(f"DELETE /v2/positions/{normalized} returned a non-object JSON payload.")
+            raise AlpacaApiError(f"DELETE /v2/positions/{encoded_symbol} returned a non-object JSON payload.")
         legs = payload.get("legs")
         return SubmittedOrder(
             order_id=str(payload.get("id", "")),
@@ -325,7 +371,7 @@ class AlpacaPaperClient:
             return response.json()
         except ValueError as exc:
             raise AlpacaApiError(
-                f"Alpaca Paper API {method} {path} returned invalid JSON.",
+                f"{self._api_label} {method} {path} returned invalid JSON.",
                 status_code=response.status_code,
             ) from exc
 
@@ -344,7 +390,7 @@ class AlpacaPaperClient:
             return response.json()
         except ValueError as exc:
             raise AlpacaApiError(
-                f"Alpaca Paper API {method} {path} returned invalid JSON.",
+                f"{self._api_label} {method} {path} returned invalid JSON.",
                 status_code=response.status_code,
             ) from exc
 
@@ -360,17 +406,79 @@ class AlpacaPaperClient:
             response = self._client.request(method, path, json=json_body, params=params)
         except httpx.HTTPError as exc:
             raise AlpacaApiError(
-                f"Alpaca Paper API request {method} {path} failed: {exc.__class__.__name__}"
+                f"{self._api_label} request {method} {path} failed: {exc.__class__.__name__}"
             ) from exc
 
         if response.status_code < 200 or response.status_code >= 300:
             code, detail = _extract_alpaca_error(response)
             raise AlpacaApiError(
-                f"Alpaca Paper API {method} {path} returned HTTP {response.status_code}: {detail}",
+                f"{self._api_label} {method} {path} returned HTTP {response.status_code}: {detail}",
                 status_code=response.status_code,
                 error_code=code,
             )
         return response
+
+
+class AlpacaPaperClient(_BaseAlpacaClient):
+    """Client for Alpaca Paper Trading REST API v2."""
+
+    def __init__(
+        self,
+        credentials: AlpacaCredentials,
+        *,
+        base_url: str = ALPACA_PAPER_BASE_URL,
+        timeout_seconds: float = DEFAULT_ALPACA_TIMEOUT_SECONDS,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        validated_url = validate_paper_base_url(base_url)
+        super().__init__(
+            credentials,
+            validated_url=validated_url,
+            api_label="Alpaca Paper API",
+            timeout_seconds=timeout_seconds,
+            transport=transport,
+        )
+
+
+class AlpacaTradingClient(_BaseAlpacaClient):
+    """Environment-routed client for Alpaca Trading REST API v2 (paper or live)."""
+
+    def __init__(
+        self,
+        credentials: AlpacaCredentials,
+        *,
+        trading_environment: AccountMode = "paper",
+        base_url: str | None = None,
+        timeout_seconds: float = DEFAULT_ALPACA_TIMEOUT_SECONDS,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        if trading_environment == "paper":
+            default_url = ALPACA_PAPER_BASE_URL
+        elif trading_environment == "live":
+            default_url = ALPACA_LIVE_BASE_URL
+        else:
+            raise ValueError(f"Unsupported trading_environment: {trading_environment!r}")
+        target_url = base_url if base_url is not None else default_url
+        validated_url = validate_broker_base_url(
+            target_url,
+            trading_environment=trading_environment,
+        )
+        self._trading_environment: AccountMode = trading_environment
+        super().__init__(
+            credentials,
+            validated_url=validated_url,
+            api_label=f"Alpaca {trading_environment.capitalize()} API",
+            timeout_seconds=timeout_seconds,
+            transport=transport,
+        )
+
+    @property
+    def trading_environment(self) -> AccountMode:
+        return self._trading_environment
+
+    @property
+    def base_url(self) -> str:
+        return self._base_url
 
 
 def _extract_alpaca_error(response: httpx.Response) -> tuple[int | None, str]:
@@ -391,6 +499,35 @@ def _optional_str(value: Any) -> str | None:
         return None
     text = str(value).strip()
     return text if text else None
+
+
+def _parse_position_decimal(item: Mapping[str, Any], field: str, *, symbol: str) -> Decimal:
+    raw = item.get(field)
+    if raw is None or isinstance(raw, bool):
+        raise AlpacaApiError(f"GET /v2/positions returned missing or invalid '{field}' for {symbol}.")
+    text = str(raw).strip()
+    if not text:
+        raise AlpacaApiError(f"GET /v2/positions returned empty '{field}' for {symbol}.")
+    try:
+        parsed = Decimal(text)
+    except (InvalidOperation, ValueError) as exc:
+        raise AlpacaApiError(f"GET /v2/positions returned non-numeric '{field}' for {symbol}.") from exc
+    if not parsed.is_finite():
+        raise AlpacaApiError(f"GET /v2/positions returned non-finite '{field}' for {symbol}.")
+    return parsed
+
+
+def _parse_paper_position(item: Mapping[str, Any]) -> PaperPosition:
+    symbol = str(item["symbol"]).strip().upper()
+    return PaperPosition(
+        symbol=symbol,
+        qty=_parse_position_decimal(item, "qty", symbol=symbol),
+        side=str(item.get("side") or "long"),
+        avg_entry_price=_parse_position_decimal(item, "avg_entry_price", symbol=symbol),
+        current_price=_parse_position_decimal(item, "current_price", symbol=symbol),
+        market_value=_parse_position_decimal(item, "market_value", symbol=symbol),
+        unrealized_pl=_parse_position_decimal(item, "unrealized_pl", symbol=symbol),
+    )
 
 
 def _parse_optional_decimal(value: Any) -> Decimal | None:

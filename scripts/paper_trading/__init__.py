@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 from scripts.paper_trading.alpaca_client import (
+    ALPACA_LIVE_BASE_URL,
     ALPACA_PAPER_BASE_URL,
     AlpacaApiError,
     AlpacaCredentials,
     AlpacaPaperClient,
+    AlpacaTradingClient,
     UnsafeBrokerUrlError,
+    validate_broker_base_url,
+    validate_live_base_url,
     validate_paper_base_url,
 )
 from scripts.paper_trading.attribution import (
@@ -88,8 +92,20 @@ from scripts.paper_trading.runner import (
     ForsetiBacktestClient,
     default_pending_snapshot_dir,
 )
+from scripts.paper_trading.take_profit import (
+    EnvironmentConfig,
+    TakeProfitBroker,
+    TakeProfitItemResult,
+    TakeProfitOutcome,
+    TakeProfitReport,
+    render_take_profit_markdown,
+    render_take_profit_text,
+    resolve_environment_config,
+    take_profit_positions,
+)
 
 __all__ = [
+    "ALPACA_LIVE_BASE_URL",
     "ALPACA_PAPER_BASE_URL",
     "AccountFillActivity",
     "AccountMode",
@@ -97,6 +113,7 @@ __all__ = [
     "AlpacaApiError",
     "AlpacaCredentials",
     "AlpacaPaperClient",
+    "AlpacaTradingClient",
     "AttributionSummary",
     "AutoRunReport",
     "BracketOrderPlan",
@@ -107,6 +124,7 @@ __all__ = [
     "DEFAULT_STALE_GTC_SESSIONS",
     "DetailedAutoRunReport",
     "DrawdownThrottleMode",
+    "EnvironmentConfig",
     "ExecutionItemResult",
     "ExecutionReport",
     "ForsetiApiClient",
@@ -132,6 +150,10 @@ __all__ = [
     "SlotRankingMode",
     "StaleOpenOrder",
     "SubmittedOrder",
+    "TakeProfitBroker",
+    "TakeProfitItemResult",
+    "TakeProfitOutcome",
+    "TakeProfitReport",
     "TimeInForce",
     "TradeBacktestSnapshotSummary",
     "TradeSignal",
@@ -155,11 +177,17 @@ __all__ = [
     "reconcile_stale_gtc_orders",
     "redact_public_text",
     "render_auto_markdown",
+    "render_take_profit_markdown",
+    "render_take_profit_text",
+    "resolve_environment_config",
     "run_screen_and_trade",
     "sanitize_snapshot_payload",
     "save_hwm_state",
     "scale_order_plan",
+    "take_profit_positions",
     "to_backtest_strategy_config_dict",
     "trading_sessions_between",
+    "validate_broker_base_url",
+    "validate_live_base_url",
     "validate_paper_base_url",
 ]
