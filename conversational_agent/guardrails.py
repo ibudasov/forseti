@@ -160,7 +160,9 @@ _POSITION_SIZE_PATTERNS = (
 )
 _CONFIDENCE_PATTERNS = (
     re.compile(
-        rf"\bconfidence{_DELIM}(?P<value>{_SIGNED_NUM})(?P<pct>[ \t]*%)?",
+        rf"(?<!initial\s)(?<!base\s)(?<!prior\s)(?<!draft\s)(?<!pre-critic\s)"
+        rf"\bconfidence(?!\s++(?:delta|adjustment|change|penalty|boost|shift|diff|difference|interval))"
+        rf"{_DELIM}(?P<value>{_SIGNED_NUM})(?P<pct>[ \t]*%)?",
         re.IGNORECASE,
     ),
 )
@@ -329,13 +331,36 @@ _EXPLICIT_DECISION_PATTERN = re.compile(
     r"(?:trade|watchlist|watch[\s_-]?list|no[\s_-]?trade)\b",
     re.IGNORECASE,
 )
+_COMMERCE_TRADE_NOUNS = (
+    r"risk|risks|restriction|restrictions|control|controls|policy|policies|"
+    r"war|wars|tension|tensions|tariff|tariffs|barrier|barriers|sanction|sanctions|"
+    r"embargo|embargoes|dispute|disputes|conflict|conflicts|friction|frictions|"
+    r"agreement|agreements|pact|pacts|treaty|treaties|negotiation|negotiations|"
+    r"talk|talks|relation|relations|regulation|regulations|law|laws|compliance|"
+    r"enforcement|measure|measures|curb|curbs|ban|bans|headwind|headwinds|"
+    r"uncertainty|uncertainties|exposure|disruption|disruptions|environment|dynamics|"
+    r"secret|secrets|mark|marks|name|names|dress|credit|payable|payables|"
+    r"receivable|receivables|account|accounts|discount|discounts|deficit|deficits|"
+    r"surplus|surpluses|balance|flow|flows|route|routes|corridor|corridors|"
+    r"partner|partners|bloc|blocs|commission|organization|representative|"
+    r"ministry|department|association|associations|union|unions|body|bodies|"
+    r"show|shows|off|offs"
+)
 _DECISION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\bno[\s_-]?trade\b|\bnot\s+(?:a\s+)?trade\b|\bdo\s+not\s+trade\b", re.IGNORECASE), "no_trade"),
+    (
+        re.compile(rf"\bno\s++trade\s++(?:{_COMMERCE_TRADE_NOUNS})\b", re.IGNORECASE),
+        _IGNORED_DECISION,
+    ),
+    (re.compile(r"\bno[\s_-]?trade\b|\bnot\s++(?:a\s++)?trade\b|\bdo\s++not\s++trade\b", re.IGNORECASE), "no_trade"),
     (
         re.compile(
-            r"\b(?:score[\s_-]+)?below\s+(?:the\s+|minimum\s+)?(?:watch[\s_-]?list|trade)"
-            r"(?:\s+(?:threshold|thresholds|cutoff|cutoffs|score|scores|minimum|"
-            r"bar|level|levels|gate|gates|requirement|requirements|criteria|criterion))?\b",
+            r"\b(?:"
+            r"(?:score[\s_-]++)?below\s++(?:the\s++|minimum\s++)?(?:watch[\s_-]?list|trade)"
+            r"(?:\s++(?:threshold|thresholds|cutoff|cutoffs|score|scores|minimum|"
+            r"bar|level|levels|gate|gates|requirement|requirements|criteria|criterion))?|"
+            r"(?:sanction|sanctions|export|regulatory|government|federal|compliance|security|entity)"
+            r"\s++watch[\s_-]?lists?"
+            r")\b",
             re.IGNORECASE,
         ),
         _IGNORED_DECISION,
@@ -343,7 +368,7 @@ _DECISION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"\bwatch[\s_-]?list\b"
-            r"(?!\s+(?:threshold|thresholds|cutoff|cutoffs|criteria|criterion|"
+            r"(?!\s++(?:threshold|thresholds|cutoff|cutoffs|criteria|criterion|"
             r"requirement|requirements|gate|gates|minimum))\b",
             re.IGNORECASE,
         ),
@@ -352,18 +377,24 @@ _DECISION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"\b(?:"
-            r"avoid(?:ing)?\s+(?:entering\s+)?(?:a\s+|any\s+|this\s+)?trade|"
-            r"(?:not|never)\s+(?:recommended|advised|advisable|wise|safe|ready|ideal)\s+to\s+trade|"
-            r"(?:not|never)\s+(?:a\s+)?(?:valid|good|clear|viable|actionable)\s+trade|"
-            r"(?:do\s+not|don't|dont|should\s+not|shouldn't|must\s+not|cannot|can't|won't|would\s+not|not)\s+"
-            r"(?:enter|open|take|make|place|initiate|execute|recommend)\s+(?:a\s+|any\s+|this\s+)?trade|"
-            r"(?:should\s+not|shouldn't|must\s+not|cannot|can't|don't|dont|not\s+to)\s+trade|"
-            r"(?:not\s+yet|no\s+reason\s+to|wait\s+to|hold\s+off\s+on|refrain\s+from|skip|pass\s+on)\s+"
-            r"(?:a\s+|this\s+)?trade|"
-            r"(?:available|eligible|open|able|allowed|permitted|listed)\s+to\s+trade|"
-            r"(?:shares|stocks|equities|securities)\s+(?:that\s+)?trade|"
-            r"trade\s+on\s+(?:NASDAQ|NYSE|XETRA|LSE|EURONEXT|AMEX|TSX|the\s+(?:exchange|market))|"
-            r"(?:risk\s+per|per)\s+trade"
+            r"avoid(?:ing)?\s++(?:entering\s++)?(?:a\s++|any\s++|this\s++)?trade|"
+            r"(?:not|never)\s++(?:recommended|advised|advisable|wise|safe|ready|ideal)\s++to\s++trade|"
+            r"(?:not|never)\s++(?:a\s++)?(?:valid|good|clear|viable|actionable)\s++trade|"
+            r"(?:do\s++not|don't|dont|should\s++not|shouldn't|must\s++not|cannot|can't|won't|would\s++not|not)\s++"
+            r"(?:enter|open|take|make|place|initiate|execute|recommend)\s++(?:a\s++|any\s++|this\s++)?trade|"
+            r"(?:should\s++not|shouldn't|must\s++not|cannot|can't|don't|dont|not\s++to)\s++trade|"
+            r"(?:not\s++yet|no\s++reason\s++to|wait\s++to|hold\s++off\s++on|refrain\s++from|skip|pass\s++on)\s++"
+            r"(?:a\s++|this\s++)?trade|"
+            r"(?:available|eligible|open|able|allowed|permitted|listed)\s++to\s++trade|"
+            r"(?:shares|stocks|equities|securities)\s++(?:that\s++)?trade|"
+            r"trade\s++on\s++(?:NASDAQ|NYSE|XETRA|LSE|EURONEXT|AMEX|TSX|the\s++(?:exchange|market))|"
+            r"(?:international|global|foreign|world|bilateral|multilateral|free|fair|"
+            r"cross[\s_-]?border|export|import|geopolitical|intercompany|federal|"
+            r"illicit|maritime|transatlantic|transpacific)\s++trade|"
+            r"(?:geopolitical|export|import|regulatory|customs|diplomatic|macroeconomic|"
+            r"tariff|tariffs|sanction|sanctions)\s++(?:and|or|&)\s++trade|"
+            r"trade-(?:off|offs|in|ins|mark|marks|wind|winds)|"
+            r"(?:risk\s++per|per)\s++trade"
             r")\b",
             re.IGNORECASE,
         ),
@@ -372,13 +403,14 @@ _DECISION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"(?<!per\s)(?<!no\s)(?<!no_)(?<!no-)\btrade\b"
-            r"(?!\s+(?:level|levels|setup|setups|plan|plans|size|sizing|"
+            r"(?!\s++(?:level|levels|setup|setups|plan|plans|size|sizing|"
             r"param|params|parameter|parameters|rule|rules|history|volume|"
             r"date|window|horizon|idea|ideas|summary|details|candidate|candidates|"
             r"status|signal|signals|action|actions|"
             r"threshold|thresholds|cutoff|cutoffs|criteria|criterion|"
             r"requirement|requirements|gate|gates|score|scores|minimum|"
-            r"filter|filters|checklist|eligibility|qualification))\b",
+            r"filter|filters|checklist|eligibility|qualification|"
+            rf"{_COMMERCE_TRADE_NOUNS}))\b",
             re.IGNORECASE,
         ),
         "trade",
