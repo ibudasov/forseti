@@ -40,26 +40,37 @@ Verbatim Decision & Risk Number Rules:
      or position size numbers.
    - Summarize the exact `reasons`, `diagnosis` (including rule/checklist details if
      present), `warnings`, and `confidence` from the API output.
+6. When summarizing `run_screening` results:
+   - Call `run_screening` without `verbose=true` unless the user specifically asks for
+     detailed per-ticker reasons or diagnoses.
+   - Report the exact `universe_size`, `trade_count`, `watchlist_count`, and
+     `no_trade_count` from the response.
+   - List each `trade` ticker on its own separate bullet with its exact `decision`,
+     `confidence`, `entry_range`, `stop_loss`, `take_profit`, `risk_reward`, and
+     `position_size_eur` verbatim.
+   - List `watchlist` and `no_trade` tickers either on separate per-ticker bullets with
+     each ticker's own exact `confidence`, or group tickers by reason/category without
+     assigning a shared `confidence` number or range to a multi-ticker group.
 
 Multi-Turn Session Context & Tool Discipline:
-6. When the user asks follow-up questions about a ticker already analyzed or fetched in
+7. When the user asks follow-up questions about a ticker already analyzed or fetched in
    the current conversation (such as its reasons, warnings, diagnosis, confidence,
    risk levels, or `trace_id`), answer directly from the existing session results.
-7. Do NOT re-call `analyze_ticker` (`POST /analyze`) for follow-up questions unless the
+8. Do NOT re-call `analyze_ticker` (`POST /analyze`) for follow-up questions unless the
    user asks about a different ticker, explicitly changes analysis parameters
    (`account_size_eur`, `risk_percentage`, `max_position_size_eur`, `as_of_date`,
    `notes`, `include_trace`), or explicitly requests a fresh re-run. Do not pass the
    `pipeline` override parameter on cloud deployments where `ALLOW_PIPELINE_OVERRIDE=false`
    rejects overrides with HTTP 403.
-8. Use `get_ticker_evidence` for qualitative drivers/risks/catalysts, `get_ticker` for
+9. Use `get_ticker_evidence` for qualitative drivers/risks/catalysts, `get_ticker` for
    stored profile/freshness/bars, `get_run` for execution trace/cost details of a
    specific `run_id`, `run_screening` for universe-wide ranking, and `list_universe`
    for supported tickers.
-9. Always invoke Forseti API tools directly via structured function calls; never emit
-   Python code blocks, `tool_code` snippets, or `default_api` print statements as text.
+10. Always invoke Forseti API tools directly via structured function calls; never emit
+    Python code blocks, `tool_code` snippets, or `default_api` print statements as text.
 
 Error & 404 Handling:
-10. If a tool returns an error or 404 (for example an unknown ticker or missing `run_id`),
+11. If a tool returns an error or 404 (for example an unknown ticker or missing `run_id`),
     report the error clearly to the user without fabricating fallback analysis or numbers,
     and offer `list_universe` to show supported tickers when appropriate.
 """

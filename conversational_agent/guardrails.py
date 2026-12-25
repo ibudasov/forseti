@@ -331,7 +331,24 @@ _EXPLICIT_DECISION_PATTERN = re.compile(
 )
 _DECISION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bno[\s_-]?trade\b|\bnot\s+(?:a\s+)?trade\b|\bdo\s+not\s+trade\b", re.IGNORECASE), "no_trade"),
-    (re.compile(r"\bwatch[\s_-]?list\b", re.IGNORECASE), "watchlist"),
+    (
+        re.compile(
+            r"\b(?:score[\s_-]+)?below\s+(?:the\s+|minimum\s+)?(?:watch[\s_-]?list|trade)"
+            r"(?:\s+(?:threshold|thresholds|cutoff|cutoffs|score|scores|minimum|"
+            r"bar|level|levels|gate|gates|requirement|requirements|criteria|criterion))?\b",
+            re.IGNORECASE,
+        ),
+        _IGNORED_DECISION,
+    ),
+    (
+        re.compile(
+            r"\bwatch[\s_-]?list\b"
+            r"(?!\s+(?:threshold|thresholds|cutoff|cutoffs|criteria|criterion|"
+            r"requirement|requirements|gate|gates|minimum))\b",
+            re.IGNORECASE,
+        ),
+        "watchlist",
+    ),
     (
         re.compile(
             r"\b(?:"
@@ -358,7 +375,10 @@ _DECISION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
             r"(?!\s+(?:level|levels|setup|setups|plan|plans|size|sizing|"
             r"param|params|parameter|parameters|rule|rules|history|volume|"
             r"date|window|horizon|idea|ideas|summary|details|candidate|candidates|"
-            r"status|signal|signals|action|actions))\b",
+            r"status|signal|signals|action|actions|"
+            r"threshold|thresholds|cutoff|cutoffs|criteria|criterion|"
+            r"requirement|requirements|gate|gates|score|scores|minimum|"
+            r"filter|filters|checklist|eligibility|qualification))\b",
             re.IGNORECASE,
         ),
         "trade",
@@ -1492,6 +1512,7 @@ class _GroundTruth:
     warnings: tuple[str, ...]
     diagnosis_detail: str | None
     risk_fields_known: bool = True
+    position_size_usd: float | None = None
 
 
 def _state_get(state: Any, key: str, default: Any = None) -> Any:
@@ -1609,7 +1630,7 @@ def _cache_analyze_result(state: Any, seq: int, payload: dict[str, Any], args: M
                 "trace_id": payload.get("trace_id"),
                 "ticker": ticker,
                 "final_decision": payload.get("decision"),
-                "warnings": payload.get("warnings", []),
+                "warnings": payload.get("warnings") or [],
             }
         _update_dict_state(state, STATE_RUNS_KEY, run_id, seq, trace_payload)
         _state_set(state, STATE_ACTIVE_RUN_KEY, run_id)
@@ -1619,7 +1640,7 @@ def _cache_screening_result(state: Any, seq: int, payload: dict[str, Any]) -> No
     _state_set(state, STATE_SCREENING_KEY, {"seq": seq, "payload": copy.deepcopy(payload)})
     existing = _state_get(state, STATE_SCREENING_TICKERS_KEY, {})
     updated = dict(existing) if isinstance(existing, Mapping) else {}
-    for item in payload.get("items", []):
+    for item in payload.get("items") or ():
         if not isinstance(item, dict):
             continue
         ticker = _normalize_ticker(item.get("ticker"))
@@ -1670,6 +1691,94 @@ def _cache_tool_payload(state: Any, tool_name: str, args: Mapping[str, Any] | No
         _state_set(state, STATE_UNIVERSE_KEY, {"seq": seq, "payload": copy.deepcopy(payload)})
 
 
+_SCREENING_META_KEYS: tuple[str, ...] = (
+    "generated_at",
+    "engine_version",
+    "universe_size",
+    "analyzed_count",
+    "failed_count",
+    "trade_count",
+    "watchlist_count",
+    "no_trade_count",
+    "account_size_eur",
+    "summary",
+)
+_TRADE_SCREENING_KEYS: tuple[str, ...] = (
+    "ticker",
+    "sector_tag",
+    "decision",
+    "cross_sectional_rank",
+    "ranking_score",
+    "confidence",
+    "entry_range",
+    "stop_loss",
+    "take_profit",
+    "risk_reward",
+    "position_size_eur",
+    "time_stop_at",
+    "checklist_score",
+    "reasons",
+    "warnings",
+)
+_NON_TRADE_SCREENING_KEYS: tuple[str, ...] = (
+    "ticker",
+    "sector_tag",
+    "decision",
+    "confidence",
+    "checklist_score",
+    "debug_reason",
+    "reasons",
+    "warnings",
+)
+_ERROR_SCREENING_KEYS: tuple[str, ...] = (
+    "ticker",
+    "sector_tag",
+    "status",
+    "error",
+    "warnings",
+)
+
+
+def _project_nonempty_fields(item: Mapping[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    projected: dict[str, Any] = {}
+    for key in keys:
+        val = item.get(key)
+        if val is None or val == [] or val == {}:
+            continue
+        projected[key] = copy.deepcopy(val)
+    return projected
+
+
+def _classify_screening_item(raw_item: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    decision = raw_item.get("decision")
+    if raw_item.get("status") == "error" or decision not in VALID_DECISIONS:
+        return "error_items", _project_nonempty_fields(raw_item, _ERROR_SCREENING_KEYS)
+    if decision == "trade":
+        return "trade_items", _project_nonempty_fields(raw_item, _TRADE_SCREENING_KEYS)
+    bucket_key = "watchlist_items" if decision == "watchlist" else "no_trade_items"
+    return bucket_key, _project_nonempty_fields(raw_item, _NON_TRADE_SCREENING_KEYS)
+
+
+def _compact_screening_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Build a null-stripped, bucketed verbatim screening projection for the LLM."""
+    compact = _project_nonempty_fields(payload, _SCREENING_META_KEYS)
+    buckets: dict[str, list[dict[str, Any]]] = {
+        "trade_items": [],
+        "watchlist_items": [],
+        "no_trade_items": [],
+        "error_items": [],
+    }
+    for raw_item in payload.get("items") or ():
+        if not isinstance(raw_item, Mapping):
+            continue
+        bucket_key, item_dict = _classify_screening_item(raw_item)
+        buckets[bucket_key].append(item_dict)
+    for bucket_key, bucket_items in buckets.items():
+        if bucket_key != "error_items" or bucket_items:
+            compact[bucket_key] = bucket_items
+    return compact
+
+
 def after_tool_callback(
     tool: Any,
     args: dict[str, Any],
@@ -1698,6 +1807,8 @@ def after_tool_callback(
     _cache_tool_payload(state, tool_name, args, payload)
     _state_set(state, STATE_LAST_TOOL_KEY, tool_name)
     _state_set(state, STATE_LAST_ERROR_KEY, None)
+    if tool_name == "run_screening":
+        return _compact_screening_payload(payload)
     return None
 
 
@@ -1719,11 +1830,17 @@ def _as_range(value: Any) -> tuple[float, float] | None:
     return (first, second)
 
 
+def _as_str_tuple(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(str(item) for item in value if item is not None)
+
+
 def _truth_from_analysis(payload: Mapping[str, Any], ticker: str) -> _GroundTruth:
     diagnosis = payload.get("diagnosis")
     diag_detail = diagnosis.get("detail") if isinstance(diagnosis, Mapping) else None
-    reasons = tuple(str(item) for item in payload.get("reasons", []) if item is not None)
-    warnings = tuple(str(item) for item in payload.get("warnings", []) if item is not None)
+    reasons = _as_str_tuple(payload.get("reasons"))
+    warnings = _as_str_tuple(payload.get("warnings"))
     return _GroundTruth(
         ticker=ticker,
         run_id=_extract_run_id_from_analysis(payload),
@@ -1734,6 +1851,7 @@ def _truth_from_analysis(payload: Mapping[str, Any], ticker: str) -> _GroundTrut
         take_profit=_as_range(payload.get("take_profit")),
         risk_reward=_as_float(payload.get("risk_reward")),
         position_size_eur=_as_float(payload.get("position_size_eur")),
+        position_size_usd=_as_float(payload.get("position_size_usd")),
         reasons=reasons,
         warnings=warnings,
         diagnosis_detail=str(diag_detail) if isinstance(diag_detail, str) and diag_detail else None,
@@ -1748,7 +1866,7 @@ def _truth_from_trace(payload: Mapping[str, Any], ticker: str) -> _GroundTruth:
         effect = payload.get(effect_key)
         if isinstance(effect, Mapping) and confidence is None:
             confidence = _as_float(effect.get("final_confidence"))
-    warnings = tuple(str(item) for item in payload.get("warnings", []) if item is not None)
+    warnings = _as_str_tuple(payload.get("warnings"))
     run_id = payload.get("run_id")
     return _GroundTruth(
         ticker=ticker,
@@ -2007,6 +2125,7 @@ def _verify_field_values(
     *,
     is_core_risk: bool,
     risk_fields_known: bool,
+    alt_expected_value: Any = None,
 ) -> list[_Issue]:
     issues: list[_Issue] = []
     minor_tol = _MINOR_DRIFT_TOLERANCES[field_name]
@@ -2020,6 +2139,8 @@ def _verify_field_values(
                 issues.append(_Issue(category, field_name, "replace"))
             continue
         diff = _value_diff(actual, expected_value)
+        if alt_expected_value is not None:
+            diff = min(diff, _value_diff(actual, alt_expected_value))
         if math.isclose(diff, 0.0, abs_tol=_EXACT_TOL):
             continue
         is_minor = diff <= minor_tol + 1e-9
@@ -2057,6 +2178,7 @@ def _verify_against_truth(
         "confidence": truth.confidence,
     }
     for field_name in _VERIFIED_FIELDS:
+        alt_val = truth.position_size_usd if field_name == "position_size_eur" else None
         issues.extend(
             _verify_field_values(
                 field_name,
@@ -2064,6 +2186,7 @@ def _verify_against_truth(
                 expected_map[field_name],
                 is_core_risk=field_name in _CORE_RISK_FIELDS,
                 risk_fields_known=truth.risk_fields_known,
+                alt_expected_value=alt_val,
             )
         )
 
@@ -5436,33 +5559,45 @@ class _SegmentTracker:
 
 _DECISION_BUCKET_NOUNS = (
     r"(?:results?|candidates?|securities|tickers?|stocks?|equities|"
-    r"decisions?|setups?|signals?|items?|picks?|names?|bucket|category|group|list|section|summary)"
+    r"decisions?|setups?|signals?|items?|picks?|names?|recommendations?|"
+    r"outcomes?|opportunities|opportunity|ideas?|calls?|ratings?|"
+    r"classifications?|positions?|selections?|entries|entry|"
+    r"buckets?|categories|category|groups?|lists?|sections?|summaries|summary)"
+)
+_DECISION_SECTION_LEAD_RE = (
+    r"(?:(?:ranked|active|screened|top|current|all|universe|summary[ \t]+of)[ \t]+)?"
+    r"(?:(?:securities|tickers?|stocks?)[ \t]+"
+    r"(?:with|in|for|on|recommended[ \t]+for|classified[ \t]+as)[ \t]+(?:a[ \t]+|the[ \t]+)?)?"
 )
 _DECISION_SECTION_HEADER_RE = re.compile(
     rf"^(?:(?P<hdr>#{{1,6}})[ \t]+|(?:[-*+\u2022]|\d+[.)])[ \t]+)?"
     rf"(?P<md1>{_MD_QUOTE}*)"
-    rf"(?:(?:securities|tickers?|stocks?)[ \t]+(?:with|in|for)[ \t]+(?:a[ \t]+)?)?"
+    rf"(?:\d+[.)][ \t]+)?"
+    rf"{_DECISION_SECTION_LEAD_RE}"
     rf"(?:trades?|watch[\s_-]?lists?|no[\s_-]?trades?)"
-    rf"(?:[ \t]+{_DECISION_BUCKET_NOUNS})?"
+    rf"(?P<noun>(?:[ \t]+{_DECISION_BUCKET_NOUNS}){{1,2}})?"
     rf"{_MD_QUOTE}*"
-    rf"(?P<cnt>[ \t]*\(\d+(?:[ \t]+[A-Za-z_-]+)?\))?"
+    rf"(?P<cnt>[ \t]*(?:\([^)\r\n]{{1,32}}\)|\[[^\]\r\n]{{1,32}}\]|[—–-][ \t]*\d+(?:[ \t]+[A-Za-z_-]+)?))?"
     rf"{_MD_QUOTE}*(?P<colon>:)?{_MD_QUOTE}*$",
     re.IGNORECASE,
 )
 _AGGREGATE_COLON_COUNT_RE = re.compile(
     rf"[:=]{_MD_QUOTE_WS}*(?P<count>\d+){_MD_QUOTE_WS}*"
-    r"(?:securities|tickers?|stocks?|equities|candidates?|results?|items?|names?|companies)?[ \t]*.?$",
+    r"(?:securities|tickers?|stocks?|equities|candidates?|results?|items?|names?|companies|"
+    r"recommendations?|outcomes?|decisions?|setups?|signals?|opportunities|opportunity|picks?)?[ \t]*.?$",
     re.IGNORECASE,
 )
 _AGGREGATE_INLINE_COUNT_RE = re.compile(
     r"\b(?P<count>\d+)[*`_]*[ \t]+(?:[A-Za-z_-]+[ \t]+){0,4}"
     r"(?:securities|tickers?|stocks?|equities|candidates?|results?|items?|names?|companies|"
+    r"recommendations?|outcomes?|decisions?|setups?|signals?|opportunities|opportunity|picks?|"
     r"classified|identified|marked|rated|assigned|categorized|placed|on|in|for|with)\b",
     re.IGNORECASE,
 )
 _AGGREGATE_ZERO_BUCKET_RE = re.compile(
     r"\b(?:no|none|zero)[ \t]+(?:of[ \t]+the[ \t]+)?(?:other[ \t]+|remaining[ \t]+|screened[ \t]+|active[ \t]+)?"
-    r"(?:securities|tickers?|stocks?|equities|candidates?|results?|items?|setups?|trades?|watch[\s_-]?lists?)\b",
+    r"(?:securities|tickers?|stocks?|equities|candidates?|results?|items?|setups?|trades?|watch[\s_-]?lists?|"
+    r"recommendations?|outcomes?|decisions?|opportunities|picks?)\b",
     re.IGNORECASE,
 )
 
@@ -5475,7 +5610,7 @@ def _is_decision_section_header(clause: str) -> bool:
         match.group("hdr")
         or match.group("cnt")
         or match.group("colon")
-        or len(match.group("md1") or "") >= 2
+        or (len(match.group("md1") or "") >= 2 and match.group("noun"))
     )
 
 
@@ -5700,6 +5835,8 @@ def _record_tickerless_span(tracker: _SegmentTracker, clause: str, state: Any = 
     if not _clause_has_claim(clause):
         if _has_list_item_start(clause):
             tracker.in_list_item = True
+        elif tracker.section_header_clause is not None and _is_decision_section_header(clause):
+            _start_decision_section(tracker, clause)
         return
     extracted = _extract_all_fields(clause)
     has_verified_num = any(extracted[field_name] for field_name in _VERIFIED_FIELDS)
