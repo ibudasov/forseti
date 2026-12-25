@@ -4941,6 +4941,12 @@ def _strip_unclosed_note_prefix(pre_raw: str, clean_cur: str) -> str:
     return ""
 
 
+def _has_independent_span_claim(prev_text: str, cur_text: str) -> bool:
+    if _has_decision_or_core_risk(cur_text):
+        return True
+    return _clause_has_claim(cur_text) and not _has_decision_or_core_risk(prev_text)
+
+
 def _is_bare_target_continuation(
     text: str,
     prev_span: tuple[int, int],
@@ -4948,7 +4954,7 @@ def _is_bare_target_continuation(
     occurrences: list[tuple[int, int, str]],
 ) -> bool:
     cur_text = text[cur_span[0]:cur_span[1]].strip()
-    if _has_decision_or_core_risk(cur_text):
+    if _has_independent_span_claim(text[prev_span[0]:prev_span[1]], cur_text):
         return False
     if not _span_has_predicate_words(text, cur_span[0], cur_span[1], occurrences):
         return True
@@ -5557,25 +5563,24 @@ class _SegmentTracker:
     section_header_clause: str | None = None
 
 
-_DECISION_BUCKET_NOUNS = (
-    r"(?:results?|candidates?|securities|tickers?|stocks?|equities|"
-    r"decisions?|setups?|signals?|items?|picks?|names?|recommendations?|"
-    r"outcomes?|opportunities|opportunity|ideas?|calls?|ratings?|"
-    r"classifications?|positions?|selections?|entries|entry|"
-    r"buckets?|categories|category|groups?|lists?|sections?|summaries|summary)"
+_SECTION_HDR_WORD = r"[A-Za-z&/][A-Za-z0-9/&_-]{0,22}"
+_BARE_DECISION_TITLE_RE = re.compile(
+    r"^(?:trades?|watch[\s_-]?lists?|no[\s_-]?trades?)$",
+    re.IGNORECASE,
 )
-_DECISION_SECTION_LEAD_RE = (
-    r"(?:(?:ranked|active|screened|top|current|all|universe|summary[ \t]+of)[ \t]+)?"
-    r"(?:(?:securities|tickers?|stocks?)[ \t]+"
-    r"(?:with|in|for|on|recommended[ \t]+for|classified[ \t]+as)[ \t]+(?:a[ \t]+|the[ \t]+)?)?"
+_SECTION_HDR_FORBIDDEN_VERB_RE = re.compile(
+    r"\b(?:is|was|are|were|be|been|being|remains?|remained|stays?|stayed|"
+    r"gets?|got|has|have|had|looks?|seems?|appears?|"
+    r"should|must|would|could|will|can|may|might|do|does|did)\b",
+    re.IGNORECASE,
 )
 _DECISION_SECTION_HEADER_RE = re.compile(
     rf"^(?:(?P<hdr>#{{1,6}})[ \t]+|(?:[-*+\u2022]|\d+[.)])[ \t]+)?"
     rf"(?P<md1>{_MD_QUOTE}*)"
     rf"(?:\d+[.)][ \t]+)?"
-    rf"{_DECISION_SECTION_LEAD_RE}"
+    rf"(?P<core>(?:{_SECTION_HDR_WORD}[ \t]+){{0,4}}"
     rf"(?:trades?|watch[\s_-]?lists?|no[\s_-]?trades?)"
-    rf"(?P<noun>(?:[ \t]+{_DECISION_BUCKET_NOUNS}){{1,2}})?"
+    rf"(?:[ \t]+{_SECTION_HDR_WORD}){{0,4}})"
     rf"{_MD_QUOTE}*"
     rf"(?P<cnt>[ \t]*(?:\([^)\r\n]{{1,32}}\)|\[[^\]\r\n]{{1,32}}\]|[—–-][ \t]*\d+(?:[ \t]+[A-Za-z_-]+)?))?"
     rf"{_MD_QUOTE}*(?P<colon>:)?{_MD_QUOTE}*$",
@@ -5602,16 +5607,24 @@ _AGGREGATE_ZERO_BUCKET_RE = re.compile(
 )
 
 
+def _has_section_header_marker(match: re.Match[str], core_title: str) -> bool:
+    if match.group("hdr") or match.group("cnt") or match.group("colon"):
+        return True
+    return len(match.group("md1") or "") >= 2 and _BARE_DECISION_TITLE_RE.fullmatch(core_title) is None
+
+
 def _is_decision_section_header(clause: str) -> bool:
-    match = _DECISION_SECTION_HEADER_RE.match(clause.strip())
+    stripped = clause.strip()
+    if not stripped or len(stripped) > 96 or "\n" in stripped:
+        return False
+    if _SECTION_HDR_FORBIDDEN_VERB_RE.search(stripped) is not None:
+        return False
+    if len(set(_extract_decision_labels(stripped))) > 1:
+        return False
+    match = _DECISION_SECTION_HEADER_RE.match(stripped)
     if match is None:
         return False
-    return bool(
-        match.group("hdr")
-        or match.group("cnt")
-        or match.group("colon")
-        or (len(match.group("md1") or "") >= 2 and match.group("noun"))
-    )
+    return _has_section_header_marker(match, match.group("core").strip())
 
 
 def _latest_screening_payload(state: Any) -> Mapping[str, Any] | None:
@@ -5784,6 +5797,25 @@ def _is_bare_list_continuation(
     return _is_bare_list_target(text, body_s, seg_e, occurrences)
 
 
+def _is_list_elliptical_clause(
+    tracker: _SegmentTracker,
+    text: str,
+    seg_s: int,
+    seg_e: int,
+    clause: str,
+    occurrences: list[tuple[int, int, str]],
+    is_list_item: bool,
+) -> bool:
+    if not is_list_item or not tracker.list_item_claim_clauses:
+        return False
+    if _is_elliptical_continuation(text, seg_s, seg_e, occurrences):
+        return True
+    has_core_claim = any(_has_decision_or_core_risk(item) for item in tracker.list_item_claim_clauses)
+    if not has_core_claim and _clause_has_claim(clause):
+        return False
+    return _is_bare_list_continuation(text, seg_s, seg_e, clause, occurrences)
+
+
 def _record_ticker_clause(
     tracker: _SegmentTracker,
     text: str,
@@ -5794,13 +5826,8 @@ def _record_ticker_clause(
 ) -> None:
     tickers = _span_tickers(seg_s, seg_e, occurrences)
     is_list_item = _has_list_item_start(clause)
-    is_list_elliptical = (
-        is_list_item
-        and bool(tracker.list_item_claim_clauses)
-        and (
-            _is_elliptical_continuation(text, seg_s, seg_e, occurrences)
-            or _is_bare_list_continuation(text, seg_s, seg_e, clause, occurrences)
-        )
+    is_list_elliptical = _is_list_elliptical_clause(
+        tracker, text, seg_s, seg_e, clause, occurrences, is_list_item
     )
     is_elliptical = is_list_elliptical or _is_elliptical_continuation(text, seg_s, seg_e, occurrences)
     inherited = (
