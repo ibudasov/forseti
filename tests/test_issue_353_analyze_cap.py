@@ -1061,3 +1061,62 @@ def test_boundary_invariants_ops_yml_paper_url_env_example_and_backtest_config()
     assert "max_analyze_candidates" not in bt_dict
     validated = BacktestStrategyConfig.model_validate(bt_dict)
     assert validated.max_open_positions == 6
+
+
+def test_forseti_api_client_retries_transient_timeout_and_504_but_not_404():
+    from scripts.paper_trading.forseti_client import ForsetiApiClient, ForsetiApiError
+
+    with pytest.raises(ValueError, match="max_retries"):
+        ForsetiApiClient("https://forseti.local", max_retries=-1)
+    with pytest.raises(ValueError, match="retry_backoff_seconds"):
+        ForsetiApiClient("https://forseti.local", retry_backoff_seconds=-0.1)
+
+    timeout_attempts = 0
+
+    def flaky_timeout_handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal timeout_attempts
+        timeout_attempts += 1
+        if timeout_attempts == 1:
+            raise httpx.ReadTimeout("upstream Vertex stall")
+        return httpx.Response(200, json={"ticker": "ABBV", "decision": "trade", "warnings": []})
+
+    with ForsetiApiClient(
+        "https://forseti-secret.a.run.app",
+        retry_backoff_seconds=0.001,
+        transport=httpx.MockTransport(flaky_timeout_handler),
+    ) as client:
+        recovered = client.analyze_ticker("ABBV", include_trace=True)
+    assert recovered["ticker"] == "ABBV"
+    assert timeout_attempts == 2
+
+    gateway_attempts = 0
+
+    def flaky_504_handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal gateway_attempts
+        gateway_attempts += 1
+        if gateway_attempts == 1:
+            return httpx.Response(504, text="Gateway Timeout")
+        return httpx.Response(200, json={"ticker": "URI", "decision": "trade", "warnings": []})
+
+    with ForsetiApiClient(
+        "https://forseti-secret.a.run.app",
+        transport=httpx.MockTransport(flaky_504_handler),
+    ) as client_504:
+        recovered_504 = client_504.analyze_ticker("URI", include_trace=True)
+    assert recovered_504["ticker"] == "URI"
+    assert gateway_attempts == 2
+
+    not_found_attempts = 0
+
+    def hard_404_handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal not_found_attempts
+        not_found_attempts += 1
+        return httpx.Response(404, json={"detail": "ticker_not_found: ZZZZ"})
+
+    with ForsetiApiClient(
+        "https://forseti.local",
+        transport=httpx.MockTransport(hard_404_handler),
+    ) as client_404:
+        with pytest.raises(ForsetiApiError, match="HTTP 404"):
+            client_404.analyze_ticker("ZZZZ")
+    assert not_found_attempts == 1

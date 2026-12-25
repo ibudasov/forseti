@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal, InvalidOperation
+import time
 from typing import Any
 
 import httpx
@@ -11,6 +12,9 @@ from scripts.paper_trading.models import MacroSnapshot
 
 DEFAULT_FORSETI_BASE_URL = "http://127.0.0.1:8000"
 DEFAULT_FORSETI_TIMEOUT_SECONDS = 300.0
+DEFAULT_FORSETI_MAX_RETRIES = 1
+DEFAULT_FORSETI_RETRY_BACKOFF_SECONDS = 1.0
+_TRANSIENT_HTTP_STATUS_CODES: frozenset[int] = frozenset({429, 502, 503, 504})
 
 
 class ForsetiApiError(RuntimeError):
@@ -30,8 +34,19 @@ class ForsetiApiClient:
         *,
         bearer_token: str | None = None,
         timeout_seconds: float = DEFAULT_FORSETI_TIMEOUT_SECONDS,
+        max_retries: int = DEFAULT_FORSETI_MAX_RETRIES,
+        retry_backoff_seconds: float | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
+        if max_retries < 0:
+            raise ValueError(f"max_retries must be >= 0 (got {max_retries}).")
+        resolved_backoff = (
+            (0.0 if transport is not None else DEFAULT_FORSETI_RETRY_BACKOFF_SECONDS)
+            if retry_backoff_seconds is None
+            else float(retry_backoff_seconds)
+        )
+        if resolved_backoff < 0:
+            raise ValueError(f"retry_backoff_seconds must be >= 0 (got {resolved_backoff}).")
         normalized_url = base_url.strip().rstrip("/")
         if not normalized_url.startswith(("http://", "https://")):
             raise ValueError(f"Forseti base URL must start with http:// or https:// (got {base_url!r}).")
@@ -39,6 +54,8 @@ class ForsetiApiClient:
         if bearer_token and bearer_token.strip():
             headers["Authorization"] = f"Bearer {bearer_token.strip()}"
         self._base_url = normalized_url
+        self._max_retries = max_retries
+        self._retry_backoff_seconds = resolved_backoff
         self._client = httpx.Client(
             base_url=normalized_url,
             headers=headers,
@@ -134,7 +151,12 @@ class ForsetiApiClient:
 
     def persist_trade_snapshot(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Call POST /backtests/trade-snapshots to persist a trade-time backtest snapshot."""
-        response_payload = self._request_json("POST", "/backtests/trade-snapshots", json_body=payload)
+        response_payload = self._request_json(
+            "POST",
+            "/backtests/trade-snapshots",
+            json_body=payload,
+            max_retries=0,
+        )
         if not isinstance(response_payload, dict):
             raise ForsetiApiError("POST /backtests/trade-snapshots returned a non-object JSON payload.")
         return response_payload
@@ -187,6 +209,40 @@ class ForsetiApiClient:
             return []
         return [item for item in raw_items if isinstance(item, dict)]
 
+    def _sleep_before_retry(self, attempt: int) -> None:
+        if self._retry_backoff_seconds > 0:
+            time.sleep(self._retry_backoff_seconds * (2**attempt))
+
+    def _send_with_retries(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        params: dict[str, str] | None = None,
+        max_retries: int | None = None,
+    ) -> httpx.Response:
+        allowed_retries = self._max_retries if max_retries is None else max_retries
+        attempt = 0
+        while True:
+            try:
+                response = self._client.request(method, path, json=json_body, params=params)
+            except httpx.HTTPError as exc:
+                if attempt >= allowed_retries:
+                    # Deliberately omit self._base_url so private Cloud Run URLs never leak into CI logs.
+                    raise ForsetiApiError(
+                        f"Forseti API request {method} {path} failed: {exc.__class__.__name__}"
+                    ) from exc
+                self._sleep_before_retry(attempt)
+                attempt += 1
+                continue
+
+            if response.status_code in _TRANSIENT_HTTP_STATUS_CODES and attempt < allowed_retries:
+                self._sleep_before_retry(attempt)
+                attempt += 1
+                continue
+            return response
+
     def _request_json(
         self,
         method: str,
@@ -194,14 +250,15 @@ class ForsetiApiClient:
         *,
         json_body: dict[str, Any] | None = None,
         params: dict[str, str] | None = None,
+        max_retries: int | None = None,
     ) -> Any:
-        try:
-            response = self._client.request(method, path, json=json_body, params=params)
-        except httpx.HTTPError as exc:
-            # Deliberately omit self._base_url so private Cloud Run URLs never leak into CI logs.
-            raise ForsetiApiError(
-                f"Forseti API request {method} {path} failed: {exc.__class__.__name__}"
-            ) from exc
+        response = self._send_with_retries(
+            method,
+            path,
+            json_body=json_body,
+            params=params,
+            max_retries=max_retries,
+        )
 
         if response.status_code < 200 or response.status_code >= 300:
             detail = _extract_error_detail(response)
