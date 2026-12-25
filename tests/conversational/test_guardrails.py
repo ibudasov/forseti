@@ -5675,3 +5675,182 @@ def test_screening_section_headers_and_aggregate_bucket_summaries_preserved_whil
         "* **AVGO**: Confidence: 0.82"
     )
     assert after_model_callback(one_trade_ctx, _text_response(bad_zero_bucket)) is not None
+
+
+def test_run_screening_after_tool_returns_compact_projection_and_handles_null_lists() -> None:
+    ctx = _make_adk_state_context()
+    raw_screening = {
+        "generated_at": "2026-12-25T10:00:00Z",
+        "engine_version": "0.1.0",
+        "universe_size": 4,
+        "analyzed_count": 3,
+        "failed_count": 1,
+        "trade_count": 1,
+        "watchlist_count": 1,
+        "no_trade_count": 1,
+        "items": [
+            {
+                "ticker": "VST",
+                "sector_tag": "utilities",
+                "status": "ok",
+                "decision": "trade",
+                "entry_range": [145.77, 151.71],
+                "stop_loss": 120.8,
+                "take_profit": [198.08, 213.53],
+                "risk_reward": 1.5,
+                "position_size_eur": 425.36,
+                "position_size_usd": 455.13,
+                "shares": 3,
+                "fx_usd_per_eur": 1.07,
+                "confidence": 0.82,
+                "cross_sectional_rank": 1,
+                "ranking_score": 0.88,
+                "reasons": None,
+                "warnings": None,
+                "diagnosis": None,
+            },
+            {
+                "ticker": "JPM",
+                "sector_tag": "finance",
+                "status": "ok",
+                "decision": "watchlist",
+                "entry_range": None,
+                "stop_loss": None,
+                "confidence": 0.45,
+                "checklist_score": 5,
+                "debug_reason": "score_below_trade",
+                "reasons": None,
+                "warnings": [],
+                "diagnosis": {"stage": "checklist", "detail": "score 5/11"},
+            },
+            {
+                "ticker": "INTC",
+                "sector_tag": "ai",
+                "status": "ok",
+                "decision": "no_trade",
+                "confidence": 0.25,
+                "checklist_score": 2,
+                "debug_reason": "score_below_watchlist",
+                "reasons": None,
+                "warnings": None,
+            },
+            {
+                "ticker": "BROKEN",
+                "sector_tag": "other",
+                "status": "error",
+                "decision": None,
+                "error": "missing_bars",
+                "warnings": None,
+            },
+        ],
+    }
+
+    projected = after_tool_callback(_tool("run_screening"), {}, ctx, raw_screening)
+    assert isinstance(projected, dict)
+    assert projected["universe_size"] == 4
+    assert [item["ticker"] for item in projected["trade_items"]] == ["VST"]
+    assert "position_size_usd" not in projected["trade_items"][0]
+    assert "reasons" not in projected["trade_items"][0]
+    assert projected["trade_items"][0]["position_size_eur"] == 425.36
+    assert [item["ticker"] for item in projected["watchlist_items"]] == ["JPM"]
+    assert "diagnosis" not in projected["watchlist_items"][0]
+    assert [item["ticker"] for item in projected["no_trade_items"]] == ["INTC"]
+    assert [item["ticker"] for item in projected["error_items"]] == ["BROKEN"]
+
+    # Full unmodified raw payload remains cached in session state for USD/EUR verification.
+    cached_vst = ctx.state[STATE_SCREENING_TICKERS_KEY]["VST"]["payload"]
+    assert cached_vst["position_size_usd"] == 455.13
+    assert cached_vst["reasons"] is None
+
+    # Non-screening tools still return None from after_tool_callback.
+    universe_ret = after_tool_callback(_tool("list_universe"), {}, ctx, {"universe_size": 1, "items": []})
+    assert universe_ret is None
+
+
+def test_screening_recommendation_headers_threshold_phrases_and_usd_position_size() -> None:
+    ctx = _make_adk_state_context()
+    after_tool_callback(
+        _tool("run_screening"),
+        {},
+        ctx,
+        {
+            "universe_size": 3,
+            "analyzed_count": 3,
+            "failed_count": 0,
+            "trade_count": 1,
+            "watchlist_count": 1,
+            "no_trade_count": 1,
+            "items": [
+                {
+                    "ticker": "VST",
+                    "status": "ok",
+                    "decision": "trade",
+                    "entry_range": [145.77, 151.71],
+                    "stop_loss": 120.8,
+                    "take_profit": [198.08, 213.53],
+                    "risk_reward": 1.5,
+                    "position_size_eur": 425.36,
+                    "position_size_usd": 455.13,
+                    "confidence": 0.82,
+                    "reasons": None,
+                    "warnings": None,
+                },
+                {
+                    "ticker": "JPM",
+                    "status": "ok",
+                    "decision": "watchlist",
+                    "confidence": 0.45,
+                    "reasons": ["Checklist score below the trade threshold"],
+                    "warnings": None,
+                },
+                {
+                    "ticker": "INTC",
+                    "status": "ok",
+                    "decision": "no_trade",
+                    "confidence": 0.25,
+                    "reasons": ["Checklist score below the watchlist threshold"],
+                    "warnings": None,
+                },
+            ],
+        },
+    )
+
+    # Recommendation section headers, threshold reason phrases, and USD position size all pass.
+    valid_summary = (
+        "Screening across 3 securities produced 1 trade recommendation, "
+        "1 watchlist recommendation, and 1 no_trade outcome.\n\n"
+        "**Trade Recommendations:**\n"
+        "* **VST**: Decision: trade, Confidence: 0.82, Entry Range: [145.77, 151.71], "
+        "Stop Loss: 120.8, Take Profit: [198.08, 213.53], Risk/Reward: 1.5, "
+        "Position Size: 455.13 USD\n\n"
+        "**Watchlist Recommendations:**\n"
+        "* **JPM**: Decision: watchlist, Confidence: 0.45 — checklist score below the trade threshold.\n\n"
+        "**No Trade Recommendations:**\n"
+        "* **INTC**: Decision: no_trade, Confidence: 0.25 — score below the watchlist threshold."
+    )
+    assert after_model_callback(ctx, _text_response(valid_summary)) is None
+
+    # Switching from **Watchlist (1):** to **Trade Candidates (1):** resets the active Watchlist header.
+    reordered = (
+        "**Watchlist (1):**\n"
+        "* **JPM**: Confidence: 0.45\n\n"
+        "**Trade Candidates (1):**\n"
+        "* **VST**: Decision: trade, Confidence: 0.82, Entry Range: [145.77, 151.71], "
+        "Stop Loss: 120.8, Take Profit: [198.08, 213.53], Risk/Reward: 1.5, Position Size: 425.36 EUR"
+    )
+    assert after_model_callback(ctx, _text_response(reordered)) is None
+
+    # Tampered USD position size or misclassified section placement is still replaced.
+    bad_usd = (
+        "**Trade Recommendations:**\n"
+        "* **VST**: Decision: trade, Confidence: 0.82, Entry Range: [145.77, 151.71], "
+        "Stop Loss: 120.8, Take Profit: [198.08, 213.53], Risk/Reward: 1.5, Position Size: 999.99 USD"
+    )
+    assert after_model_callback(ctx, _text_response(bad_usd)) is not None
+
+    bad_section = (
+        "**Watchlist Recommendations:**\n"
+        "* **JPM**: Confidence: 0.45\n"
+        "* **INTC**: Confidence: 0.25"
+    )
+    assert after_model_callback(ctx, _text_response(bad_section)) is not None
