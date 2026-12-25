@@ -107,6 +107,17 @@ def test_load_openapi_spec_injects_servers_in_memory_without_mutating_disk():
     assert injected["servers"] == [{"url": "http://app:8000"}]
     assert spec_path.read_text(encoding="utf-8") == disk_before
 
+    analyze_req_props = injected["components"]["schemas"]["AnalyzeRequest"]["properties"]
+    assert analyze_req_props["account_size_eur"]["type"] == "number"
+    assert analyze_req_props["account_size_eur"]["nullable"] is True
+    assert "anyOf" not in analyze_req_props["account_size_eur"]
+    assert "exclusiveMinimum" not in analyze_req_props["account_size_eur"]
+    assert analyze_req_props["account_size_eur"]["minimum"] == 0
+
+    # $ref inside anyOf (such as DecisionDiagnosis | null) remains untouched.
+    diag_prop = injected["components"]["schemas"]["AnalyzeResponse"]["properties"]["diagnosis"]
+    assert "anyOf" in diag_prop
+
 
 def test_build_root_agent_exposes_all_six_openapi_tools_offline(monkeypatch):
     _block_sockets(monkeypatch)
@@ -123,6 +134,8 @@ def test_build_root_agent_exposes_all_six_openapi_tools_offline(monkeypatch):
     agent = build_root_agent(cfg)
     assert agent.name == "forseti_conversational_agent"
     assert agent.model == "gemini-2.5-flash-lite"
+    assert agent.generate_content_config is not None
+    assert agent.generate_content_config.temperature == 0.0
     assert root_agent.name == "forseti_conversational_agent"
     canonical_tools = asyncio.run(agent.canonical_tools())
     assert {tool.name for tool in canonical_tools} == EXPECTED_TOOL_NAMES

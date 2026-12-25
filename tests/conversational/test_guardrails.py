@@ -5480,3 +5480,198 @@ def test_markdown_table_json_and_pipe_heavy_inputs_scale_linearly() -> None:
         assert timings[(16000, idx)] <= 2.8 * max(timings[(8000, idx)], 0.005)
         assert timings[(32000, idx)] <= 2.8 * max(timings[(16000, idx)], 0.008)
     assert timings[(32000, 5)] <= 5.5 * max(timings[(8000, 5)], 0.005)
+
+
+def test_tool_code_text_snippets_coerced_to_structured_function_calls_safely() -> None:
+    ctx = _make_adk_state_context()
+
+    valid_cases = [
+        (
+            "tool_code\nprint(default_api.analyze_ticker(ticker='NVDA', include_trace=True))\n",
+            "analyze_ticker",
+            {"ticker": "NVDA", "include_trace": True},
+        ),
+        (
+            "```tool_code\nprint(\n  default_api.run_screening(verbose=True)\n)\n```",
+            "run_screening",
+            {"verbose": True},
+        ),
+        (
+            "tool_code\nget_ticker('NVDA')",
+            "get_ticker",
+            {"symbol": "NVDA"},
+        ),
+        (
+            "```python\nprint(forseti_api.list_universe())\n```",
+            "list_universe",
+            {},
+        ),
+    ]
+    for snippet, expected_name, expected_args in valid_cases:
+        coerced = after_model_callback(ctx, _text_response(snippet))
+        assert coerced is not None and coerced.content is not None
+        fn_call = coerced.content.parts[0].function_call
+        assert fn_call is not None
+        assert fn_call.name == expected_name
+        assert fn_call.args == expected_args
+
+    rejected_snippets = [
+        "tool_code\nprint(default_api.delete_everything(ticker='NVDA'))",
+        "tool_code\nprint(default_api.get_ticker(symbol=__import__('os').getcwd()))",
+        "tool_code\nx = 1\nprint(default_api.list_universe())",
+        "tool_code\nprint(default_api.list_universe('extra'))",
+        "tool_code\nprint(default_api.get_ticker(123))",
+        "tool_code\nprint(default_api.get_ticker(**{'symbol': 'NVDA'}))",
+        "tool_code\nprint(default_api.get_ticker(symbol=['NVDA']))",
+        "You can call analyze_ticker(ticker='NVDA') to inspect risk levels.",
+    ]
+    for snippet in rejected_snippets:
+        res = after_model_callback(ctx, _text_response(snippet))
+        assert res is None, f"Expected None for rejected snippet: {snippet}"
+
+
+def test_empty_model_response_after_tool_error_synthesizes_grounded_error_notice(caplog) -> None:
+    ctx = _make_adk_state_context()
+
+    after_tool_callback(_tool("get_ticker"), {"symbol": "ZZZZZZ"}, ctx, {"detail": "invalid ticker"})
+    with caplog.at_level(logging.WARNING, logger="conversational_agent.guardrails"):
+        ticker_err = after_model_callback(ctx, _text_response("   "))
+    assert ticker_err is not None and ticker_err.content is not None
+    assert "ZZZZZZ" in (ticker_err.content.parts[0].text or "")
+    assert "list_universe" in (ticker_err.content.parts[0].text or "")
+    assert not [r for r in caplog.records if getattr(r, "event", None) == "conversational_guardrail_triggered"]
+
+    after_tool_callback(_tool("get_run"), {"run_id": "missing-uuid"}, ctx, {"detail": "not found"})
+    run_err = after_model_callback(ctx, _text_response(""))
+    assert run_err is not None and run_err.content is not None
+    assert "missing-uuid" in (run_err.content.parts[0].text or "")
+
+    after_tool_callback(_tool("list_universe"), {}, ctx, {"status": "error"})
+    generic_err = after_model_callback(ctx, _text_response(""))
+    assert generic_err is not None and generic_err.content is not None
+    assert "list_universe" in (generic_err.content.parts[0].text or "")
+
+
+def test_screening_section_headers_and_aggregate_bucket_summaries_preserved_while_misclassification_caught() -> None:
+    ctx = _make_adk_state_context()
+    after_tool_callback(
+        _tool("get_ticker"),
+        {"symbol": "NVDA"},
+        ctx,
+        {"ticker": "NVDA", "name": "NVIDIA", "data_freshness": {"is_price_data_stale": False}},
+    )
+    after_tool_callback(
+        _tool("run_screening"),
+        {"verbose": True},
+        ctx,
+        {
+            "universe_size": 5,
+            "analyzed_count": 5,
+            "failed_count": 0,
+            "trade_count": 2,
+            "watchlist_count": 1,
+            "no_trade_count": 2,
+            "items": [
+                {
+                    "ticker": "AVGO",
+                    "status": "ok",
+                    "decision": "trade",
+                    "entry_range": [210.15, 214.5],
+                    "stop_loss": 199.8,
+                    "take_profit": [232.0, 245.5],
+                    "risk_reward": 2.11,
+                    "position_size_eur": 674.16,
+                    "confidence": 0.82,
+                    "ranking_score": 0.9142,
+                    "cross_sectional_rank": 1,
+                },
+                {
+                    "ticker": "LMT",
+                    "status": "ok",
+                    "decision": "trade",
+                    "entry_range": [485.0, 491.2],
+                    "stop_loss": 468.5,
+                    "take_profit": [519.0, 536.0],
+                    "risk_reward": 2.06,
+                    "position_size_eur": 545.45,
+                    "confidence": 0.75,
+                    "ranking_score": 0.7621,
+                    "cross_sectional_rank": 2,
+                },
+                {"ticker": "ASML", "status": "ok", "decision": "watchlist", "confidence": 0.61},
+                {"ticker": "AMD", "status": "ok", "decision": "no_trade", "confidence": 0.30},
+                {"ticker": "TSM", "status": "ok", "decision": "no_trade", "confidence": 0.30},
+            ],
+        },
+    )
+
+    sectioned_summary = (
+        "Here's a summary of the universe screening results:\n\n"
+        "**Trades (2):**\n"
+        "* **AVGO**: Checklist Score: 9, Confidence: 0.82, Cross-Sectional Rank: 1, Ranking Score: 0.9142, "
+        "Entry Range: [210.15, 214.5], Stop Loss: 199.8, Take Profit: [232, 245.5], "
+        "Risk/Reward: 2.11, Position Size: 674.16 EUR\n"
+        "* **LMT**: Checklist Score: 8, Confidence: 0.75, Cross-Sectional Rank: 2, Ranking Score: 0.7621, "
+        "Entry Range: [485, 491.2], Stop Loss: 468.5, Take Profit: [519, 536], "
+        "Risk/Reward: 2.06, Position Size: 545.45 EUR\n\n"
+        "**Watchlist (1):**\n"
+        "* **ASML**: Checklist Score: 6, Confidence: 0.61\n\n"
+        "**No Trade (2):**\n"
+        "* **AMD**: Checklist Score: 3, Confidence: 0.3\n"
+        "* **TSM**: Checklist Score: 3, Confidence: 0.3\n\n"
+        "A total of 5 securities were screened, with 2 identified for trading, "
+        "1 for the watchlist, and 2 classified as no trade.\n"
+        "Overall, AVGO is the top-ranked trade candidate with ranking score 0.9142."
+    )
+    assert after_model_callback(ctx, _text_response(sectioned_summary)) is None
+
+    # Tickerless aggregate count summary (even when active_ticker was previously set to NVDA) passes.
+    counts_only = (
+        "Universe screening completed across 5 securities:\n"
+        "* **Securities with Trade Decision:** 2\n"
+        "* **Securities with Watchlist Decision:** 1\n"
+        "* **Securities with No Trade Decision:** 2"
+    )
+    assert after_model_callback(ctx, _text_response(counts_only)) is None
+
+    # Single-ticker screening summary alongside aggregate zero/non-zero bucket counts passes.
+    one_trade_ctx = _make_adk_state_context()
+    after_tool_callback(
+        _tool("run_screening"),
+        {},
+        one_trade_ctx,
+        {
+            "universe_size": 1,
+            "trade_count": 1,
+            "watchlist_count": 0,
+            "no_trade_count": 0,
+            "items": [
+                {"ticker": "AVGO", "status": "ok", "decision": "trade", "confidence": 0.82},
+            ],
+        },
+    )
+    single_trade_bullets = (
+        "* **Securities with Trade Decision:** 1\n"
+        "* **Securities with Watchlist Decision:** 0\n"
+        "* **Securities with No Trade Decision:** 0\n"
+        "* **AVGO**: Confidence: 0.82"
+    )
+    assert after_model_callback(one_trade_ctx, _text_response(single_trade_bullets)) is None
+
+    # Misclassifying a no_trade ticker (AMD) under a **Watchlist:** section header is still caught and replaced.
+    misclassified = (
+        "**Watchlist (2):**\n"
+        "* **ASML**: Confidence: 0.61\n"
+        "* **AMD**: Confidence: 0.30"
+    )
+    replaced = after_model_callback(ctx, _text_response(misclassified))
+    assert replaced is not None and replaced.content is not None
+    assert "decision: no_trade" in (replaced.content.parts[0].text or "")
+
+    # Fabricated non-zero bucket count when actual bucket count is 0 is caught.
+    bad_zero_bucket = (
+        "* **Securities with Trade Decision:** 1\n"
+        "* **Securities with Watchlist Decision:** 3\n"
+        "* **AVGO**: Confidence: 0.82"
+    )
+    assert after_model_callback(one_trade_ctx, _text_response(bad_zero_bucket)) is not None

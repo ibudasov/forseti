@@ -5,6 +5,7 @@ from typing import Any
 
 from google.adk.agents import LlmAgent
 from google.adk.tools.openapi_tool import OpenAPIToolset
+from google.genai import types
 
 from conversational_agent.config import (
     ConversationalAgentConfig,
@@ -57,6 +58,7 @@ def build_root_agent(
         description=AGENT_DESCRIPTION,
         instruction=SYSTEM_INSTRUCTION,
         tools=[resolved_toolset],
+        generate_content_config=types.GenerateContentConfig(temperature=0.0),
         after_tool_callback=after_tool_callback,
         after_model_callback=after_model_callback,
     )

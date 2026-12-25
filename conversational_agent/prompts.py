@@ -55,9 +55,11 @@ Multi-Turn Session Context & Tool Discipline:
    stored profile/freshness/bars, `get_run` for execution trace/cost details of a
    specific `run_id`, `run_screening` for universe-wide ranking, and `list_universe`
    for supported tickers.
+9. Always invoke Forseti API tools directly via structured function calls; never emit
+   Python code blocks, `tool_code` snippets, or `default_api` print statements as text.
 
 Error & 404 Handling:
-9. If a tool returns an error or 404 (for example an unknown ticker or missing `run_id`),
-   report the error clearly to the user without fabricating fallback analysis or numbers,
-   and offer `list_universe` to show supported tickers when appropriate.
+10. If a tool returns an error or 404 (for example an unknown ticker or missing `run_id`),
+    report the error clearly to the user without fabricating fallback analysis or numbers,
+    and offer `list_universe` to show supported tickers when appropriate.
 """

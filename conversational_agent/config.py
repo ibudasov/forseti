@@ -82,6 +82,44 @@ def load_config(env: Mapping[str, str] | None = None) -> ConversationalAgentConf
     )
 
 
+def _unwrap_nullable_anyof(out: dict[str, Any]) -> dict[str, Any]:
+    any_of = out.get("anyOf")
+    if not isinstance(any_of, list) or len(any_of) != 2:
+        return out
+    non_null = [item for item in any_of if not (isinstance(item, dict) and item.get("type") == "null")]
+    nulls = [item for item in any_of if isinstance(item, dict) and item.get("type") == "null"]
+    if len(non_null) != 1 or len(nulls) != 1:
+        return out
+    branch = non_null[0]
+    if not isinstance(branch, dict) or "type" not in branch or "$ref" in branch:
+        return out
+    merged = dict(branch)
+    for key, val in out.items():
+        if key != "anyOf" and key not in merged:
+            merged[key] = val
+    merged["nullable"] = True
+    return merged
+
+
+def _normalize_schema_for_gemini(node: Any) -> Any:
+    """Normalize OpenAPI 3.1 nullable/exclusive bounds in memory for Gemini tool calling."""
+    if isinstance(node, list):
+        return [_normalize_schema_for_gemini(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {key: _normalize_schema_for_gemini(val) for key, val in node.items()}
+    out = _unwrap_nullable_anyof(out)
+    if "exclusiveMinimum" in out:
+        val = out.pop("exclusiveMinimum")
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and "minimum" not in out:
+            out["minimum"] = val
+    if "exclusiveMaximum" in out:
+        val = out.pop("exclusiveMaximum")
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and "maximum" not in out:
+            out["maximum"] = val
+    return out
+
+
 def load_openapi_spec(base_url: str, spec_path: Path | None = None) -> dict[str, Any]:
     """Load the OpenAPI snapshot and inject servers=[{url: base_url}] in memory only."""
     normalized_base_url = base_url.strip().rstrip("/")
@@ -92,6 +130,6 @@ def load_openapi_spec(base_url: str, spec_path: Path | None = None) -> dict[str,
         raw_spec = json.load(handle)
     if not isinstance(raw_spec, dict):
         raise ValueError(f"OpenAPI spec at {target_path} must be a JSON object.")
-    spec_copy: dict[str, Any] = copy.deepcopy(raw_spec)
+    spec_copy: dict[str, Any] = _normalize_schema_for_gemini(copy.deepcopy(raw_spec))
     spec_copy["servers"] = [{"url": normalized_base_url}]
     return spec_copy

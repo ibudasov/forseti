@@ -1,11 +1,13 @@
 """Runtime tool-caching and model-output verification guardrails for the conversational agent."""
 from __future__ import annotations
 
+import ast
 import copy
 import json
 import logging
 import math
 import re
+import uuid
 from bisect import bisect_left
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
@@ -1876,7 +1878,7 @@ def _resolve_single_ticker_truth(state: Any, text: str, mentioned: list[str]) ->
         if err_ticker and re.search(rf"\b{re.escape(err_ticker)}\b", text, re.IGNORECASE):
             return None
 
-    if active_ticker and last_tool != "list_universe":
+    if active_ticker and last_tool not in {"list_universe", "run_screening"}:
         return _lookup_truth_for_ticker(state, active_ticker)
     return None
 
@@ -5429,6 +5431,141 @@ class _SegmentTracker:
     last_claim_tickers: set[str] = field(default_factory=set)
     list_item_claim_clauses: list[str] = field(default_factory=list)
     in_list_item: bool = False
+    section_header_clause: str | None = None
+
+
+_DECISION_BUCKET_NOUNS = (
+    r"(?:results?|candidates?|securities|tickers?|stocks?|equities|"
+    r"decisions?|setups?|signals?|items?|picks?|names?|bucket|category|group|list|section|summary)"
+)
+_DECISION_SECTION_HEADER_RE = re.compile(
+    rf"^(?:(?P<hdr>#{{1,6}})[ \t]+|(?:[-*+\u2022]|\d+[.)])[ \t]+)?"
+    rf"(?P<md1>{_MD_QUOTE}*)"
+    rf"(?:(?:securities|tickers?|stocks?)[ \t]+(?:with|in|for)[ \t]+(?:a[ \t]+)?)?"
+    rf"(?:trades?|watch[\s_-]?lists?|no[\s_-]?trades?)"
+    rf"(?:[ \t]+{_DECISION_BUCKET_NOUNS})?"
+    rf"{_MD_QUOTE}*"
+    rf"(?P<cnt>[ \t]*\(\d+(?:[ \t]+[A-Za-z_-]+)?\))?"
+    rf"{_MD_QUOTE}*(?P<colon>:)?{_MD_QUOTE}*$",
+    re.IGNORECASE,
+)
+_AGGREGATE_COLON_COUNT_RE = re.compile(
+    rf"[:=]{_MD_QUOTE_WS}*(?P<count>\d+){_MD_QUOTE_WS}*"
+    r"(?:securities|tickers?|stocks?|equities|candidates?|results?|items?|names?|companies)?[ \t]*.?$",
+    re.IGNORECASE,
+)
+_AGGREGATE_INLINE_COUNT_RE = re.compile(
+    r"\b(?P<count>\d+)[*`_]*[ \t]+(?:[A-Za-z_-]+[ \t]+){0,4}"
+    r"(?:securities|tickers?|stocks?|equities|candidates?|results?|items?|names?|companies|"
+    r"classified|identified|marked|rated|assigned|categorized|placed|on|in|for|with)\b",
+    re.IGNORECASE,
+)
+_AGGREGATE_ZERO_BUCKET_RE = re.compile(
+    r"\b(?:no|none|zero)[ \t]+(?:of[ \t]+the[ \t]+)?(?:other[ \t]+|remaining[ \t]+|screened[ \t]+|active[ \t]+)?"
+    r"(?:securities|tickers?|stocks?|equities|candidates?|results?|items?|setups?|trades?|watch[\s_-]?lists?)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_decision_section_header(clause: str) -> bool:
+    match = _DECISION_SECTION_HEADER_RE.match(clause.strip())
+    if match is None:
+        return False
+    return bool(
+        match.group("hdr")
+        or match.group("cnt")
+        or match.group("colon")
+        or len(match.group("md1") or "") >= 2
+    )
+
+
+def _latest_screening_payload(state: Any) -> Mapping[str, Any] | None:
+    if state is None:
+        return None
+    entry = _state_get(state, STATE_SCREENING_KEY)
+    if isinstance(entry, Mapping) and isinstance(entry.get("payload"), Mapping):
+        return entry["payload"]
+    return None
+
+
+def _screening_bucket_count(screening_payload: Mapping[str, Any], label: str) -> int:
+    count_val = screening_payload.get(f"{label}_count")
+    if isinstance(count_val, int) and not isinstance(count_val, bool):
+        return count_val
+    items = screening_payload.get("items")
+    if not isinstance(items, list):
+        return 0
+    return sum(
+        1
+        for item in items
+        if isinstance(item, Mapping) and item.get("status") == "ok" and item.get("decision") == label
+    )
+
+
+def _extract_aggregate_bucket_count(clause: str) -> int | None:
+    colon_match = _AGGREGATE_COLON_COUNT_RE.search(clause)
+    if colon_match is not None:
+        return int(colon_match.group("count"))
+    inline_match = _AGGREGATE_INLINE_COUNT_RE.search(clause)
+    if inline_match is not None:
+        return int(inline_match.group("count"))
+    if _AGGREGATE_ZERO_BUCKET_RE.search(clause) is not None:
+        return 0
+    return None
+
+
+def _is_aggregate_screening_clause(state: Any, clause: str) -> bool:
+    extracted = _extract_all_fields(clause)
+    if any(extracted[field_name] for field_name in _VERIFIED_FIELDS):
+        return False
+    distinct_labels = set(_extract_decision_labels(clause))
+    if not distinct_labels:
+        return False
+    screening_payload = _latest_screening_payload(state)
+    if len(distinct_labels) >= 2:
+        return screening_payload is not None or (state is not None and len(_collect_ticker_candidates(state)) >= 2)
+    if screening_payload is None:
+        return False
+    label = next(iter(distinct_labels))
+    claimed_count = _extract_aggregate_bucket_count(clause)
+    if claimed_count is None:
+        return False
+    actual_count = _screening_bucket_count(screening_payload, label)
+    if claimed_count == 0:
+        return actual_count == 0
+    return 0 < claimed_count <= actual_count
+
+
+def _start_decision_section(tracker: _SegmentTracker, clause: str) -> None:
+    tracker.last_attributed = None
+    tracker.last_claim_clauses = []
+    tracker.list_item_claim_clauses = []
+    tracker.in_list_item = False
+    tracker.section_header_clause = clause
+
+
+def _should_close_section_header(tracker: _SegmentTracker, clause: str, is_list_item: bool) -> bool:
+    if tracker.last_attributed is None or is_list_item:
+        return False
+    if tracker.in_list_item:
+        return True
+    return bool(_extract_decision_labels(clause))
+
+
+def _apply_section_header_to_tickers(
+    tracker: _SegmentTracker,
+    tickers: list[str],
+    clause: str,
+    is_list_item: bool,
+) -> None:
+    if tracker.section_header_clause is None:
+        return
+    if _should_close_section_header(tracker, clause, is_list_item):
+        tracker.section_header_clause = None
+        return
+    header = tracker.section_header_clause
+    for ticker in tickers:
+        _extend_unique_clauses(tracker.segments.setdefault(ticker, []), [header])
 
 
 def _flush_leading_claims(tracker: _SegmentTracker, first_ticker: str) -> list[str]:
@@ -5537,6 +5674,7 @@ def _record_ticker_clause(
         else (tracker.last_claim_clauses if is_elliptical else [])
     )
     flushed = _flush_leading_claims(tracker, tickers[0]) if tracker.first_attributed is None else []
+    _apply_section_header_to_tickers(tracker, tickers, clause, is_list_item)
     for ticker in tickers:
         bucket = tracker.segments.setdefault(ticker, [])
         if inherited:
@@ -5558,14 +5696,26 @@ def _record_tickerless_claim(tracker: _SegmentTracker, clause: str) -> None:
         tracker.leading_claims.append(clause)
 
 
-def _record_tickerless_span(tracker: _SegmentTracker, clause: str) -> None:
-    if _clause_has_claim(clause):
-        _record_tickerless_claim(tracker, clause)
-    elif _has_list_item_start(clause):
-        tracker.in_list_item = True
+def _record_tickerless_span(tracker: _SegmentTracker, clause: str, state: Any = None) -> None:
+    if not _clause_has_claim(clause):
+        if _has_list_item_start(clause):
+            tracker.in_list_item = True
+        return
+    extracted = _extract_all_fields(clause)
+    has_verified_num = any(extracted[field_name] for field_name in _VERIFIED_FIELDS)
+    if not has_verified_num and _is_decision_section_header(clause):
+        _start_decision_section(tracker, clause)
+        return
+    if not has_verified_num and _is_aggregate_screening_clause(state, clause):
+        return
+    _record_tickerless_claim(tracker, clause)
 
 
-def _build_ticker_segments(text: str, occurrences: list[tuple[int, int, str]]) -> dict[str, list[str]]:
+def _build_ticker_segments(
+    text: str,
+    occurrences: list[tuple[int, int, str]],
+    state: Any = None,
+) -> dict[str, list[str]]:
     tracker = _SegmentTracker()
     for seg_s, seg_e in _expand_clause_spans(text, occurrences):
         clause = text[seg_s:seg_e].strip()
@@ -5574,7 +5724,7 @@ def _build_ticker_segments(text: str, occurrences: list[tuple[int, int, str]]) -
         if _span_tickers(seg_s, seg_e, occurrences):
             _record_ticker_clause(tracker, text, seg_s, seg_e, clause, occurrences)
         else:
-            _record_tickerless_span(tracker, clause)
+            _record_tickerless_span(tracker, clause, state=state)
     if tracker.leading_claims and occurrences:
         target = tracker.first_attributed or occurrences[0][2]
         tracker.segments[target] = tracker.leading_claims + tracker.segments.get(target, [])
@@ -5588,7 +5738,7 @@ def _verify_multi_ticker(
     *,
     raw_text: str | None = None,
 ) -> Optional[LlmResponse]:
-    segments = _build_ticker_segments(text, occurrences)
+    segments = _build_ticker_segments(text, occurrences, state=state)
     check_missing = _state_get(state, STATE_LAST_TOOL_KEY) != "run_screening"
     all_issues: list[_Issue] = []
     all_truths: list[_GroundTruth] = []
@@ -5625,7 +5775,24 @@ def _verify_multi_ticker(
     return _build_text_response(f"{output_text.rstrip()}\n\n" + "\n\n".join(blocks))
 
 
+def _is_grounded_tickerless_screening_summary(state: Any, text: str) -> bool:
+    if _latest_screening_payload(state) is None:
+        return False
+    extracted = _extract_all_fields(text)
+    if any(extracted[field_name] for field_name in _VERIFIED_FIELDS):
+        return False
+    for seg_s, seg_e in _split_spans(text, 0, len(text), _SENTENCE_SPLIT_RE):
+        clause = text[seg_s:seg_e].strip()
+        if not clause or not _clause_has_claim(clause):
+            continue
+        if not (_is_decision_section_header(clause) or _is_aggregate_screening_clause(state, clause)):
+            return False
+    return True
+
+
 def _handle_ungrounded_text(state: Any, text: str, mentioned: list[str]) -> Optional[LlmResponse]:
+    if not mentioned and _is_grounded_tickerless_screening_summary(state, text):
+        return None
     issues = _check_ungrounded_claims(text)
     if not issues:
         return None
@@ -5638,16 +5805,163 @@ def _handle_ungrounded_text(state: Any, text: str, mentioned: list[str]) -> Opti
     return _build_text_response(_render_ungrounded_notice(state, log_ticker))
 
 
+ALLOWED_FORSETI_TOOLS: frozenset[str] = frozenset(
+    {
+        "analyze_ticker",
+        "get_ticker",
+        "get_ticker_evidence",
+        "get_run",
+        "run_screening",
+        "list_universe",
+    }
+)
+_SINGLE_POS_ARG_PARAM: dict[str, str] = {
+    "analyze_ticker": "ticker",
+    "get_ticker": "symbol",
+    "get_ticker_evidence": "symbol",
+    "get_run": "run_id",
+}
+_TOOL_CODE_BLOCK_RE = re.compile(
+    r"^\s*(?:"
+    r"```(?:tool_code|python)?[ \t]*\r?\n(?P<fenced>[\s\S]*?)\r?\n[ \t]*```"
+    r"|tool_code[ \t]*\r?\n(?P<bare>[\s\S]*?)"
+    r")\s*$",
+    re.IGNORECASE,
+)
+
+
+def _unwrap_ast_tool_call(node: ast.AST) -> tuple[str, ast.Call] | None:
+    if not isinstance(node, ast.Call):
+        return None
+    if (
+        isinstance(node.func, ast.Name)
+        and node.func.id == "print"
+        and len(node.args) == 1
+        and not node.keywords
+    ):
+        return _unwrap_ast_tool_call(node.args[0])
+    tool_name: str | None = None
+    if isinstance(node.func, ast.Name):
+        tool_name = node.func.id
+    elif (
+        isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id in {"default_api", "forseti_api", "api"}
+    ):
+        tool_name = node.func.attr
+    if tool_name not in ALLOWED_FORSETI_TOOLS or tool_name is None:
+        return None
+    return tool_name, node
+
+
+def _extract_ast_call_args(tool_name: str, call_node: ast.Call) -> dict[str, Any] | None:
+    args_dict: dict[str, Any] = {}
+    if call_node.args:
+        param_name = _SINGLE_POS_ARG_PARAM.get(tool_name)
+        if len(call_node.args) != 1 or param_name is None:
+            return None
+        pos_val = ast.literal_eval(call_node.args[0])
+        if not isinstance(pos_val, str):
+            return None
+        args_dict[param_name] = pos_val
+    for kw in call_node.keywords:
+        if kw.arg is None:
+            return None
+        val = ast.literal_eval(kw.value)
+        if val is not None and not isinstance(val, (str, int, float, bool)):
+            return None
+        if val is not None:
+            args_dict[kw.arg] = val
+    return args_dict
+
+
+def _coerce_text_tool_call(text: str) -> Optional[LlmResponse]:
+    """Convert a Gemini text-mode `tool_code` snippet into a structured ADK FunctionCall."""
+    match = _TOOL_CODE_BLOCK_RE.match(text)
+    if match is None:
+        return None
+    expr_body = (match.group("fenced") or match.group("bare") or "").strip()
+    if not expr_body:
+        return None
+    try:
+        parsed = ast.parse(expr_body, mode="eval")
+        unwrapped = _unwrap_ast_tool_call(parsed.body)
+        if unwrapped is None:
+            return None
+        tool_name, call_node = unwrapped
+        args_dict = _extract_ast_call_args(tool_name, call_node)
+    except (SyntaxError, ValueError):
+        return None
+    if args_dict is None:
+        return None
+    return LlmResponse(
+        content=types.Content(
+            role="model",
+            parts=[
+                types.Part(
+                    function_call=types.FunctionCall(
+                        id=f"call_{uuid.uuid4().hex[:12]}",
+                        name=tool_name,
+                        args=args_dict,
+                    )
+                )
+            ],
+        )
+    )
+
+
+def _is_non_partial_without_function_call(llm_response: LlmResponse) -> bool:
+    if getattr(llm_response, "partial", False):
+        return False
+    get_calls = getattr(llm_response, "get_function_calls", None)
+    if callable(get_calls) and get_calls():
+        return False
+    content = getattr(llm_response, "content", None)
+    parts = getattr(content, "parts", None) or []
+    return not any(getattr(part, "function_call", None) is not None for part in parts)
+
+
+def _synthesize_last_error_fallback(state: Any, llm_response: LlmResponse) -> Optional[LlmResponse]:
+    """Provide a grounded error summary when the model returns empty content right after a 4xx/5xx tool error."""
+    if state is None or not _is_non_partial_without_function_call(llm_response):
+        return None
+    last_error = _state_get(state, STATE_LAST_ERROR_KEY)
+    if not isinstance(last_error, Mapping):
+        return None
+    tool_name = str(last_error.get("tool") or "")
+    if not tool_name or _state_get(state, STATE_LAST_TOOL_KEY) != tool_name:
+        return None
+    err_ticker = _normalize_ticker(last_error.get("ticker"))
+    if err_ticker:
+        return _build_text_response(
+            f"Forseti API tool `{tool_name}` returned an error for `{err_ticker}` "
+            "(ticker not found or invalid ticker symbol). Use `list_universe` to check supported tickers."
+        )
+    err_run_id = last_error.get("run_id")
+    if isinstance(err_run_id, str) and err_run_id.strip():
+        return _build_text_response(
+            f"Forseti API tool `{tool_name}` returned an error for run ID `{err_run_id.strip()}` "
+            "(execution trace not found)."
+        )
+    return _build_text_response(
+        f"Forseti API tool `{tool_name}` returned an error and could not complete the request."
+    )
+
+
 def after_model_callback(
     callback_context: Any,
     llm_response: LlmResponse,
 ) -> Optional[LlmResponse]:
     """Verify model text against cached API results and remediate altered/invented outputs."""
+    state = getattr(callback_context, "state", None)
     text = _extract_response_text(llm_response)
     if text is None:
-        return None
+        return _synthesize_last_error_fallback(state, llm_response)
 
-    state = getattr(callback_context, "state", None)
+    coerced_call = _coerce_text_tool_call(text)
+    if coerced_call is not None:
+        return coerced_call
+
     if state is None:
         return None
 
@@ -5655,7 +5969,9 @@ def after_model_callback(
     candidates = _collect_ticker_candidates(state)
     occurrences = _find_ticker_occurrences(scan_text, candidates)
     mentioned = list(dict.fromkeys(ticker for _, _, ticker in occurrences))
-    if len(mentioned) > 1:
+    if len(mentioned) > 1 or (
+        len(mentioned) == 1 and _state_get(state, STATE_LAST_TOOL_KEY) == "run_screening"
+    ):
         return _verify_multi_ticker(state, scan_text, occurrences, raw_text=text)
 
     truth = _resolve_single_ticker_truth(state, scan_text, mentioned)
