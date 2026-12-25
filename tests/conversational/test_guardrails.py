@@ -5927,3 +5927,41 @@ def test_structural_section_headers_and_per_ticker_parenthetical_confidence_list
         "**watchlist**"
     )
     assert after_model_callback(ctx, _text_response(sneaky_single_line)) is not None
+
+
+def test_rag_evidence_commerce_trade_phrases_and_trace_intermediate_confidence_allowed() -> None:
+    ctx = _make_adk_state_context()
+    watchlist_nvda = _sample_no_trade_payload()
+    watchlist_nvda["ticker"] = "NVDA"
+    watchlist_nvda["decision"] = "watchlist"
+    watchlist_nvda["confidence"] = 0.61
+    after_tool_callback(_tool("analyze_ticker"), {"ticker": "NVDA"}, ctx, watchlist_nvda)
+    after_tool_callback(
+        _tool("get_ticker_evidence"),
+        {"symbol": "NVDA"},
+        ctx,
+        {"status": "ok", "bullish_drivers": [], "bearish_risks": [], "red_flags": []},
+    )
+
+    # SEC 10-K / RAG evidence phrases ("Geopolitical and Trade Risks", "trade restrictions",
+    # "international trade", "no trade barriers", "regulatory watchlist") must not trigger decision_mismatch.
+    rag_summary = (
+        "Here's a summary of the RAG evidence for NVDA:\n\n"
+        "* **Geopolitical and Trade Risks:** Reliance on international sales exposes NVDA to "
+        "geopolitical risks, international trade tensions, export and trade controls, "
+        "trade restrictions, trade tariffs, and Federal Trade Commission or regulatory watchlist scrutiny.\n"
+        "* **Commercial Context:** Trade receivables remain healthy with no trade barriers in domestic markets, "
+        "though management highlighted a margin trade-off."
+    )
+    assert after_model_callback(ctx, _text_response(rag_summary)) is None
+
+    # Execution trace explanations quoting initial/base confidence + confidence delta alongside final confidence pass.
+    trace_summary = (
+        "Execution trace for NVDA: final decision is watchlist with initial confidence: 0.72, "
+        "confidence delta: -0.11, and final confidence: 0.61."
+    )
+    assert after_model_callback(ctx, _text_response(trace_summary)) is None
+
+    # Actual contradicting decision claim after get_ticker_evidence is still replaced.
+    bad_claim = "Based on the RAG evidence, NVDA decision is trade."
+    assert after_model_callback(ctx, _text_response(bad_claim)) is not None
