@@ -66,3 +66,41 @@ Agents never call each other: each one reads earlier typed slots from the shared
   3. **Typed synthesis & mandatory critic gate:** `decision_synthesizer` emits a cited `DecisionMemo` with zero risk fields ([ADR 009](docs/adr/009-decision-synthesizer-contract.md)), reviewed by `critic_guardrail` with at most one bounded revision pass (`MAX_CRITIC_REVISIONS = 1`) verified by a zero-token deterministic gate ([ADR 006](docs/adr/006-critic-authority-is-downgrade-only.md)).
 
 For full GCP topology and detailed rule mechanics, see [Architecture on GCP](docs/architecture-gcp.md) and the [Trading Framework](wiki/domain-knowledge/Trading-Framework.md).
+
+## How to Install & Start (One Prompt, No Coding Required)
+
+You don't need to manually rewire Terraform files or dig through CI workflows yourself. Your AI assistant ([`AGENTS.md`](AGENTS.md) and the shipped [`cloud-setup`](.agents/skills/cloud-setup/SKILL.md) skill) sets everything up with you step by step — running read-only preflight checks first and pausing for your confirmation before every state-changing or cost-incurring action.
+
+### Option 1: Copy-Paste This to Your AI Agent (Antigravity, Claude Code, Cursor, Codex)
+```text
+Read https://github.com/ibudasov/forseti (start with AGENTS.md and .agents/skills/cloud-setup/SKILL.md), fork and clone the repository with me, run read-only preflight checks, ask me for my GCP project, region, GitHub repo, and EUR budget alert parameters (never print or commit secrets or .tfvars!), and guide me step by step with confirmation gates to deploy and verify Forseti in my own Google Cloud project.
+```
+
+### Option 2: Install as a Standard Agent Skill (`skills.sh`)
+```bash
+npx skills add ibudasov/forseti --skill cloud-setup
+```
+
+### Option 3: Local Docker Compose Quickstart (Terminal)
+```bash
+git clone https://github.com/ibudasov/forseti.git
+cd forseti
+cp .env.example .env
+
+# Sign in to Google Cloud ADC (mounted read-only into the app container for Vertex AI)
+gcloud auth login --update-adc
+
+# Run database migrations, start the API in Docker Compose, and ingest market + RAG data
+make migrate
+make up        # start in one terminal (http://127.0.0.1:8000)
+make ingest    # run in a second terminal
+
+# Analyze a ticker locally (set PIPELINE_MODE=agentic in .env to enable the full ADK blackboard spine)
+make analyze ticker=NVDA
+```
+
+### Things You Can Just Say to Your Agent Afterward
+* *"Set up and deploy Forseti in my own GCP project using the `cloud-setup` skill — check my local `gcloud` and `gh` setup first and ask before changing anything."*
+* *"Run the zero-cost Cloud Scorecard verification on my deployment and explain any failing checks."*
+* *"Screen the live universe on my cloud Forseti API, run full agentic analysis on any `trade` candidates, and preview Alpaca Paper bracket orders without submitting yet."*
+* *"Analyze `NVDA` and walk me through the fundamental view, technical view, Critic objections, and locked risk math."*
