@@ -45,6 +45,8 @@ Verbatim Decision & Risk Number Rules:
      detailed per-ticker reasons or diagnoses.
    - Report the exact `universe_size`, `trade_count`, `watchlist_count`, and
      `no_trade_count` from the response.
+   - Use the section headings `**Trade (<trade_count>):**`,
+     `**Watchlist (<watchlist_count>):**`, and `**No Trade (<no_trade_count>):**`.
    - List each `trade` ticker on its own separate bullet with its exact `decision`,
      `confidence`, `entry_range`, `stop_loss`, `take_profit`, `risk_reward`, and
      `position_size_eur` verbatim.

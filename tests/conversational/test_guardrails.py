@@ -5854,3 +5854,76 @@ def test_screening_recommendation_headers_threshold_phrases_and_usd_position_siz
         "* **INTC**: Confidence: 0.25"
     )
     assert after_model_callback(ctx, _text_response(bad_section)) is not None
+
+
+def test_structural_section_headers_and_per_ticker_parenthetical_confidence_lists() -> None:
+    ctx = _make_adk_state_context()
+    after_tool_callback(
+        _tool("run_screening"),
+        {},
+        ctx,
+        {
+            "universe_size": 5,
+            "analyzed_count": 5,
+            "failed_count": 0,
+            "trade_count": 1,
+            "watchlist_count": 3,
+            "no_trade_count": 1,
+            "items": [
+                {
+                    "ticker": "VST",
+                    "status": "ok",
+                    "decision": "trade",
+                    "entry_range": [145.77, 151.71],
+                    "stop_loss": 120.8,
+                    "take_profit": [198.08, 213.53],
+                    "risk_reward": 1.5,
+                    "position_size_eur": 425.36,
+                    "confidence": 0.82,
+                },
+                {"ticker": "BLK", "status": "ok", "decision": "watchlist", "confidence": 0.91},
+                {"ticker": "AMD", "status": "ok", "decision": "watchlist", "confidence": 0.82},
+                {"ticker": "LLY", "status": "ok", "decision": "watchlist", "confidence": 0.73},
+                {"ticker": "APLD", "status": "ok", "decision": "no_trade", "confidence": 0.0},
+            ],
+        },
+    )
+
+    # Open-vocabulary section headings (**Watchlist Additions:**, **No-Trade Exclusions:**)
+    # and per-ticker parenthetical confidence bullets (* AMD (Confidence: 0.82)) pass cleanly.
+    bullet_parentheticals = (
+        "**Trade Recommendations:**\n"
+        "* **VST**: Decision: trade, Confidence: 0.82, Entry Range: [145.77, 151.71], "
+        "Stop Loss: 120.8, Take Profit: [198.08, 213.53], Risk/Reward: 1.5, Position Size: 425.36 EUR\n\n"
+        "**Watchlist Additions:**\n"
+        "* BLK (Confidence: 0.91)\n"
+        "* AMD (Confidence: 0.82)\n"
+        "* LLY (Confidence: 0.73)\n\n"
+        "**No-Trade Exclusions:**\n"
+        "* APLD (Confidence: 0.0)"
+    )
+    assert after_model_callback(ctx, _text_response(bullet_parentheticals)) is None
+
+    # Inline comma/and parenthetical confidence lists also split cleanly per ticker.
+    inline_parentheticals = (
+        "### Summary of Trade, Watchlist, and No Trade Results\n"
+        "**Watchlist Queue (3):**\n"
+        "BLK (Confidence: 0.91), AMD (Confidence: 0.82), and LLY (Confidence: 0.73)."
+    )
+    assert after_model_callback(ctx, _text_response(inline_parentheticals)) is None
+
+    # Truly bare bullets without their own confidence still inherit the preceding bullet's confidence.
+    bare_inheritance = (
+        "**Watchlist Additions:**\n"
+        "* BLK (Confidence: 0.91)\n"
+        "* AMD"
+    )
+    assert after_model_callback(ctx, _text_response(bare_inheritance)) is not None
+
+    # Bare bold decision words without header markers (**watchlist** / Decision: watchlist) still attach.
+    sneaky_single_line = (
+        "* **VST**: Entry Range: [145.77, 151.71], Stop Loss: 120.8, "
+        "Take Profit: [198.08, 213.53], Risk/Reward: 1.5, Position Size: 425.36 EUR, Confidence: 0.82\n"
+        "**watchlist**"
+    )
+    assert after_model_callback(ctx, _text_response(sneaky_single_line)) is not None
