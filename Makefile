@@ -130,6 +130,18 @@ test: check-compose
 		-v "$$PWD/.github:/app/.github:ro" \
 		-v "$$PWD/conversational_agent:/app/conversational_agent:ro" \
 		-v "$$PWD/Makefile:/app/Makefile:ro" \
+		-v "$$PWD/.agents:/app/.agents:ro" \
+		-v "$$PWD/.claude:/app/.claude:ro" \
+		-v "$$PWD/.env.example:/app/.env.example:ro" \
+		-v "$$PWD/.env.cloud.example:/app/.env.cloud.example:ro" \
+		-v "$$PWD/.env.preflight.example:/app/.env.preflight.example:ro" \
+		-v "$$PWD/docker-compose.yml:/app/docker-compose.yml:ro" \
+		-v "$$PWD/Dockerfile:/app/Dockerfile:ro" \
+		-v "$$PWD/pyproject.toml:/app/pyproject.toml:ro" \
+		-v "$$PWD/setup.sh:/app/setup.sh:ro" \
+		-v "$$PWD/AGENTS.md:/app/AGENTS.md:ro" \
+		-v "$$PWD/README.md:/app/README.md:ro" \
+		-v "$$PWD/wiki:/app/wiki:ro" \
 		-v /var/run/docker.sock:/var/run/docker.sock \
 		app python -m pytest tests --cov=app --cov=agents --cov=conversational_agent --cov-report=term-missing --cov-fail-under=70 \
 			-W "ignore:SelectableGroups dict interface is deprecated. Use select.:DeprecationWarning" \
