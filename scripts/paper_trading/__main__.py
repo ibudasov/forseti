@@ -255,8 +255,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Enable #312 cross-sectional relative-strength ranking propagation "
-            "(gated off by default until #309 validated)."
+            "(enabled by default via $PAPER_ENABLE_312_RANKING=true after #309 validation)."
         ),
+    )
+    parser.add_argument(
+        "--disable-312-ranking",
+        action="store_true",
+        help="Disable #312 cross-sectional relative-strength ranking propagation for this run.",
     )
     parser.add_argument(
         "--enable-312-haircut",
@@ -1049,7 +1054,7 @@ def _resolve_risk_config(args: argparse.Namespace) -> PortfolioRiskConfig:
             getattr(args, "peak_equity", None), base.peak_equity_override_usd, "--peak-equity"
         ),
         hwm_state_path=_override_optional_path(getattr(args, "hwm_file", None), base.hwm_state_path),
-        enable_312_ranking=base.enable_312_ranking or bool(getattr(args, "enable_312_ranking", False)),
+        enable_312_ranking=_resolve_312_ranking_flag(args, base.enable_312_ranking),
         enable_312_haircut=base.enable_312_haircut or bool(getattr(args, "enable_312_haircut", False)),
         max_analyze_candidates=_override_optional_int(
             getattr(args, "max_analyze_candidates", None),
@@ -1057,6 +1062,18 @@ def _resolve_risk_config(args: argparse.Namespace) -> PortfolioRiskConfig:
             "--max-analyze-candidates",
         ),
     )
+
+
+def _resolve_312_ranking_flag(args: argparse.Namespace, fallback: bool) -> bool:
+    enable_flag = bool(getattr(args, "enable_312_ranking", False))
+    disable_flag = bool(getattr(args, "disable_312_ranking", False))
+    if enable_flag and disable_flag:
+        raise ValueError("Cannot pass both --enable-312-ranking and --disable-312-ranking.")
+    if disable_flag:
+        return False
+    if enable_flag:
+        return True
+    return fallback
 
 
 def _override_optional_decimal(raw: str | None, fallback: Decimal | None, flag: str) -> Decimal | None:

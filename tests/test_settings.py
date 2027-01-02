@@ -182,3 +182,11 @@ def test_settings_rejects_r_multiple_tp1_below_risk_reward_min():
 
 def test_agent_model_temperature_defaults_to_zero():
     assert Settings(_env_file=None).AGENT_MODEL_TEMPERATURE == pytest.approx(0.0)
+
+
+def test_ingest_price_period_defaults_to_5y_and_reads_env_override(monkeypatch):
+    monkeypatch.delenv("INGEST_PRICE_PERIOD", raising=False)
+    assert Settings(_env_file=None).INGEST_PRICE_PERIOD == "5y"
+
+    monkeypatch.setenv("INGEST_PRICE_PERIOD", "2y")
+    assert Settings(_env_file=None).INGEST_PRICE_PERIOD == "2y"

@@ -1942,6 +1942,13 @@ def test_portfolio_risk_config_from_env_defaults_overrides_and_validation(
     assert defaults.phase1_drawdown_cap_eur == Decimal("1000.00")
     assert defaults.peak_equity_override_usd is None
     assert defaults.hwm_state_path is None
+    assert defaults.enable_312_ranking is True
+    assert defaults.enable_312_haircut is False
+    from scripts.paper_trading.portfolio_risk import to_backtest_strategy_config_dict
+
+    default_bt = to_backtest_strategy_config_dict(defaults)
+    assert default_bt is not None
+    assert default_bt["slot_ranking"] == "cross_sectional_rs"
 
     uncapped = PortfolioRiskConfig.uncapped()
     assert uncapped.max_portfolio_heat_pct is None

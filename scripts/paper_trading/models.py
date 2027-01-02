@@ -392,7 +392,7 @@ class PortfolioRiskConfig:
                 source, "PAPER_EQUITY_HWM_USD", default=None
             ),
             hwm_state_path=_env_optional_path(source, "PAPER_EQUITY_HWM_FILE"),
-            enable_312_ranking=_env_bool(source, "PAPER_ENABLE_312_RANKING", default=False),
+            enable_312_ranking=_env_bool(source, "PAPER_ENABLE_312_RANKING", default=True),
             enable_312_haircut=_env_bool(source, "PAPER_ENABLE_312_HAIRCUT", default=False),
             max_analyze_candidates=_env_optional_int(
                 source,

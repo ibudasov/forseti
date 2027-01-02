@@ -112,7 +112,7 @@ default in CLI runs and `run_screen_and_trade`:
 | `PAPER_MAX_OPEN_POSITIONS` | `--max-open-positions` | `6` | Max concurrent active portfolio slots. Set `none` or `""` to disable. |
 | `PAPER_MAX_ANALYZE_CANDIDATES` | `--max-analyze-candidates` | `12` | Max Stage 1 `trade` candidates sent to Stage 2 `POST /analyze` (`#353`), preserving downgrade headroom above `PAPER_MAX_OPEN_POSITIONS=6`. Set `none` or `""` to disable. |
 | `PAPER_SLOT_RANKING` | `--slot-ranking` | `risk_reward_x_confidence` | Candidate ranking mode (`risk_reward_x_confidence`, `confidence_desc`, `risk_reward_desc`, `ticker_asc`, `input_order`, `cross_sectional_rs`). |
-| `PAPER_ENABLE_312_RANKING` | `--enable-312-ranking` | `false` | `#309`-gated flag enabling Stage 1 cross-sectional RS `ranking_score` propagation into Stage 2 / slot ranking (disabled by default). |
+| `PAPER_ENABLE_312_RANKING` | `--enable-312-ranking` / `--disable-312-ranking` | `true` | Validated via `#309` 68-ticker walk-forward ablation: enables Stage 1 cross-sectional RS `ranking_score` propagation into Stage 2 / slot ranking by default (`PAPER_ENABLE_312_RANKING=false` or `--disable-312-ranking` disables). |
 | `PAPER_ENABLE_312_HAIRCUT` | `--enable-312-haircut` | `false` | `#309`-gated flag enabling graded Critic soft-penalty position-size haircuts (`max(0.25, 1 - 5 * penalty)`, whole-share floor; disabled by default). |
 | `PAPER_DRAWDOWN_THROTTLE_PCT` | `--drawdown-throttle-pct` | `0.05` | Drawdown ratio `(0, 1)` from peak equity activating throttle. |
 | `PAPER_DRAWDOWN_THROTTLE_USD` | `--drawdown-throttle-usd` | *(unset)* | Optional absolute drawdown USD (`> 0`) threshold. |
@@ -136,9 +136,9 @@ Pass `--no-portfolio-caps` to disable all caps and slot ranking for an ad-hoc ru
 
 ### Cross-Sectional Ranking & Graded Critic Haircuts (`#312` / `#309` Gate)
 
-Both `#312` live paper-trading controls default to `false` (`PAPER_ENABLE_312_RANKING=false`, `PAPER_ENABLE_312_HAIRCUT=false`) until `#309` walk-forward ablation validates them for production:
+Following `#309` 68-ticker 2x2 walk-forward ablation (`cross_sectional_rs` lifted Sharpe `0.6098 -> 1.3159`, net return `+5.97% -> +17.32%`, and lowered max drawdown `€895.04 -> €739.27`, whereas `soft_penalty_by_score` reduced return/Sharpe), `PAPER_ENABLE_312_RANKING` defaults to `true` while `PAPER_ENABLE_312_HAIRCUT` remains `false`:
 
-- **Cross-sectional RS ranking (`--enable-312-ranking` or `--slot-ranking cross_sectional_rs`):** Propagates Stage 1 deterministic relative-strength `ranking_score` onto Stage 2 `TradeSignal`s and orders candidate slots by `cross_sectional_rs`.
+- **Cross-sectional RS ranking (enabled by default; `--disable-312-ranking` or `PAPER_ENABLE_312_RANKING=false` opts out):** Propagates Stage 1 deterministic relative-strength `ranking_score` onto Stage 2 `TradeSignal`s and orders candidate slots by `cross_sectional_rs`.
 - **Graded Critic size haircuts (`--enable-312-haircut`):** Scales whole-share `qty` via `floor(baseline_qty * max(0.25, 1 - 5.0 * penalty))` on soft Critic penalties (`verdict` in `{"accept", "pass"}`, `0 < penalty <= 0.10`, `decision_changed=false`), skipping with `critic_haircut_below_min_size` when `< 1` share, while preserving 100% hard blocks (`revise`/`reject`/`downgrade`, `violated_hard_rule`, `stale_or_incomplete_data`, `analyst_contradiction`) and leaving `AnalyzeResponse` deterministic risk fields untouched.
 
 ### Pre-Stage-2 Filtering, Stage 1 Top-K Cap, & Slot Ranking (`#353` / `#310`)

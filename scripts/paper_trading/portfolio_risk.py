@@ -528,7 +528,12 @@ def to_backtest_strategy_config_dict(
         "drawdown_risk_multiplier": str(config.drawdown_risk_multiplier),
     }
     if config.slot_ranking != "input_order":
-        payload["slot_ranking"] = config.slot_ranking
+        effective_slot_ranking = (
+            "cross_sectional_rs"
+            if config.enable_312_ranking and config.slot_ranking == "risk_reward_x_confidence"
+            else config.slot_ranking
+        )
+        payload["slot_ranking"] = effective_slot_ranking
     return payload
 
 

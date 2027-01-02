@@ -30,6 +30,7 @@ from app.ingestion.features import (
 )
 from app.services.fundamental_pit import (
     PROJECTED_FUNDAMENTAL_METRICS,
+    effective_filed_at,
     filter_observations_as_of,
     project_point_in_time_fundamental,
 )
@@ -69,6 +70,11 @@ class TickerMarketData:
     fundamental_observations: tuple[FundamentalObservation, ...]
     fundamentals: tuple[Fundamental, ...]
     fundamental_dates: tuple[date, ...]
+    bar_closes: tuple[Decimal, ...] = ()
+    bar_volumes: tuple[int, ...] = ()
+    pit_breakpoint_dates: tuple[date, ...] = ()
+    pit_projected_fundamentals: tuple[Optional[Fundamental], ...] = ()
+    pit_precomputed: bool = False
 
 
 @dataclass(frozen=True)
@@ -94,6 +100,29 @@ def bars_up_to(
     return list(data.bars[start_idx:end_idx])
 
 
+def _extract_closes_and_volumes(
+    data: TickerMarketData,
+    bars: Sequence[PriceBar],
+) -> tuple[list[Decimal], list[int]]:
+    bar_count = len(bars)
+    if len(data.bar_closes) == len(data.bars) and len(data.bar_volumes) == len(data.bars):
+        end_idx = bisect_right(data.bar_dates, bars[-1].bar_date)
+        start_idx = end_idx - bar_count
+        if (
+            start_idx >= 0
+            and data.bars[start_idx] is bars[0]
+            and data.bars[end_idx - 1] is bars[-1]
+        ):
+            return (
+                list(data.bar_closes[start_idx:end_idx]),
+                list(data.bar_volumes[start_idx:end_idx]),
+            )
+    return (
+        [Decimal(str(bar.close)) for bar in bars],
+        [int(bar.volume) for bar in bars],
+    )
+
+
 def resolve_technical_feature(
     data: TickerMarketData,
     bars: Sequence[PriceBar],
@@ -105,8 +134,7 @@ def resolve_technical_feature(
         return stored
     if not bars:
         return None
-    closes = [Decimal(str(bar.close)) for bar in bars]
-    volumes = [int(bar.volume) for bar in bars]
+    closes, volumes = _extract_closes_and_volumes(data, bars)
     return TechnicalFeature(
         security_id=bars[-1].security_id,
         as_of_date=as_of_date,
@@ -117,18 +145,35 @@ def resolve_technical_feature(
     )
 
 
+def _project_pit_at_date(
+    observations: tuple[FundamentalObservation, ...],
+    fundamentals: tuple[Fundamental, ...],
+    as_of_date: date,
+) -> Optional[Fundamental]:
+    eligible = filter_observations_as_of(observations, as_of_date)
+    authoritative = _authoritative_observations(eligible)
+    resolved = project_point_in_time_fundamental(authoritative)
+    if resolved is None:
+        return None
+    return _backfill_unobserved_fields_from_rows(observations, fundamentals, resolved)
+
+
 def resolve_fundamental_as_of(
     data: TickerMarketData,
     as_of_date: date,
 ) -> Optional[Fundamental]:
     """Resolve PIT Fundamental using effective_filed_at <= t (or legacy Fundamental fallback)."""
     if data.has_projected_observations:
-        eligible = filter_observations_as_of(data.fundamental_observations, as_of_date)
-        authoritative = _authoritative_observations(eligible)
-        resolved = project_point_in_time_fundamental(authoritative)
-        if resolved is None:
-            return None
-        return _backfill_unobserved_fields(data, resolved)
+        if data.pit_precomputed:
+            bp_idx = bisect_right(data.pit_breakpoint_dates, as_of_date)
+            if bp_idx == 0:
+                return None
+            return data.pit_projected_fundamentals[bp_idx - 1]
+        return _project_pit_at_date(
+            data.fundamental_observations,
+            data.fundamentals,
+            as_of_date,
+        )
 
     idx = bisect_right(data.fundamental_dates, as_of_date)
     if idx == 0:
@@ -136,21 +181,22 @@ def resolve_fundamental_as_of(
     return data.fundamentals[idx - 1]
 
 
-def _backfill_unobserved_fields(
-    data: TickerMarketData,
+def _backfill_unobserved_fields_from_rows(
+    observations: tuple[FundamentalObservation, ...],
+    fundamentals: tuple[Fundamental, ...],
     resolved: Fundamental,
 ) -> Fundamental:
     if all(getattr(resolved, field_name) is not None for field_name, _ in _PROJECTED_FIELD_TO_METRIC):
         return resolved
 
     same_period_row = next(
-        (row for row in reversed(data.fundamentals) if row.as_of_date == resolved.as_of_date),
+        (row for row in reversed(fundamentals) if row.as_of_date == resolved.as_of_date),
         None,
     )
     if same_period_row is None:
         return resolved
 
-    observed_metrics = {obs.metric_name for obs in data.fundamental_observations}
+    observed_metrics = {obs.metric_name for obs in observations}
     updates: dict[str, Decimal] = {}
     for field_name, metric_name in _PROJECTED_FIELD_TO_METRIC:
         if getattr(resolved, field_name) is not None or metric_name in observed_metrics:
@@ -257,6 +303,24 @@ def load_backtest_dataset(
     )
 
 
+def _precompute_pit_step_function(
+    observations: tuple[FundamentalObservation, ...],
+    fundamentals: tuple[Fundamental, ...],
+    *,
+    has_projected: bool,
+) -> tuple[tuple[date, ...], tuple[Optional[Fundamental], ...]]:
+    if not has_projected:
+        return (), ()
+    breakpoints = tuple(
+        sorted({max(obs.period_end, effective_filed_at(obs)) for obs in observations})
+    )
+    projected = tuple(
+        _project_pit_at_date(observations, fundamentals, bp_date)
+        for bp_date in breakpoints
+    )
+    return breakpoints, projected
+
+
 def _build_ticker_data(
     *,
     sec: Security,
@@ -274,6 +338,11 @@ def _build_ticker_data(
     has_projected = any(
         obs.metric_name in PROJECTED_FUNDAMENTAL_METRICS for obs in observations
     )
+    pit_dates, pit_projected = _precompute_pit_step_function(
+        observations,
+        fundamentals,
+        has_projected=has_projected,
+    )
     return TickerMarketData(
         ticker=sec.ticker,
         sector_tag=sector_tag,
@@ -288,6 +357,11 @@ def _build_ticker_data(
         fundamental_observations=observations,
         fundamentals=fundamentals,
         fundamental_dates=tuple(row.as_of_date for row in fundamentals),
+        bar_closes=tuple(Decimal(str(bar.close)) for bar in bars),
+        bar_volumes=tuple(int(bar.volume) for bar in bars),
+        pit_breakpoint_dates=pit_dates,
+        pit_projected_fundamentals=pit_projected,
+        pit_precomputed=has_projected,
     )
 
 

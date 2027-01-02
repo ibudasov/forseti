@@ -807,3 +807,86 @@ def test_build_fundamental_history_handles_none_filed_at_same_period(db_engine):
     snapshot = build_fundamental_history("HISTNONE", engine=db_engine, metric_names=["net_margin"])
     assert len(snapshot.series) == 1
     assert len(snapshot.series[0].annual) == 1
+
+
+def test_precomputed_pit_and_bar_slices_match_dynamic_projection_bit_for_bit(db_engine):
+    from dataclasses import replace as dc_replace
+    from app.db.models import PriceBar
+    from app.db.repository import upsert_price_bars
+    from app.services.backtest.data_loader import (
+        bars_up_to,
+        load_backtest_dataset,
+        resolve_fundamental_as_of,
+        resolve_technical_feature,
+    )
+
+    security = _seed_security(db_engine, "PITFAST")
+    bars = [
+        PriceBar(
+            security_id=security.id,
+            bar_date=date(2025, 1, 1) + pd.Timedelta(days=offset).to_pytimedelta(),
+            open=Decimal("100.00") + Decimal(offset % 7),
+            high=Decimal("103.00") + Decimal(offset % 7),
+            low=Decimal("98.00") + Decimal(offset % 7),
+            close=Decimal("101.00") + Decimal(offset % 9),
+            volume=100_000 + (offset * 250),
+        )
+        for offset in range(230)
+    ]
+    upsert_price_bars(bars, engine=db_engine)
+    upsert_fundamental_observations(
+        [
+            _obs(
+                security.id,
+                metric_name="net_margin",
+                value="0.15",
+                period_end=date(2024, 12, 31),
+                fiscal_period="FY",
+                form_type="10-K",
+                filed_at=date(2025, 2, 15),
+                accession_number="accn-fy24",
+            ),
+            _obs(
+                security.id,
+                metric_name="free_cash_flow",
+                value="500",
+                period_end=date(2025, 3, 31),
+                fiscal_period="Q1",
+                form_type="10-Q",
+                filed_at=None,
+                accession_number="accn-q125",
+            ),
+        ],
+        engine=db_engine,
+    )
+
+    dataset = load_backtest_dataset(
+        start_date=date(2025, 1, 1),
+        as_of_date=date(2025, 8, 25),
+        ticker="PITFAST",
+        engine=db_engine,
+    )
+    fast_data = dataset.tickers["PITFAST"]
+    assert fast_data.pit_precomputed is True
+    assert len(fast_data.pit_breakpoint_dates) == 2
+
+    unprecomputed_data = dc_replace(
+        fast_data,
+        bar_closes=(),
+        bar_volumes=(),
+        pit_breakpoint_dates=(),
+        pit_projected_fundamentals=(),
+        pit_precomputed=False,
+    )
+
+    def _dump(row):
+        return None if row is None else row.model_dump(exclude={"created_at", "updated_at"})
+
+    for session_date in dataset.sessions:
+        assert _dump(resolve_fundamental_as_of(fast_data, session_date)) == _dump(
+            resolve_fundamental_as_of(unprecomputed_data, session_date)
+        )
+        window = bars_up_to(fast_data, session_date)
+        assert _dump(resolve_technical_feature(fast_data, window, session_date)) == _dump(
+            resolve_technical_feature(unprecomputed_data, window, session_date)
+        )

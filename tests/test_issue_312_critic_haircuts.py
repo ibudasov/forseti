@@ -393,9 +393,10 @@ def test_soft_critic_pass_verdict_and_below_min_size_skip():
 
 def test_309_validation_gate_defaults_cli_and_stage1_to_stage2_propagation(tmp_path: Path, monkeypatch):
     default_cfg = PortfolioRiskConfig.from_env({})
-    assert default_cfg.enable_312_ranking is False
+    assert default_cfg.enable_312_ranking is True
     assert default_cfg.enable_312_haircut is False
-    assert default_cfg.uses_312_ranking is False
+    assert default_cfg.uses_312_ranking is True
+    assert PortfolioRiskConfig.from_env({"PAPER_ENABLE_312_RANKING": "false"}).enable_312_ranking is False
 
     # Paper-only URL enforcement remains strict
     assert validate_paper_base_url(ALPACA_PAPER_BASE_URL) == ALPACA_PAPER_BASE_URL
@@ -403,7 +404,7 @@ def test_309_validation_gate_defaults_cli_and_stage1_to_stage2_propagation(tmp_p
         with pytest.raises(UnsafeBrokerUrlError):
             validate_paper_base_url(unsafe)
 
-    # --input-file ignores ranking_score when gate is off, honors it when --enable-312-ranking is set
+    # --input-file honors ranking_score by default (#309-promoted), ignores it when --disable-312-ranking is set
     input_file = tmp_path / "signals.json"
     input_file.write_text(
         json.dumps(
@@ -419,7 +420,29 @@ def test_309_validation_gate_defaults_cli_and_stage1_to_stage2_propagation(tmp_p
     monkeypatch.delenv("PAPER_SLOT_RANKING", raising=False)
 
     parser = cli_main.build_parser()
-    args_off = parser.parse_args(["--input-file", str(input_file), "--skip-broker-check"])
+    with pytest.raises(ValueError, match="Cannot pass both --enable-312-ranking and --disable-312-ranking"):
+        cli_main._resolve_risk_config(
+            parser.parse_args(
+                ["--input-file", str(input_file), "--enable-312-ranking", "--disable-312-ranking"]
+            )
+        )
+
+    args_default = parser.parse_args(["--input-file", str(input_file), "--skip-broker-check"])
+    report_default = cli_main._execute_input_file_signals(
+        args=args_default,
+        broker=None,
+        time_in_force="gtc",
+        forseti_url="http://127.0.0.1:8000",
+        bearer_token=None,
+        pending_snapshot_dir=None,
+        risk_config=cli_main._resolve_risk_config(args_default),
+        stale_gtc_sessions=None,
+    )
+    assert [r.ticker for r in report_default.results] == ["ZZZ", "AAA"]
+
+    args_off = parser.parse_args(
+        ["--input-file", str(input_file), "--skip-broker-check", "--disable-312-ranking"]
+    )
     report_off = cli_main._execute_input_file_signals(
         args=args_off,
         broker=None,
@@ -430,9 +453,10 @@ def test_309_validation_gate_defaults_cli_and_stage1_to_stage2_propagation(tmp_p
         risk_config=cli_main._resolve_risk_config(args_off),
         stale_gtc_sessions=None,
     )
-    # Without 312 ranking gate, ranking_score is ignored -> AAA (3.0 * 0.95) beats ZZZ (1.8 * 0.65)
+    # With --disable-312-ranking, ranking_score is ignored -> AAA (3.0 * 0.95) beats ZZZ (1.8 * 0.65)
     assert [r.ticker for r in report_off.results] == ["AAA", "ZZZ"]
 
+    monkeypatch.setenv("PAPER_ENABLE_312_RANKING", "false")
     args_on = parser.parse_args(["--input-file", str(input_file), "--skip-broker-check", "--enable-312-ranking"])
     report_on = cli_main._execute_input_file_signals(
         args=args_on,
@@ -545,11 +569,29 @@ def test_309_gate_cli_screening_e2e_and_ops_workflow_defaults(tmp_path: Path, mo
         ),
     )
 
+    out_default = tmp_path / "screen-default.json"
+    exit_default = cli_main.main(
+        [
+            "--screening",
+            "--skip-broker-check",
+            "--forseti-url",
+            "https://forseti.local",
+            "--json",
+            "--output",
+            str(out_default),
+        ]
+    )
+    assert exit_default == 0
+    res_default = json.loads(out_default.read_text(encoding="utf-8"))["results"]
+    assert [item["ticker"] for item in res_default] == ["ZZZ", "AAA"]
+    assert [item["ranking_score"] for item in res_default] == ["0.95", "0.2"]
+
     out_off = tmp_path / "screen-off.json"
     exit_off = cli_main.main(
         [
             "--screening",
             "--skip-broker-check",
+            "--disable-312-ranking",
             "--forseti-url",
             "https://forseti.local",
             "--json",
@@ -562,6 +604,7 @@ def test_309_gate_cli_screening_e2e_and_ops_workflow_defaults(tmp_path: Path, mo
     assert [item["ticker"] for item in res_off] == ["AAA", "ZZZ"]
     assert [item["ranking_score"] for item in res_off] == ["2.85", "1.17"]
 
+    monkeypatch.setenv("PAPER_ENABLE_312_RANKING", "false")
     for flag_args, tag in (
         (["--enable-312-ranking"], "flag"),
         (["--slot-ranking", "cross_sectional_rs"], "slot"),
