@@ -57,6 +57,7 @@ jobs:
           fi
 
   test:
+    name: test
     needs: changes
     if: needs.changes.outputs.run_tests == 'true'
     runs-on: ubuntu-latest
